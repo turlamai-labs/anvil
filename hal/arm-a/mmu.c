@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * ARMv7-A MMU: one level-1 table in the short-descriptor format, mapped at
- * identity, enabled with caches. See hal/mmu.h for the contract.
+ * ARMv7-A MMU: level-1 tables in the short-descriptor format, sections of
+ * 1 MB, translation on since boot. See hal/mmu.h for the contract and
+ * hal/arm-a/startup.S for the bootstrap that builds the first entries.
  *
  * The short-descriptor format walks one table for a 1 MB section: the top
  * 12 bits of the virtual address index the table, and the entry holds the
@@ -24,8 +25,8 @@
 #define L1_SECTION (2u << 0)
 #define L1_XN (1u << 4)       /* execute never */
 #define L1_DOMAIN0 (0u << 5)  /* bits [8:5]: domain 0 */
+#define L1_AP_PRIV (1u << 10) /* bits [11:10]: privileged read/write only */
 #define L1_AP_FULL (3u << 10) /* bits [11:10]: read/write, any privilege */
-#define L1_TEX(TEX) ((TEX) << 12)
 #define L1_SHAREABLE (1u << 16)
 #define L1_B (1u << 2)
 #define L1_C (1u << 3)
@@ -37,74 +38,111 @@
  * order of accesses to it, which is what a peripheral register needs. */
 #define DEV_ATTRS (L1_SHAREABLE | L1_XN)
 
+/* The kernel's address for a physical address: bit 31 set. Same rule as
+ * KVA_OFFSET in the linker scripts and startup.S. */
+#define KVA_OFFSET 0x80000000u
+
 #define SECTION_SIZE 0x100000u
-#define L1_ENTRIES 4096u
 
-/* The table must be 16 KB aligned: TTBR0 keeps bits [31:14]. */
-__attribute__((aligned(16384))) static uint32_t s_l1[L1_ENTRIES];
+/* The kernel's table. startup.S fills its first entries before C runs
+ * (at the physical address, with the top bit cleared); this file owns it
+ * from then on. TTBR0 and TTBR1 both point at it until a user program
+ * takes TTBR0. Must be 16 KB aligned: TTBR1 keeps bits [31:7] and TTBR0
+ * (with TTBCR.N = 1) bits [31:6] as the base. */
+__attribute__((aligned(HAL_MMU_L1_ALIGN))) uint32_t hal_arm_a_l1_table[HAL_MMU_L1_ENTRIES];
 
-static bool s_on;
 static unsigned s_sections;
 
-/* Writes one entry; `pa` must be a section base. */
-static void set_entry(uintptr_t pa, uint32_t attrs)
+/* Walk attributes in the base registers, left at zero: non-cacheable,
+ * non-shareable. The attribute bits sit at different positions in TTBR0
+ * (with TTBCR.N = 1) and TTBR1, so the one value that means the same in
+ * both is zero; the table is small and read through the TLB. */
+#define TTBR_ATTRS 0u
+
+/* Writes one entry; `pa` must be a section base. The entry the walker
+ * reads for a kernel address is bits [31:20] of the address (TTBR1), so
+ * 0xc0081000 lives in entry 0xc00. The same table is also the one the
+ * bootstrap ran on, where the index is bits [30:20] (TTBR0 with
+ * TTBCR.N = 1): the physical address 0x40081000 lives in entry 0x400,
+ * the user program's window. */
+static void set_entry(uint32_t *table, uintptr_t idx, uintptr_t pa, uint32_t attrs)
 {
-    s_l1[pa >> 20] = ((uint32_t)pa & 0xFFF00000u) | L1_SECTION | L1_DOMAIN0 | L1_AP_FULL | attrs;
+    table[idx] = ((uint32_t)pa & 0xFFF00000u) | L1_SECTION | L1_DOMAIN0 | attrs;
 }
 
-static void map_range(uintptr_t pa, size_t size, uint32_t attrs)
+/* Kernel table: index of the entry for a kernel address. */
+static uintptr_t kidx(uintptr_t va)
+{
+    return va >> 20;
+}
+
+static void map_range(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size, uint32_t attrs)
 {
     if ((pa & (SECTION_SIZE - 1u)) != 0u) {
         hal_panic("mmu: %#" PRIxPTR " is not 1 MB aligned", pa);
     }
     uintptr_t end = pa + ((size + SECTION_SIZE - 1u) & ~(size_t)(SECTION_SIZE - 1u));
-    for (uintptr_t a = pa; a < end; a += SECTION_SIZE) {
-        set_entry(a, attrs);
+    for (uintptr_t a = pa, v = va; a < end; a += SECTION_SIZE, v += SECTION_SIZE) {
+        set_entry(table, kidx(v), a, attrs);
         s_sections++;
     }
 }
 
-void hal_mmu_map_ram(uintptr_t pa, size_t size)
+static uintptr_t kva(uintptr_t pa)
 {
-    map_range(pa, size, RAM_ATTRS);
+    return pa | KVA_OFFSET;
 }
 
-void hal_mmu_map_dev(uintptr_t pa, size_t size)
+uintptr_t hal_mmu_map_ram(uintptr_t pa, size_t size)
 {
-    map_range(pa, size, DEV_ATTRS);
+    map_range(hal_arm_a_l1_table, kva(pa), pa, size, RAM_ATTRS | L1_AP_PRIV);
+    return kva(pa);
 }
 
-void hal_mmu_enable(void)
+uintptr_t hal_mmu_map_dev(uintptr_t pa, size_t size)
 {
-    if (s_on) {
-        return;
-    }
-    /* Nothing in the caches can reference stale data: they were off until
-     * now, so the instruction cache and the TLB are all that is stale. */
-    arm_a_icache_invalidate();
-    arm_a_tlb_flush();
-    arm_a_branch_flush();
-    arm_a_dsb();
-
-    /* Walk attributes in TTBR0: inner and outer write-back, shareable. */
-    arm_a_ttbr0_set((uint32_t)s_l1 | 0x129u);
-    arm_a_ttbcr_set(0u);           /* all 4 GB through TTBR0 */
-    arm_a_dacr_set(0x55555555u);   /* client of every domain */
-    arm_a_tlb_flush();
-    arm_a_dsb();
-
-    uint32_t sctlr = arm_a_sctlr();
-    sctlr |= SCTLR_MMU | SCTLR_DCACHE | SCTLR_ICACHE;
-    arm_a_sctlr_set(sctlr); /* isb inside: the next fetch goes through the MMU */
-    s_on = true;
+    map_range(hal_arm_a_l1_table, kva(pa), pa, size, DEV_ATTRS | L1_AP_PRIV);
+    return kva(pa);
 }
 
 bool hal_mmu_on(void)
 {
-    return s_on;
+    return (arm_a_sctlr() & SCTLR_MMU) != 0u;
 }
 
 unsigned hal_mmu_sections(void)
 {
     return s_sections;
+}
+
+/* User program tables ---------------------------------------------------- */
+
+void hal_mmu_user_map(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size)
+{
+    if (va >= KVA_OFFSET || (va >> 20) >= HAL_MMU_L1_ENTRIES) {
+        hal_panic("mmu: user address %#" PRIxPTR " is not in the low half", va);
+    }
+    uintptr_t end = pa + ((size + SECTION_SIZE - 1u) & ~(size_t)(SECTION_SIZE - 1u));
+    for (uintptr_t a = pa, v = va; a < end; a += SECTION_SIZE, v += SECTION_SIZE) {
+        set_entry(table, v >> 20, a, RAM_ATTRS | L1_AP_FULL);
+    }
+}
+
+/* The base registers hold physical addresses; tables live in RAM, so the
+ * kernel's address of a table has the top bit set and must lose it. */
+static uint32_t ttbr_base(const uint32_t *table)
+{
+    return ((uint32_t)table & ~KVA_OFFSET) | TTBR_ATTRS;
+}
+
+void hal_mmu_user_switch(uint32_t *table)
+{
+    arm_a_ttbr0_set(ttbr_base(table));
+    arm_a_tlb_flush();
+}
+
+void hal_mmu_user_clear(void)
+{
+    arm_a_ttbr0_set(ttbr_base(hal_arm_a_l1_table));
+    arm_a_tlb_flush();
 }

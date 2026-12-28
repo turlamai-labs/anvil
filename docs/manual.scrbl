@@ -167,42 +167,131 @@ Read, in order:
 
 @itemize[
  @item{@filepath{hal/mmu.h}: the contract. The board lists what exists
-  in physical memory and of which kind (RAM or device), the HAL maps
-  each region at its own address and enables translation. An identity
-  map is the first table every kernel builds: it changes nothing about
-  the addresses the kernel already uses, so the code that enabled the
-  MMU keeps running, and it stays the kernel's map until user address
-  spaces arrive (ADR 0004).}
+  in physical memory and of which kind (RAM or device), and the HAL maps
+  each region, returning the kernel's address of it. A table that maps
+  every address to itself is the first table every kernel builds: it
+  changes nothing about the addresses the kernel already uses, so the
+  code that enabled the MMU keeps running.}
+ @item{@filepath{hal/arm-a/startup.S}: the bootstrap, in
+  @tt{.text.boot}, which runs with the MMU off and is the only code in
+  the kernel that uses physical addresses. It zeroes @tt{.bss}, fills
+  the first entries of the HAL's table, installs the table, drains (a
+  @tt{dsb}), flushes the TLB and the branch predictor, sets the three
+  SCTLR bits (MMU, data cache, instruction cache), executes an
+  @tt{isb} and jumps. The instruction after the @tt{isb} is the first
+  one fetched through the table, so the section it is running in must
+  already be mapped.}
  @item{@filepath{hal/arm-a/mmu.c}: one level-1 table in the
   short-descriptor format of ARMv7-A, 4096 entries of one 1 MB section
-  each. The top 12 bits of a virtual address select the entry; the
-  entry holds the physical section and its attributes: cacheable for
-  RAM, never cached and never executed for devices (a peripheral
-  register read twice means something different from a RAM byte read
-  twice), and nothing at all for everything else, which is a fault.}
- @item{@filepath{hal/arm-a/arm-a.c}: the abort handlers now read the
-  fault address register (DFAR or IFAR) and the fault status (DFSR or
-  IFSR), so a wild pointer becomes a line with the address in it
-  instead of a silent write into some peripheral.}
+  each. Bits 31 to 20 of a virtual address select the entry for the
+  kernel; the entry holds the physical section and its attributes:
+  cacheable for RAM, never cached and never executed for devices (a
+  peripheral register read twice means something different from a RAM
+  byte read twice), and nothing at all for everything else, which is a
+  fault.}
+ @item{@filepath{hal/arm-a/arm-a.c}: the abort handlers read the fault
+  address register (DFAR or IFAR) and the fault status (DFSR or IFSR), so
+  a wild pointer becomes a line with the address in it instead of a
+  silent write into some peripheral.}
 ]
 
-The enable sequence in @racket[hal_mmu_enable] is the order the
-architecture asks for: write the table, drain (a @tt{dsb}), point
-TTBR0 at it, flush the TLB and the branch predictor, then set the
-three SCTLR bits (MMU, data cache, instruction cache) and execute an
-@tt{isb}. The instruction after the @tt{isb} is the first one fetched
-through the table, which is why the map must be identity at that
-moment: the code that just enabled the MMU has to keep running.
-
 @filepath{boards/virt/board.c} describes its memory in three calls,
-before it touches a single register, and @filepath{examples/unix/main.c}
-ends by reading an address nothing maps. The last line of a run is
-the data abort with the address and the fault kind in it.
+before it touches a single register, and every register access from then
+on goes through the address the mapping returned.
 
-What this milestone does not do, and milestone 4 will: split the
-address space between kernel and user, and map anything finer than
-1 MB. Both only make sense with a second privilege level, which is
-what milestone 4 adds (ADR 0004).
+What this milestone does not do, and milestone 4 does: split the address
+space between kernel and user, and give the CPU a less privileged mode
+to run programs in (ADR 0004).
+
+@subsection[#:tag "guide-unix-m4"]{Unix: user mode}
+
+Milestone 4 moves the kernel into the top half of the address space and
+runs a program in the bottom half with less privilege than the kernel.
+The MMU does the separation; the CPU mode does the enforcement; the
+@tt{svc} instruction is the only door between them.
+
+@subsubsection{One table, two windows}
+
+With @tt{TTBCR.N = 1} the architecture looks at bit 31 of every address
+before it walks a table: zero means TTBR0, one means TTBR1. Both
+registers point at the same 16 KB table, and the same table serves two
+different indexings:
+
+@tabular[#:sep @hspace[2]
+         #:column-properties '(left left left left)
+         #:row-properties '(((#:alignment left)))]{
+ @list[
+  @list[@elem{@bold{Addresses}} @elem{@bold{Register}} @elem{@bold{Index}}
+        @elem{@bold{Used by}}]
+  @list[@elem{0x00000000 to 0x7FFFFFFF} @elem{TTBR0} @elem{bits 30 to 20, 2048 entries}
+        @elem{the user program; the bootstrap's own section}]
+  @list[@elem{0x80000000 to 0xFFFFFFFF} @elem{TTBR1} @elem{bits 31 to 20, 4096 entries}
+        @elem{the kernel}]
+ ]
+}
+
+The kernel's address of anything in RAM is its physical address with bit
+31 set (@tt{KVA_OFFSET}, one constant in the linker script, in
+@tt{startup.S} and in @tt{mmu.c}). The kernel is linked at
+@tt{0xc0081000} and loaded at @tt{0x40081000}; the bootstrap writes
+the entry for both addresses of its own section, switches the MMU on
+and jumps to the link address, and from then on nothing in the kernel
+is a physical address any more.
+
+Because TTBR0 is the only thing that changes between programs, the
+kernel never appears in a user table, and the two halves do not need
+to be copied: @racket[hal_mmu_user_switch] writes one register and
+flushes the TLB.
+
+@subsubsection{The two modes}
+
+@itemize[
+ @item{@bold{The kernel} runs in SVC mode. Its sections are mapped
+  @tt{AP = 01}, privileged only: a read from user mode is a fault with
+  the address in it, which is the whole point.}
+ @item{@bold{The program} runs in user mode. Its section is mapped
+  @tt{AP = 11}, and nothing else exists in its table, so it can reach its
+  code, its data and its stack and nothing else. It is linked at
+  @tt{0x00100000} and loaded at @tt{0x40100000}, on a 1 MB boundary, so
+  one section maps it.}
+]
+
+@racket[hal_user_enter] is the door in. It saves where the kernel is,
+writes the program's table into TTBR0, switches to SYS mode to set the
+user stack pointer, switches back to SVC mode, loads SPSR with user
+mode, and returns to it with @tt{movs pc, lr}: that form of return
+copies SPSR into CPSR, which is how the CPU enters the less privileged
+mode. The kernel resumes at the label after the asm, and
+@racket[hal_user_resume] is the door out: it restores the kernel's
+table, stack and mode and jumps there, from either the SVC handler
+(the program asked to exit) or an abort handler (the program faulted).
+
+@subsubsection{System calls}
+
+The program traps with @tt{svc #0} (@racket[hal_user_syscall] in
+@filepath{hal/user.h}, the one CPU instruction outside
+@filepath{hal/arm-a/}, and in a header because the trap has to sit in
+the program's own code). The vector saves the user's registers in a
+frame and calls @racket[hal_svc_entry] with the frame; the kernel's
+@racket[hal_user_syscall_handler] answers with the frame's r0 to r3 and
+its result becomes the user's r0 on return. Number 0 is exit and is
+the HAL's own: the program does not continue after it.
+
+The kernel never trusts a user pointer: @racket[SYS_WRITE] copies the
+bytes into a kernel buffer, bounded to the length given, before it
+prints anything.
+
+@subsubsection{What the lesson shows}
+
+@filepath{examples/unix/user_hello.c} runs twice. With argument 0 it
+also reads the kernel's text; that read is a section permission fault
+with the address in it, the HAL stops the program, and the kernel
+continues at the next line. With argument 1 it exits through the system
+call, and the kernel prints the exit code. A fault in a program is a
+line of output, not a dead kernel.
+
+What this milestone does not do, and milestone 5 will: run more than one
+program, load a program from a file, and map anything finer than 1 MB.
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -387,8 +476,17 @@ standard's own error for the rest.
 
 @itemize[
  @item{@secref["guide-unix-m3"] builds the first page table (1 MB
-  sections at identity), turns on the MMU and both caches, and makes
-  aborts report the fault address.}
+  sections), turns on the MMU and both caches from the bootstrap, and
+  makes aborts report the fault address.}
+]
+
+@subsection{Milestone 4 (unix): user mode}
+
+@itemize[
+ @item{@secref["guide-unix-m4"] moves the kernel to the top half of the
+  address space (TTBR1), gives a program its own table (TTBR0) and the
+  unprivileged CPU mode, and opens the system call door in both
+  directions.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -432,29 +530,65 @@ this writes the GIC's software interrupt register.}
 
 @defproc[(hal_millis) uint32?]{Milliseconds since boot.}
 
+@defproc[(hal_user_enter [entry exact-nonnegative-integer?] [sp exact-nonnegative-integer?] [arg exact-nonnegative-integer?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Runs
+the program linked at the user address @racket[entry] on the user stack
+ending at @racket[sp], with @racket[arg] in its r0. The program's table
+must already be in TTBR0 (@racket[hal_mmu_user_switch]). Returns 0 when
+the program exited through @racket[HAL_SYS_EXIT], with its code in
+@racket[exit-code], and -1 when the HAL stopped it after a fault.}
+
+@defproc[(hal_user_syscall_handler [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?]) exact-nonnegative-integer?]{Kernel:
+answers a system call the program made with @racket[hal_user_syscall].
+The arguments are the program's r0 to r3; the result becomes the
+program's r0. Called with the kernel's table in TTBR1 and the program's
+in TTBR0, so user addresses in the arguments translate, and nothing
+else about the program is trusted.}
+
 @section[#:tag "ref-mmu"]{MMU}
 
 Only the unix profile has an MMU; the interface is in
 @filepath{hal/mmu.h} and the implementation for ARMv7-A in
-@filepath{hal/arm-a/mmu.c}.
+@filepath{hal/arm-a/mmu.c}. Translation is on before any C runs
+(@filepath{hal/arm-a/startup.S}); these calls add to the kernel's table
+and hand the low half of the address space to a program.
 
-@defproc[(hal_mmu_map_ram [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
-@racket[size] bytes of normal memory (cacheable, executable) at physical
-address @racket[pa], at identity. Both arguments follow the 1 MB
-granularity: @racket[pa] must be aligned to 1 MB and @racket[size] is
-rounded up.}
+@defproc[(hal_mmu_map_ram [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) exact-nonnegative-integer?]{Maps
+@racket[size] bytes of normal memory (cacheable, executable, privileged
+only) at physical address @racket[pa] into the kernel's half of the
+address space and returns the kernel's address of the region. Both
+arguments follow the 1 MB granularity: @racket[pa] must be aligned to
+1 MB and @racket[size] is rounded up.}
 
-@defproc[(hal_mmu_map_dev [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
-device memory: not cached, not executable, accesses kept in order.}
+@defproc[(hal_mmu_map_dev [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) exact-nonnegative-integer?]{Maps
+device memory (not cached, not executable, accesses kept in order,
+privileged only) and returns the kernel's address of it. Every
+peripheral register access goes through the address this returns.}
 
-@defproc[(hal_mmu_enable) void?]{Installs the table, flushes the TLB and
-enables the MMU with both caches on. Idempotent; must run with
-interrupts masked.}
-
-@defproc[(hal_mmu_on) boolean?]{True once the MMU translates.}
+@defproc[(hal_mmu_on) boolean?]{True while the MMU translates.}
 
 @defproc[(hal_mmu_sections) exact-nonnegative-integer?]{Number of 1 MB
-sections the table maps.}
+sections the kernel's table maps.}
+
+@defproc[(hal_mmu_user_map [table (vector/c exact-nonnegative-integer?)] [va exact-nonnegative-integer?] [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Writes
+sections into a program's table, a vector of
+@racket[HAL_MMU_L1_ENTRIES] words aligned to @racket[HAL_MMU_L1_ALIGN]:
+@racket[size] bytes of normal memory, fully accessible, at user address
+@racket[va] (below @tt{0x80000000}) from physical @racket[pa]. Same 1 MB
+granularity as the kernel's mapping calls.}
+
+@defproc[(hal_mmu_user_switch [table (vector/c exact-nonnegative-integer?)]) void?]{Makes
+@racket[table] the one the CPU uses for the low half of the address
+space (TTBR0) and flushes the TLB. The kernel's half is unaffected.}
+
+@defproc[(hal_mmu_user_clear) void?]{Puts the kernel's table back in
+TTBR0, so the kernel's own mappings of the low half apply again. Called
+by the HAL when a program stops.}
+
+@defproc[(hal_user_syscall [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?]) exact-nonnegative-integer?]{User
+program: traps into the kernel (@filepath{hal/user.h}). @racket[nr] is
+@racket[HAL_SYS_EXIT] to end the program with @racket[a0] as its exit
+code; other numbers belong to the kernel's
+@racket[hal_user_syscall_handler].}
 
 @defproc[(hal_panic [fmt string?] ...) void?]{Prints a message and spins with
 interrupts masked.}

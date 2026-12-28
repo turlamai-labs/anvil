@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * QEMU `virt` (32-bit) memory map, the parts this board uses:
+ * QEMU `virt` (32-bit) memory map, the parts this board uses (physical):
  *
  *   0x08000000  GICv2 distributor
  *   0x08010000  GICv2 CPU interface
  *   0x09000000  PL011 UART (serial0)
- *   0x40000000  RAM, 128 MB by default; the kernel is linked at 0x40080000
+ *   0x40000000  RAM, 128 MB by default; the kernel is loaded at 0x40080000
+ *               and linked at 0xc0081000, its address in the high half
+ *
+ * The kernel runs with the MMU on and never uses a physical address: the
+ * board lists its memory once (hal_mmu_map_*), which returns the kernel's
+ * address for each region, and every register access goes through those.
  *
  * The PL011 needs no baud setup under QEMU: it is configured at reset and
  * the clock is whatever the model says it is. The registers are written
@@ -22,35 +27,43 @@
 #include <hal/mmu.h>
 
 
-#define GICD_BASE 0x08000000u
-#define GICC_BASE 0x08010000u
-#define UART0_BASE 0x09000000u
-#define RAM_BASE 0x40000000u
+#define GICD_PA 0x08000000u
+#define GICC_PA 0x08010000u
+#define UART0_PA 0x09000000u
+#define RAM_PA 0x40000000u
 #define RAM_SIZE (128u * 1024u * 1024u)
 
-/* Ticks per second of the unix profile's tick. */
-#define BOARD_TICK_HZ 10u
+/* Kernel addresses of the peripherals, fixed by map_memory() below. */
+static uintptr_t s_uart;
+static uintptr_t s_gicd;
+static uintptr_t s_gicc;
 
-#define UART_DR (*(volatile uint32_t *)(UART0_BASE + 0x00u))
-#define UART_FR (*(volatile uint32_t *)(UART0_BASE + 0x18u))
-#define UART_IBRD (*(volatile uint32_t *)(UART0_BASE + 0x24u))
-#define UART_FBRD (*(volatile uint32_t *)(UART0_BASE + 0x28u))
-#define UART_LCRH (*(volatile uint32_t *)(UART0_BASE + 0x2Cu))
-#define UART_CR (*(volatile uint32_t *)(UART0_BASE + 0x30u))
-#define UART_ICR (*(volatile uint32_t *)(UART0_BASE + 0x44u))
+#define UART_REG(off) (*(volatile uint32_t *)(s_uart + (off)))
+#define UART_DR UART_REG(0x00u)
+#define UART_FR UART_REG(0x18u)
+#define UART_IBRD UART_REG(0x24u)
+#define UART_FBRD UART_REG(0x28u)
+#define UART_LCRH UART_REG(0x2Cu)
+#define UART_CR UART_REG(0x30u)
+#define UART_ICR UART_REG(0x44u)
 #define UART_FR_TXFF (1u << 5)
 #define UART_CR_UARTEN (1u << 0)
 #define UART_CR_TXE (1u << 8)
 #define UART_CR_RXE (1u << 9)
 
+/* Ticks per second of the unix profile's tick. */
+#define BOARD_TICK_HZ 10u
+
 /* The board's memory map, in the order every Cortex-A board brings it up:
- * describe what exists, then turn translation on, then touch anything. */
+ * describe what exists, then touch anything. Translation is already on
+ * (the boot code did that); this adds what the kernel will address. */
 static void map_memory(void)
 {
-    hal_mmu_map_ram(RAM_BASE, RAM_SIZE);
-    hal_mmu_map_dev(GICD_BASE, 0x100000u);
-    hal_mmu_map_dev(UART0_BASE, 0x100000u);
-    hal_mmu_enable();
+    hal_mmu_map_ram(RAM_PA, RAM_SIZE);
+    /* The distributor and the CPU interface share one 1 MB section. */
+    s_gicd = hal_mmu_map_dev(GICD_PA, 0x100000u);
+    s_gicc = s_gicd + (GICC_PA - GICD_PA);
+    s_uart = hal_mmu_map_dev(UART0_PA, 0x100000u);
 }
 
 void hal_board_init(void)
@@ -69,7 +82,7 @@ void hal_board_init(void)
 
 void hal_board_irq_init(void)
 {
-    hal_gic_init(GICD_BASE, GICC_BASE);
+    hal_gic_init(s_gicd, s_gicc);
 }
 
 void hal_console_putc(char c)
@@ -99,6 +112,8 @@ void hal_boot_info(void)
              arm_a_mpidr() & 0xFFu);
     k_printf("board  : QEMU virt (GICv2, PL011, generic timer) / i.MX6ULL class\n");
     k_printf("timer  : generic counter %" PRIu32 " Hz\n", arm_a_cntfrq());
-    k_printf("mmu    : %s, %" PRIu32 " sections of 1 MB, L1 table at %#" PRIx32 "\n",
-             hal_mmu_on() ? "on" : "off", (uint32_t)hal_mmu_sections(), arm_a_ttbr0());
+    k_printf("mmu    : %s, %" PRIu32 " sections of 1 MB, kernel at %#" PRIx32 " (physical %#" PRIx32
+             "), L1 table at %#" PRIx32 "\n",
+             hal_mmu_on() ? "on" : "off", (uint32_t)hal_mmu_sections(), (uint32_t)&hal_board_init,
+             (uint32_t)&hal_board_init & ~0x80000000u, arm_a_ttbr0());
 }

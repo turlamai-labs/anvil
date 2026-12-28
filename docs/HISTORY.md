@@ -45,11 +45,19 @@ systems, the guide explains it in a "history" box.
   Pi) would be a driver with nothing to carry over to the next board.
 - **Board-specific tick constants.** The Cortex-A tick is derived from
   CNTFRQ at boot, not from a frequency compiled into the board file.
-- **Running with the MMU off.** The unix kernel turns translation on
-  during board bring-up and never runs with it off again. An identity
-  map is the first table, as in every kernel; the kernel is relinked
-  at a high virtual address only when user address spaces need the low
-  half (ADR 0004).
+- **Running with the MMU off.** The unix kernel turns translation on in
+  its bootstrap, before the first C instruction, and never runs with it
+  off again. The bootstrap maps only its own section, under both
+  addresses, and jumps to the kernel's link address in the high half;
+  the full map is written in C on the kernel's own table (ADR 0004).
+- **A kernel that shares an address space with its programs.** The
+  kernel lives in TTBR1 and programs in TTBR0, so a program's table
+  never contains the kernel and a wild pointer from a program is a
+  fault with the address, not a corrupted kernel.
+- **Trusting a user pointer.** A system call copies what it needs into
+  the kernel, bounded to a length the kernel decides, before it uses
+  it; the user's table is active during the call and nothing in it is
+  assumed to be what the program says.
 - **One attribute for everything.** RAM is cacheable, peripherals are
   not; a mapping without the device attributes is a bug the cache
   makes invisible until the hardware is real.

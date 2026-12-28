@@ -84,6 +84,22 @@ void hal_board_init(void);
 /* Prints CPU and board identification to the console. */
 void hal_boot_info(void);
 
+/* User mode (unix profile) -------------------------------------------------- */
+
+/* Runs the user program at `entry` (a user address) on the user stack
+ * ending at `sp`, with `arg` in r0, and returns when the program stops:
+ * 0 when it called the exit system call (the code is in *exit_code), -1
+ * when it faulted (the fault was printed). On Cortex-M this does not
+ * exist. The page table for the low half must already be the program's
+ * (hal/mmu.h). Interrupts stay enabled in user mode. */
+int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_code);
+
+/* Kernel: handles the system call `nr` made from user mode with arguments
+   a0 to a2 (in r0 to r3 of the trap); the return value is the user's r0
+   after the trap. Number 0 is exit and is handled by the HAL. Addresses
+   passed in are user addresses, valid only while the program runs. */
+uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2);
+
 /* Fatal -------------------------------------------------------------------- */
 
 /* Prints the message and spins forever with interrupts disabled. */

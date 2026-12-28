@@ -5,16 +5,24 @@
  * the unix profile uses this header; the RTOS profile runs with addresses
  * as the chip wires them and needs none of it.
  *
- * The model is the one every operating system builds first: the board says
- * what exists in physical memory and of which kind, the HAL writes one page
- * table that maps every byte of it at its own address (an identity map), and
- * then turns the MMU on. Everything that is not on the board's list is not
- * mapped, and a wild pointer becomes a fault with an address instead of a
- * silent write into some peripheral.
+ * Two address halves (ADR 0004). The kernel lives in the high half,
+ * virtual addresses from 0x80000000 up, and the rule that turns a physical
+ * address into the kernel's address for it is one bit: the kernel address
+ * is the physical address with bit 31 set. A user program lives in the low
+ * half, in a page table of its own that the kernel installs when it enters
+ * user mode; from then on the kernel's table is reached through TTBR1
+ * only, which is what keeps the kernel's mappings the same in every
+ * process while the low half changes per process.
  *
- * Granularity here is one 1 MB section, which is what the short-descriptor
+ * The model for the kernel's table is the one every operating system
+ * builds first: the board says what exists in physical memory and of which
+ * kind, the HAL maps each region, and anything not listed does not exist
+ * for the CPU. A wild pointer becomes a fault with an address in it.
+ *
+ * Granularity is one 1 MB section, which is what the short-descriptor
  * format of ARMv7-A offers at level 1. Finer mappings (4 KB pages) arrive
- * with user processes, which need them; the kernel itself fits in sections.
+ * with user programs loaded from files (M5); a user program linked at a
+ * section boundary, as the lesson in examples/unix is, needs none.
  */
 
 #pragma once
@@ -23,23 +31,45 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Size and alignment of a level-1 table (4096 entries of 1 MB). Allocate
+ * one for a user program like this:
+ *
+ *   static uint32_t table[HAL_MMU_L1_ENTRIES] __attribute__((aligned(HAL_MMU_L1_ALIGN)));
+ */
+#define HAL_MMU_L1_ENTRIES 4096u
+#define HAL_MMU_L1_ALIGN 16384u
+
 /* Maps `size` bytes of normal memory starting at physical address `pa`
- * (RAM: cacheable, executable). Both addresses must be 1 MB aligned; the
- * size is rounded up to 1 MB. Call before hal_mmu_enable(). */
-void hal_mmu_map_ram(uintptr_t pa, size_t size);
+ * (RAM: cacheable, executable) in the kernel's table and returns the
+ * kernel's address for it. Both arguments follow the 1 MB granularity:
+ * `pa` must be aligned to 1 MB and `size` is rounded up. */
+uintptr_t hal_mmu_map_ram(uintptr_t pa, size_t size);
 
-/* Maps `size` bytes of device memory starting at `pa` (peripherals:
- * never cached, never executed from, reads and writes kept in order).
- * Same alignment rules as hal_mmu_map_ram(). */
-void hal_mmu_map_dev(uintptr_t pa, size_t size);
+/* Maps `size` bytes of device memory starting at `pa` in the kernel's
+ * table and returns the kernel's address for it (peripherals: never
+ * cached, never executed from, reads and writes kept in order). Same
+ * alignment rules as hal_mmu_map_ram(). */
+uintptr_t hal_mmu_map_dev(uintptr_t pa, size_t size);
 
-/* Installs the table built by the two calls above, flushes the TLB and
- * enables the MMU with both caches on. Idempotent. Interrupts must be
- * masked while this runs, which the boot path guarantees. */
-void hal_mmu_enable(void);
-
-/* True once the MMU translates addresses. */
+/* True while the MMU translates (the boot code turns it on; nothing turns
+ * it off). */
 bool hal_mmu_on(void);
 
-/* Number of 1 MB sections in the table that map something. */
+/* Number of 1 MB sections the kernel's table maps. */
 unsigned hal_mmu_sections(void);
+
+/* User program tables ------------------------------------------------------ */
+
+/* Maps `size` bytes of normal memory at user address `va` to physical
+ * address `pa` in `table`, readable, writable and executable in user mode.
+ * `va` must be below 0x80000000 and 1 MB aligned. */
+void hal_mmu_user_map(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size);
+
+/* Makes `table` the one the CPU uses for the low half: call before
+ * entering user mode. The kernel keeps running on its own table through
+ * TTBR1; nothing in the kernel changes address. */
+void hal_mmu_user_switch(uint32_t *table);
+
+/* Makes the kernel's table the one for the low half again (when no user
+ * program is running). */
+void hal_mmu_user_clear(void);

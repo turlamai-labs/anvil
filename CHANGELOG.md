@@ -7,13 +7,26 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: user mode. The kernel is linked in the high half of the address
+  space (`KVA_OFFSET`, `boards/virt/virt.ld`) and `hal/arm-a/startup.S`
+  bootstraps it: `.text.boot` runs on physical addresses, maps its own
+  section under both addresses of the one level-1 table, sets
+  `TTBCR.N = 1`, TTBR0 = TTBR1 = table, and turns the MMU and caches on
+  before any C runs (`hal_mmu_enable` is gone). `hal/mmu.h` maps return
+  the kernel's address; `hal_mmu_user_map/switch/clear` hand the low
+  half to a program. `hal_user_enter`/`hal_user_resume` (Cortex-A)
+  enter user mode and come back; `hal/user.h` holds the program's side
+  of a system call (`svc #0`), `hal_svc_entry` and the kernel's
+  `hal_user_syscall_handler` the other. A fault in a program is
+  reported and the program is stopped; the kernel continues. Lesson 4:
+  `examples/unix/user_hello.c`. Manual: "Unix: user mode" chapter, MMU
+  and user-mode reference. ADR 0004 updated to the implemented model.
 - Unix: translation. `hal/mmu.h` (the contract: the board lists RAM and
-  device ranges, the HAL maps them at identity and enables the MMU) and
+  device ranges, the HAL maps them and returns the kernel's address) and
   `hal/arm-a/mmu.c` (a short-descriptor level-1 table of 1 MB sections,
   RAM write-back and executable, devices uncached and execute-never,
-  everything else a fault; TTBR0/TTBCR/DACR set, TLB and branch predictor
-  flushed, MMU and both caches enabled). ADR 0004 records the address
-  space model and what M4 and M5 will add.
+  everything else a fault; TLB and branch predictor flushed). ADR 0004
+  records the address space model and what M5 will add.
 - Cortex-A: aborts report the fault address (DFAR/IFAR) and the fault
   kind (section/page translation or permission fault, and whether it was
   a write).

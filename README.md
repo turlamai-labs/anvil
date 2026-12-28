@@ -37,7 +37,7 @@ checks that each profile prints what it should.
 | `unix` | Cortex-A7 | `virt` (GICv2, generic timer) | i.MX6ULL |
 
 ```
-hal/         HAL: console, interrupts, time, panic, context switch; MMU interface
+hal/         HAL: console, interrupts, time, panic, context switch; MMU and user-mode interfaces
 hal/arm-m/   Cortex-M startup, SysTick, PendSV port
 hal/arm-a/   Cortex-A startup, exception stubs, GICv2, generic timer, MMU
 boards/      board drivers and linker scripts
@@ -65,9 +65,10 @@ enforces this; `test` runs it before compiling.
 | rtos sync | Semaphores, priority-inheriting mutexes, queues, event groups, memory pools, tick timeouts, ISR-safe gives, interrupt registration | No software timers yet (M5) |
 | rtos compat | `compat/freertos`: tasks, queues, semaphores, mutexes, event groups, static allocation only | No software timers, no stream buffers, no recursive mutex (by design) |
 | rtos compat | `compat/autosar`: declared tasks, events, resources, alarms, spinlocks, interrupt control, hooks, X-macro configuration | No schedule tables, no multiple activations, no per-switch hooks |
-| unix boot | QEMU virt, PL011 console, generic counter as time base | No processes (M4+) |
+| unix boot | QEMU virt, PL011 console, generic counter as time base | One program at a time, linked into the image (processes from M6) |
 | unix interrupts | GICv2 distributor and CPU interface, generic timer tick, software-generated interrupts, handler registration | Handlers do not nest; no threads to wake yet |
-| unix memory | 1 MB-section page table (identity), RAM and device attributes, MMU and caches on at boot, aborts report the fault address (ADR 0004) | No kernel/user split, no pages finer than 1 MB (M4, M5) |
+| unix memory | Kernel in the high half (TTBR1), bootstrap table in `startup.S`, 1 MB sections, RAM and device attributes, aborts report the fault address (ADR 0004) | No pages finer than 1 MB (M6) |
+| unix user mode | A program in the low half with its own TTBR0 table and unprivileged CPU mode, `svc` system calls in and out, a user fault stops the program and the kernel continues | No ELF loader, no fork (M6) |
 | Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
 | Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |
 
