@@ -72,9 +72,19 @@ systems, the guide explains it in a "history" box.
   is cooperative and nested, and it keeps `k_proc_run` a loop with one
   saved context per process; timer pre-emption comes with the same
   `hal_user_ctx_save` once a process can be interrupted anywhere.
-- **Freeing a process's sections.** The arena hands sections out in
-  order and a reaped process leaves its sections behind. A free list
-  needs the same bookkeeping exec does (M7), so the two come together.
+- **A general kernel allocator.** Sections of the process arena are
+  one bit each in a 32-bit word (M7). It is not a page allocator and
+  not a malloc, and it does not pretend to be: when the kernel needs a
+  heap, that is a module of its own with a lesson, not a bitmap that
+  grew.
+- **Directories, symlinks and "." and "..".** A path is two
+  components, the mount point and a name. The ROM file system is flat
+  because a flat one teaches the vnode, the mount table and the open
+  file description without a namei walk; the walk comes with a
+  writable file system.
+- **A separate `init`.** The kernel spawns `/bin/user_hello` from its
+  own code. An init process, started by exec from the file system, is
+  a lesson of M8 once there is a writable root to run it from.
 - **Taking the address of a label the compiler sees no jump to.** The
   kernel resumes a program's caller at a C label whose address is handed
   to an empty `asm goto` that names the label as a target. Without the

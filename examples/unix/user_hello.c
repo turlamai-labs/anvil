@@ -8,12 +8,14 @@
  * file, its exit code and the fact that it forked.
  *
  * The program does what a Unix program does: it opens a file, writes to
- * it, forks, waits and exits. Its output goes through "/dev/console",
- * a character device the kernel registered (k_console.c), found by the
+ * it, forks, waits and exits, and with arg 2 it execs itself to become
+ * the image with arg 3. Its output goes through "/dev/console", a
+ * character device the kernel registered (k_console.c), found by the
  * path (k_vfs.c) and held open as a descriptor (k_file.c): there is no
- * "print" system call, only write. The trap under all of it is
- * hal_user_syscall (hal/user.h), the one instruction of the kernel's ABI
- * that lives in user code.
+ * "print" system call, only write. The program itself is a file,
+ * /bin/user_hello in the ROM file system (k_romfs.c). The trap under
+ * all of it is hal_user_syscall (hal/user.h), the one instruction of
+ * the kernel's ABI that lives in user code.
  *
  * With arg == 0 it also tries to read the kernel, which is what the
  * lesson is about: the read faults, and the kernel gets a precise report

@@ -7,6 +7,18 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: files. `kernel/unix/k_dev.{h,c}` is the character device model
+  and `k_console.c` its first driver (the HAL UART as `/dev/console`);
+  `k_vfs.{h,c}` resolves paths through a mount table; `k_file.{h,c}`
+  holds open file descriptions shared by descriptors across fork;
+  `k_romfs.{h,c}` mounts a ROM image the build tool packs from the user
+  ELFs at `/bin`; `k_user.{h,c}` copies between user addresses and
+  kernel buffers. New system calls open, read, write, close and exec.
+  `k_proc_spawn` takes a path; `k_proc_exec` replaces the running
+  process after `k_elf_check` validated the new image and keeps its
+  open files; sections are tracked in a bitmap and given back on exit
+  or exec. User ELFs are linked stripped. Manual: "Unix: files" chapter,
+  files reference; Milestone 7 done.
 - Unix: processes. `kernel/unix/k_proc.{h,c}` gives a program an address
   space of its own (a level-1 table per process, sections from a fixed
   arena) and the system calls fork, wait and getpid; exit stays the

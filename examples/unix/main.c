@@ -4,35 +4,29 @@
  * Unix profile entry. Milestone M2 gave the Cortex-A port its interrupt
  * path, M3 turned the MMU on (the kernel has run at its high-half address
  * since the bootstrap in hal/arm-a/startup.S), M4 ran a program in user
- * mode, M5 added kernel threads (kernel/unix/k_thread.c), and M6 made
- * the program a process (kernel/unix/k_proc.c): an ELF file loaded into an
- * address space of its own, with fork, wait and exit as system calls.
+ * mode, M5 added kernel threads (kernel/unix/k_thread.c), M6 made the
+ * program a process (kernel/unix/k_proc.c): an ELF file loaded into an
+ * address space of its own, with fork, wait and exit as system calls,
+ * and M7 gave the kernel files: a character device model (k_dev.c), a
+ * path lookup (k_vfs.c), open files (k_file.c) and a ROM file system
+ * (k_romfs.c) that exec loads programs from.
  *
- * The program runs twice, each time as a new process from the same file.
- * With arg 0 it reads the kernel's text; the read faults, the HAL
- * reports the address and stops the process, and the kernel continues,
- * which is the whole point of the two halves. With arg 1 it forks: the
- * child runs first (cooperative), the parent waits for its code.
+ * The program runs three times, each time as a new process from the
+ * same file. With arg 0 it reads the kernel's text; the read faults, the
+ * HAL reports the address and stops the process, and the kernel
+ * continues, which is the whole point of the two halves. With arg 1 it
+ * forks: the child runs first (cooperative), the parent waits for its
+ * code. With arg 2 it execs itself with arg 3 and ends as that image,
+ * writing through the descriptor the previous image left open.
  *
- * Lines the smoke test asserts:
- *   [unix  ] 10 ticks = 1 s
- *   [unix  ] SGI 0 pended from thread mode
- *   [unix  ] SGI 0 handled
- *   [unix  ] uptime 3 s
- *   [unix  ] mmu on: 130 sections
- *   [unix  ] thread ping: round 1 (ping)
- *   [unix  ] thread zoom: round 3 (zoom)
- *   [unix  ] proc 1 (user_hello): 1 segments, ... bytes, entry 0x100000
- *   [unix  ] user reports 4662
+ * Lines the smoke test asserts (the full list is profile unix in
+ * tools/build.rkt):
+ *   [unix  ] fs: ... bytes at /bin, console at /dev/console
+ *   [unix  ] proc 1 (user_hello): /bin/user_hello, ...
+ *   hello from user mode            (written by the program itself)
  *   user fault: data abort: pc=... far=0xc0081000 section permission fault
- *   [unix  ] proc 1 (user_hello) stopped by the kernel with code 0
- *   [unix  ] proc 2 (user_hello): 1 segments
- *   [unix  ] proc 2 forked: proc 3
- *   [unix  ] user reports 4761
- *   [unix  ] proc 3 (user_hello) exited with code 7
- *   [unix  ] user reports 4661
- *   [unix  ] proc 3 reaped
- *   [unix  ] proc 2 (user_hello) exited with code 7
+ *   [unix  ] proc 1 (user_hello): exec ... bytes from /bin/user_hello
+ *   hello from the exec'd image
  *   [unix  ] threads: all exited, back in kmain
  */
 

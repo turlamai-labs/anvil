@@ -378,13 +378,13 @@ array: a name, a state (@tt{FREE}, @tt{RUNNING} or @tt{ZOMBIE}), the
 parent's id, the entry and stack the program starts with, the exit code,
 a saved user context and a level-1 page table of 16 KB. The sections
 that back the table come from a fixed arena of physical memory
-(@racket[0x41000000] to @racket[0x43000000], handed out in order; a real
-allocator comes with exec).
+(@racket[0x41000000] to @racket[0x43000000]); one bit per section is
+the allocator.
 
-@racket[k_proc_spawn] loads the ELF into a fresh table and
-@racket[k_proc_run] enters the program with @racket[hal_user_enter].
-What makes it a process rather than a program is what happens on the
-way out:
+@racket[k_proc_spawn] loads the file's ELF into a fresh table and
+@racket[k_proc_run] enters the program from the registers the spawn
+wrote for it, with @racket[hal_user_enter_ctx]. What makes it a
+process rather than a program is what happens on the way out:
 
 @itemize[
  @item{@bold{exit} is the HAL's @racket[HAL_SYS_EXIT] system call: the
@@ -406,8 +406,8 @@ way out:
 The scheduling is cooperative and nested: nothing pre-empts a process,
 and fork runs the child to its exit before the parent's fork returns.
 That keeps every piece small and the order of the lesson's lines is the
-order of the calls, but it is not how a Unix feels: a timer-driven
-preemption belongs with a real allocator and exec (docs/ROADMAP.md).
+order of the calls, but it is not how a Unix feels: timer-driven
+preemption belongs with the hardware milestone (docs/ROADMAP.md).
 
 The user context is the one new HAL idea. @racket[hal_user_ctx_save]
 copies the registers the SVC entry pushed (all of them, r0 to r12 and
@@ -428,6 +428,65 @@ second forks. The child writes, adds 100 to the program's variable
 copy (4661), waits for the child and exits with its code. The two
 numbers, 4661 and 4761, are the address space copy: the child's write
 went to its own section.
+
+@subsection[#:tag "guide-unix-m7"]{Unix: files}
+
+Until now a program could only talk to the kernel through two calls made
+for the lesson. Milestone 7 gives it what a Unix program expects: files.
+A program opens @tt{/dev/console}, writes to the descriptor, reads,
+closes; it is started from @tt{/bin/user_hello}, a file; and it can
+@tt{exec} a file to become another program. Each idea is one file, and
+the files depend on each other in one direction:
+
+@itemize[
+ @item{@filepath{kernel/unix/k_dev.c}: a @bold{character device} is a
+ name and two functions, read and write, between a kernel buffer and
+ the device. @filepath{k_console.c} is the first driver: the HAL's UART
+ as @tt{/dev/console}. A write to it is the plain bytes, no prefix: the
+ kernel's own @racket[k_printf] and the program's output share the port
+ without knowing of each other.}
+ @item{@filepath{kernel/unix/k_vfs.c}: the @bold{virtual file system}
+ turns a path into a vnode, one of a few kinds of thing (a device, a
+ file), through a mount table keyed by the first component of the path.
+ @tt{/dev} is the device table; @tt{/bin} is a ROM file system.}
+ @item{@filepath{kernel/unix/k_romfs.c}: the @bold{ROM file system} reads
+ an image the build tool made: each program's ELF as a record of name
+ and bytes. The image is what a disk will hold; the kernel reads it in
+ place.}
+ @item{@filepath{kernel/unix/k_file.c}: an @bold{open file} is a vnode
+ and a position, shared by every descriptor that refers to it. Each
+ process has four descriptors; fork copies the table, so parent and
+ child share the open files (and the position); exit closes them.}
+ @item{@filepath{kernel/unix/k_user.c}: the copies between a user
+ address and a kernel buffer. Every byte that crosses a system call goes
+ through here, bounded by the kernel.}
+]
+
+With files, @bold{exec} becomes possible and the process table stops
+needing the program's bytes: @racket[k_proc_spawn] takes a path, and
+@racket[k_proc_exec] replaces the running process's program. exec
+checks the new file (@racket[k_elf_check]) before it gives up the old
+image, so a failed exec returns -1 and the program goes on; a
+successful one releases the old sections, maps the new image, writes
+the registers a fresh program starts with (the same @racket[ctx_start]
+spawn uses), and continues the process through @racket[hal_user_ctx_load].
+Its open files stay open: that is why the exec'd image in the lesson
+writes through descriptor 0, which the previous image opened.
+
+The section allocator grew up as well: one bit per 1 MB section of the
+arena, 32 sections in one word, given back when a process exits (its
+parent reaps it) or execs. Before, a process that exited left its
+sections behind; now the lesson runs three processes in a row out of
+the same slot and the same sections.
+
+The lesson runs @filepath{examples/unix/user_hello.c} three times from
+@tt{/bin/user_hello}. The first (argument 0) faults as before. The
+second (argument 1) forks as before, writing through a descriptor this
+time. The third (argument 2) execs @tt{/bin/user_hello} with argument 3
+and ends as that image: it writes @tt{hello from the exec'd image},
+reports 4242 and exits with 5. The process id never changed, and the
+kernel's line says so: @tt{proc 1 (user_hello): exec ... from
+/bin/user_hello}.
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -642,8 +701,18 @@ standard's own error for the rest.
  @item{@secref["guide-unix-proc"] gives each run an address space of
  its own (@racket[k_proc_spawn], @racket[k_proc_run]) and the three
  system calls a Unix is built on: fork, wait and exit.}
- @item{Not yet: exec, preemption, copy-on-write, second-level pages and
- a real allocator.}
+ @item{Not yet: preemption, copy-on-write, second-level pages.}
+]
+
+@subsection{Milestone 7 (unix): files}
+
+@itemize[
+ @item{@secref["guide-unix-m7"] gives the kernel files: character devices
+ (@racket[k_dev_register]), a mount table and path lookup
+ (@racket[k_vfs_lookup]), open file descriptions and descriptors
+ (@racket[k_file_open]), a ROM file system (@racket[k_romfs_mount]) and
+ exec (@racket[k_proc_exec]).}
+ @item{Not yet: directories, dup, pipes, a writable file system.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -758,9 +827,14 @@ far, not counting thread 0.}
 
 Defined in @filepath{kernel/unix/k_elf.h}.
 
+@defproc[(k_elf_check [image bytes?] [size exact-nonnegative-integer?] [info (or/c false? (box/c k_elf-info?))]) boolean?]{Checks
+that @racket[image] is an ELF @racket[k_elf_load] would load: a 32-bit
+little-endian ARM executable whose every segment lies inside the file.
+Fills @racket[info] when given; prints why not and returns false
+otherwise.}
+
 @defproc[(k_elf_load [image bytes?] [size exact-nonnegative-integer?] [segment procedure?] [ctx any/c] [info (box/c k_elf-info?)]) boolean?]{Checks
-that @racket[image] is a 32-bit little-endian ARM executable whose
-segments lie inside the file, then calls
+the image (@racket[k_elf_check]), then calls
 @racket[(segment ctx vaddr src filesz memsz)] once per loadable segment
 in file order; @racket[src] points into the file and the segment occupies
 @racket[memsz] bytes at @racket[vaddr] at run time (the part beyond
@@ -773,12 +847,20 @@ false.}
 
 Defined in @filepath{kernel/unix/k_proc.h}. System calls:
 @racket[K_SYS_FORK] (10), @racket[K_SYS_WAIT] (11), @racket[K_SYS_GETPID]
-(12); exit stays the HAL's @racket[HAL_SYS_EXIT].
+(12), @racket[K_SYS_EXEC] (13); exit stays the HAL's @racket[HAL_SYS_EXIT].
 
-@defproc[(k_proc_spawn [name string?] [image bytes?] [size exact-nonnegative-integer?] [arg exact-nonnegative-integer?]) pid?]{Loads
-the ELF @racket[image] as a new process that starts with @racket[arg] in
-r0, and returns its id, or 0 when the table is full or the file is not
-loadable. The process runs at @racket[k_proc_run].}
+@defproc[(k_proc_spawn [path string?] [arg exact-nonnegative-integer?]) pid?]{Loads
+the ELF file at @racket[path] (through @racket[k_vfs_lookup]) as a new
+process named after the file, which starts with @racket[arg] in r0, and
+returns its id, or 0 when the table is full or the path is not a
+loadable ELF. The process runs at @racket[k_proc_run].}
+
+@defproc[(k_proc_exec [path string?] [arg exact-nonnegative-integer?]) exact-integer?]{Replaces
+the running process's program with the file at @racket[path], which
+starts with @racket[arg] in r0, after @racket[k_elf_check] has accepted
+it, and continues the process at that program's first instruction with
+its open files kept; never returns then. Returns -1, the program going
+on, when the path is not a loadable ELF.}
 
 @defproc[(k_proc_run [pid pid?] [exit-code (box/c exact-nonnegative-integer?)] [faulted (box/c boolean?)]) exact-integer?]{Runs
 @racket[pid] and every process it forks until @racket[pid] exits, then
@@ -794,10 +876,79 @@ exits.}
 
 @defproc[(k_proc_current) pid?]{The running process; 0 outside
 @racket[k_proc_run].}
-@defproc[(k_proc_reap [pid pid?]) void?]{Frees a zombie's slot; its
-sections stay allocated.}
-@defproc[(k_proc_section_alloc) uint32?]{The next free 1 MB section of
-the process arena; panics when it is full.}
+@defproc[(k_proc_reap [pid pid?]) void?]{Frees a zombie's slot and gives
+its sections back.}
+@defproc[(k_proc_section_alloc) uint32?]{A free 1 MB section of the
+process arena; panics when it is full.}
+@defproc[(k_proc_section_free [pa exact-nonnegative-integer?]) void?]{Gives
+a section back.}
+
+@section[#:tag "ref-files"]{Files (unix)}
+
+System calls: @racket[K_SYS_OPEN] (20), @racket[K_SYS_READ] (21),
+@racket[K_SYS_WRITE] (22), @racket[K_SYS_CLOSE] (23), answered by the
+kernel's @racket[hal_user_syscall_handler] through the functions below,
+with the program's bytes copied in and out by @racket[k_user_in] and
+@racket[k_user_out].
+
+@subsection{Devices: @filepath{kernel/unix/k_dev.h}}
+
+@defproc[(k_dev_register [dev k_dev?]) boolean?]{Puts the device in the
+table under its name; false when the table is full or the name is taken.
+A @deftech{k_dev} holds a name, a @racket[read] and a @racket[write],
+both between a kernel buffer and the device.}
+@defproc[(k_dev_find [name string?]) (or/c false? k_dev?)]{The device with
+that name.}
+@defproc[(k_console_init) void?]{Registers the HAL's UART as the device
+@tt{console} (@filepath{kernel/unix/k_console.c}).}
+
+@subsection{Paths: @filepath{kernel/unix/k_vfs.h}}
+
+@defproc[(k_vfs_mount [prefix string?] [lookup procedure?]) boolean?]{Mounts
+a file system at @tt{/<prefix>}: @racket[(lookup name out)] answers for
+every path under it.}
+@defproc[(k_vfs_lookup [path string?] [out (box/c k_vnode?)]) boolean?]{Resolves
+a path of two components (@tt{/bin/user_hello}) to a @deftech{k_vnode}:
+a device (@racket[K_VNODE_DEV]) or a file (@racket[K_VNODE_FILE], with
+its bytes and size).}
+
+@subsection{Open files: @filepath{kernel/unix/k_file.h}}
+
+@defproc[(k_file_open [pid pid?] [path string?]) exact-integer?]{Opens the
+path for the process: a new open file description (the vnode and a
+position) and the process's lowest free descriptor. -1 when the path
+does not resolve or a table is full.}
+@defproc[(k_file_read [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Reads
+up to @racket[n] bytes into the kernel buffer; 0 at end of file, -1 on
+a bad descriptor.}
+@defproc[(k_file_write [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Writes
+to a device; -1 on a bad descriptor or a file (read-only).}
+@defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
+the descriptor, the description when that was its last one.}
+@defproc[(k_file_fork [parent pid?] [child pid?]) void?]{The child's
+descriptors are the parent's, sharing the descriptions.}
+@defproc[(k_file_exit [pid pid?]) void?]{Closes every descriptor of the
+process.}
+
+@subsection{The ROM file system: @filepath{kernel/unix/k_romfs.h}}
+
+@defproc[(k_romfs_mount [image bytes?] [size exact-nonnegative-integer?]) boolean?]{Mounts
+the image at @tt{/bin}. The format is a sequence of 4-byte aligned
+records: @tt{"KR"}, the name length (2 bytes), the size (4 bytes), the
+NUL-terminated name, the bytes; a record with an empty name ends the
+image. The build tool writes it (@racket[build-romfs] in
+@filepath{tools/build.rkt}).}
+
+@subsection{User memory: @filepath{kernel/unix/k_user.h}}
+
+@defproc[(k_user_in [dst bytes?] [src exact-nonnegative-integer?] [n exact-nonnegative-integer?]) void?]{Copies
+@racket[n] bytes from a user address into a kernel buffer; the caller
+bounds @racket[n].}
+@defproc[(k_user_out [dst exact-nonnegative-integer?] [src bytes?] [n exact-nonnegative-integer?]) void?]{The
+other way.}
+@defproc[(k_user_str [dst string?] [src exact-nonnegative-integer?] [max exact-nonnegative-integer?]) boolean?]{Copies
+a NUL-terminated string from a user address, at most @racket[max] - 1
+bytes; false when it is longer.}
 
 @defproc[(hal_user_syscall_handler [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?]) exact-nonnegative-integer?]{Kernel:
 answers a system call the program made with @racket[hal_user_syscall].

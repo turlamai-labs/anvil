@@ -25,8 +25,8 @@ milestones additionally require a run on the real board.
 | M4 | Kernel in the high half (TTBR1, bootstrap table in `startup.S`), user mode with a per-program TTBR0 table, system call entry/exit, user faults stop the program instead of the kernel | done |
 | M5 | Kernel threads: cooperative round-robin scheduler over a static array (`kernel/unix/k_thread.c`), stack swap in assembly (`hal_ctx_switch`), user programs run from a thread | done |
 | M6 | Processes: ELF loader (`kernel/unix/k_elf.c`, programs built as files with `boards/virt/user.ld`), per-process TTBR0 tables, fork/exit/wait (`kernel/unix/k_proc.c`), user context save/load in the HAL | done |
-| M7 | VFS, a read-only ROM filesystem, a character device driver model (Linux `file_operations` style); exec loads a program from a file, with a section allocator and a free list | planned |
-| M8 | `compat/posix`: pthread subset, epoll, mmap; timer preemption, copy-on-write fork, second-level pages; guide chapter mapping each to Linux | planned |
+| M7 | Files: character devices (`kernel/unix/k_dev.c`, console driver), VFS lookup through a mount table (`k_vfs.c`), open file descriptions and per-process descriptors (`k_file.c`), a ROM file system built by the build tool (`k_romfs.c`), exec with a section bitmap (`k_proc.c`) | done |
+| M8 | Directories and a writable file system; `compat/posix`: pthread subset, epoll, mmap, dup, pipes; timer preemption, copy-on-write fork, second-level pages; guide chapter mapping each to Linux | planned |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared
@@ -37,4 +37,4 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | RTOS M1 to M4 done; Unix M1 to M6 done |
+| Guide chapters per milestone | RTOS M1 to M4 done; Unix M1 to M7 done |

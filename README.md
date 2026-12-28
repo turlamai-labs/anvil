@@ -42,7 +42,7 @@ hal/arm-m/   Cortex-M startup, SysTick, PendSV port
 hal/arm-a/   Cortex-A startup, exception stubs, GICv2, generic timer, MMU
 boards/      board drivers and linker scripts
 kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
-kernel/unix  kernel threads (cooperative round-robin), ELF loader, processes (fork/wait/exit); VFS (later milestones)
+kernel/unix  kernel threads (cooperative round-robin), ELF loader, processes (fork/wait/exit/exec), files (devices, VFS, ROM fs); directories and a writable fs (later milestones)
 examples/    one lesson per file; the profile entry point lives here too
 compat/      FreeRTOS layer in FreeRTOS's header layout, AUTOSAR OS layer (one file per concept); POSIX layer (planned)
 lib/         freestanding string helpers
@@ -69,8 +69,9 @@ enforces this; `test` runs it before compiling.
 | unix interrupts | GICv2 distributor and CPU interface, generic timer tick, software-generated interrupts, handler registration | Handlers do not nest; no threads to wake yet |
 | unix memory | Kernel in the high half (TTBR1), bootstrap table in `startup.S`, 1 MB sections, RAM and device attributes, aborts report the fault address (ADR 0004) | No pages finer than 1 MB (M8) |
 | unix user mode | A program in the low half with its own TTBR0 table and unprivileged CPU mode, `svc` system calls in and out, a user fault stops the program and the kernel continues | No copy-on-write (M8) |
-| unix ELF | Programs are ELF files built apart from the kernel (`boards/virt/user.ld`); `k_elf_load` parses, the kernel maps one section per segment and copies | No exec; programs carried in the kernel image until a file system (M7) |
-| unix processes | Up to eight processes with an address space each, fork (whole sections copied), wait, exit, zombies reaped by the parent; the kernel resumes a forked parent from its saved registers (`hal_user_ctx_*`) | No exec, no pre-emption (fork runs the child to its exit), no free list of sections (M7) |
+| unix ELF | Programs are ELF files built apart from the kernel (`boards/virt/user.ld`); `k_elf_load` parses, the kernel maps one section per segment and copies | No dynamic linking |
+| unix processes | Up to eight processes with an address space each, fork (whole sections copied), wait, exit, zombies reaped by the parent, exec from a file; the kernel resumes a forked parent from its saved registers (`hal_user_ctx_*`); sections tracked in a bitmap | No pre-emption (fork runs the child to its exit), no copy-on-write (M8) |
+| unix files | Character devices (`k_dev`, the console as `/dev/console`), paths through a mount table (`k_vfs`), open file descriptions shared by descriptors across fork (`k_file`), a ROM file system at `/bin` that the build tool packs and `exec` loads from | No directories, no writable file system, no pipes (M8) |
 | unix threads | Cooperative round-robin kernel threads over a static array, caller-provided stacks, stack swap in assembly (`hal_ctx_switch`) | No pre-emption (timer-driven yield next) |
 | Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
 | Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |
