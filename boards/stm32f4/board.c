@@ -85,7 +85,7 @@ uint32_t hal_tick_hz(void)
 
 void hal_boot_info(void)
 {
-    uint32_t cpuid = *(volatile uint32_t *)0xE000ED00u;
+    uint32_t cpuid = ARM_M_SCB_CPUID;
     uint32_t part = (cpuid >> 4) & 0xFFFu;
     uint32_t rev = cpuid & 0xFu;
     uint32_t dev = STM32_DBGMCU_IDCODE & 0xFFFu;

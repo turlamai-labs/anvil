@@ -72,3 +72,6 @@ typedef struct {
 
 /* Console UART selection. QEMU's netduinoplus2 exposes USART1 as serial0. */
 #define BOARD_CONSOLE_USART 1
+
+/* NVIC line the demo uses for a software-pended interrupt (EXTI0). */
+#define BOARD_DEMO_IRQ 6

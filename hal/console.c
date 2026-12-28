@@ -158,14 +158,21 @@ static int vprintf(const char *fmt, va_list ap)
 
 int kv_printf(const char *fmt, va_list ap)
 {
-    return vprintf(fmt, ap);
+    /* One line is atomic: a pre-empted task must not interleave its
+     * characters with another task's line. Masking interrupts for the
+     * duration of a console write is acceptable at 115200 baud for a
+     * teaching kernel; a buffer would be the production answer. */
+    bool crit = hal_critical_enter();
+    int n = vprintf(fmt, ap);
+    hal_critical_exit(crit);
+    return n;
 }
 
 int k_printf(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    int n = vprintf(fmt, ap);
+    int n = kv_printf(fmt, ap);
     va_end(ap);
     return n;
 }

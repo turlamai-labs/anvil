@@ -5,6 +5,8 @@
  * context switch request, time.
  */
 
+#include <inttypes.h>
+
 #include <hal/arm-m/arm-m.h>
 #include <hal/hal.h>
 
@@ -71,10 +73,53 @@ void hal_systick_isr(void)
     hal_tick_isr();
 }
 
-__attribute__((weak)) void hal_tick_isr(void)
+bool hal_in_isr(void)
 {
+    return arm_m_ipsr() != 0;
 }
 
-__attribute__((weak)) void hal_irq_isr(void)
+/* PendSV and SysTick get the lowest and second-lowest priority so that any
+ * peripheral interrupt pre-empts them and a give from an ISR takes effect
+ * as soon as the ISR returns. */
+void hal_irq_init(void)
+{
+    ARM_M_SCB_SHPR3 = (0xFFu << 16) | (0xE0u << 24);   /* PendSV = 0xFF, SysTick = 0xE0 */
+}
+
+static void (*s_handlers[ARM_M_IRQ_COUNT])(void);
+
+void hal_irq_attach(unsigned irq, void (*handler)(void))
+{
+    if (irq >= ARM_M_IRQ_COUNT || handler == NULL) {
+        hal_panic("hal_irq_attach: bad irq %u", irq);
+    }
+    s_handlers[irq] = handler;
+    ARM_M_NVIC_IPR(irq) = 0xC0u;   /* all lines above PendSV and SysTick */
+    ARM_M_NVIC_ISER(irq / 32) = 1u << (irq % 32);
+}
+
+void hal_irq_pend(unsigned irq)
+{
+    if (irq >= ARM_M_IRQ_COUNT) {
+        hal_panic("hal_irq_pend: bad irq %u", irq);
+    }
+    ARM_M_NVIC_ISPR(irq / 32) = 1u << (irq % 32);
+}
+
+/* Shared external interrupt entry: ICSR.VECTACTIVE is the exception number,
+ * 16 + irq for external lines. */
+/* Shared external interrupt entry: ICSR.VECTACTIVE is the exception number,
+ * 16 + irq for external lines. PendSV and SysTick have their own vectors and
+ * never reach this function. */
+void hal_irq_isr(void)
+{
+    unsigned irq = (ARM_M_SCB_ICSR & ARM_M_ICSR_VECTACTIVE_MASK) - 16u;
+    if (irq >= ARM_M_IRQ_COUNT || s_handlers[irq] == NULL) {
+        hal_panic("unhandled interrupt %u", irq);
+    }
+    s_handlers[irq]();
+}
+
+__attribute__((weak)) void hal_tick_isr(void)
 {
 }

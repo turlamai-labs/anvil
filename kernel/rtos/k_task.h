@@ -18,7 +18,24 @@ typedef enum {
     K_READY,
     K_RUNNING,
     K_BLOCKED_SLEEP,
+    K_BLOCKED,          /* waiting on a synchronisation object (see wait_kind) */
 } k_state;
+
+/* What a K_BLOCKED task is waiting on. k_sync.c owns these values. */
+typedef enum {
+    K_WAIT_NONE = 0,
+    K_WAIT_SEM,
+    K_WAIT_MUTEX,
+    K_WAIT_QUEUE_SEND,
+    K_WAIT_QUEUE_RECV,
+} k_wait_kind;
+
+/* Outcome of a blocking call. */
+#define K_WAIT_OK 0u
+#define K_WAIT_TIMED_OUT 1u
+
+/* Pass as a timeout to block without a deadline. */
+#define K_WAIT_FOREVER UINT32_MAX
 
 typedef struct k_task {
     /* Saved stack pointer. Must stay the first field: hal/arm-m/port.S
@@ -28,9 +45,14 @@ typedef struct k_task {
     uint8_t base_prio;    /* assigned priority (priority inheritance may raise prio) */
     uint8_t state;        /* k_state */
     uint8_t slice_ticks;  /* remaining quantum for round-robin */
-    uint32_t wake_tick;   /* tick at which a sleeping task becomes ready */
+    uint32_t wake_tick;   /* deadline for K_BLOCKED_SLEEP and timed waits */
+    uint8_t wait_kind;    /* k_wait_kind while K_BLOCKED */
+    uint8_t wait_timed;   /* nonzero when the wait has a deadline */
+    uint8_t wait_result;  /* K_WAIT_OK or K_WAIT_TIMED_OUT after the wait */
     const char *name;
-    struct k_task *next;  /* link in the ready list of its priority */
+    struct k_task *next;       /* link in the ready list of its priority */
+    struct k_task *wait_next;  /* link in the wait list of one object */
+    void *wait_obj;            /* the object whose wait list holds this task */
 } k_task;
 
 /* Creates a task with a caller-provided stack. Safe to call before k_start()

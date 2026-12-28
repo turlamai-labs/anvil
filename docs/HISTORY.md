@@ -29,6 +29,16 @@ systems, the guide explains it in a "history" box.
 - **Board conditionals in the kernel.** All CPU and board code lives in
   `hal/` and `boards/`. `kernel/` contains no inline assembly and no
   register addresses.
+- **Recursive mutexes.** A task that locks a mutex it already holds panics.
+  Recursion hides a design mistake; the guide explains why real kernels
+  offer it anyway.
+- **`...FromISR` twins of every call.** A give never blocks, so it is safe
+  from interrupt context by construction and needs no second name. Calls
+  that block refuse to run from an interrupt handler. The FreeRTOS
+  compatibility layer adds the twin names because its readers expect them.
+- **One vector per interrupt line.** On Cortex-M every external line enters
+  the same C function and dispatches through a registered handler, so a
+  port needs no generated vector table.
 
 ## Build system
 

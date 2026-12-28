@@ -6,10 +6,12 @@ A two-profile teaching operating system that runs on real hardware: an RTOS
 for Cortex-M4 boards and a Unix-style kernel for Cortex-A7 boards, built from
 one tree with one hardware abstraction layer.
 
-**Status: milestone M1.** Both profiles build with `-std=c2x -Wall -Wextra
--Werror` and boot under QEMU. The RTOS runs a fixed-priority pre-emptive
-scheduler with FPU-aware context switches. No board is qualified yet; the
-first targets are STM32F4 (rtos) and i.MX6ULL (unix).
+**Status: milestone M2 in progress.** Both profiles build with `-std=c2x
+-Wall -Wextra -Werror` and boot under QEMU. The RTOS runs a fixed-priority
+pre-emptive scheduler with FPU-aware context switches, counting semaphores,
+priority-inheriting mutexes and queues; a semaphore given from a software-
+pended interrupt wakes its waiter. No board is qualified yet; the first
+targets are STM32F4 (rtos) and i.MX6ULL (unix).
 
 ## First boot
 
@@ -49,7 +51,8 @@ docs/        roadmap, ADRs, HISTORY, Scribble manual
 | Area | Current evidence | Boundary |
 |---|---|---|
 | rtos boot | QEMU netduinoplus2, USART1 console | Clock tree (PLL) not configured; HSI only |
-| rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | No mutex, queue or semaphore yet (M2) |
+| rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | No tickless idle |
+| rtos sync | Semaphores, priority-inheriting mutexes, queues, tick timeouts, ISR-safe gives, interrupt registration | No event groups or memory pools yet (M2) |
 | unix boot | QEMU raspi2b, PL011 console, system timer | MMU off, no interrupts, no processes (M2+) |
 | Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
 | Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |

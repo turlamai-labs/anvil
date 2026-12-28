@@ -6,8 +6,9 @@
 以及面向 Cortex-A7 开发板的 Unix 风格内核。两者来自同一棵源码树，共用一套硬件
 抽象层。
 
-**状态：里程碑 M1。** 两个 profile 均以 `-std=c2x -Wall -Wextra -Werror`
-编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式调度器，上下文切换保存 FPU 帧。
+**状态：里程碑 M2 进行中。** 两个 profile 均以 `-std=c2x -Wall -Wextra -Werror`
+编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式调度器，上下文切换保存 FPU 帧，
+并提供计数信号量、优先级继承互斥和队列；软件挂起中断里给出的信号量能唤醒等待任务。
 尚未在任何开发板上验证；首批目标是 STM32F4（rtos）和 i.MX6ULL（unix）。
 
 ## 第一次启动
@@ -47,7 +48,8 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | 领域 | 当前证据 | 边界 |
 |---|---|---|
 | rtos 启动 | QEMU netduinoplus2，USART1 控制台 | 未配置时钟树（PLL），仅使用 HSI |
-| rtos 调度器 | 固定优先级、时间片轮转、`k_sleep`、保存 FPU 帧的 PendSV 切换 | 尚无互斥、队列、信号量（M2） |
+| rtos 调度器 | 固定优先级、时间片轮转、`k_sleep`、保存 FPU 帧的 PendSV 切换 | 无 tickless 空闲 |
+| rtos 同步 | 信号量、优先级继承互斥、队列、tick 超时、ISR 安全的 give、中断注册 | 尚无事件组、内存池（M2） |
 | unix 启动 | QEMU raspi2b，PL011 控制台、系统定时器 | MMU 关闭，无中断，无进程（M2 起） |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |

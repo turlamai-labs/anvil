@@ -25,9 +25,10 @@ g_vectors:
     .word 0
     .word hal_pendsv_isr           /* PendSV: context switch, kernel port */
     .word hal_systick_isr           /* SysTick: hal time base + kernel tick */
-    /* External interrupts: STM32F405 has 82; a spurious one spins here. */
+    /* External interrupts: one shared C entry dispatches to the handler
+     * registered with hal_irq_attach(); a line without one spins there. */
     .rept 82
-    .word Default_Handler
+    .word hal_irq_isr
     .endr
 
     .section .text

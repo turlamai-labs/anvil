@@ -45,6 +45,31 @@ void hal_context_switch(void)
      * kernel threads). Nothing to request. */
 }
 
+bool hal_in_isr(void)
+{
+    /* Interrupt masking is the only mode the unix profile knows until the
+     * GIC driver arrives (M2); report thread mode. */
+    return false;
+}
+
+/* No interrupt controller driver yet; the GICv2 driver in M2 replaces these. */
+void hal_irq_init(void)
+{
+}
+
+void hal_irq_attach(unsigned irq, void (*handler)(void))
+{
+    (void)irq;
+    (void)handler;
+    hal_panic("hal_irq_attach: no interrupt controller driver yet");
+}
+
+void hal_irq_pend(unsigned irq)
+{
+    (void)irq;
+    hal_panic("hal_irq_pend: no interrupt controller driver yet");
+}
+
 void hal_wait_for_interrupt(void)
 {
     arm_a_wfi();

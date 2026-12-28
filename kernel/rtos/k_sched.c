@@ -76,10 +76,15 @@ void k_sched_tick(void)
     k_task *pool = k_task_pool();
     for (uint8_t i = 0; i < k_task_pool_size(); i++) {
         k_task *t = &pool[i];
-        if (t->state == K_BLOCKED_SLEEP && (int32_t)(s_ticks - t->wake_tick) >= 0) {
+        if ((int32_t)(s_ticks - t->wake_tick) < 0) {
+            continue;
+        }
+        if (t->state == K_BLOCKED_SLEEP) {
             t->state = K_READY;
             t->slice_ticks = K_SLICE_TICKS;
             push_tail(t);
+        } else if (t->state == K_BLOCKED && t->wait_timed) {
+            k_wait_timeout(t);
         }
     }
 
@@ -108,6 +113,29 @@ k_task *k_sched_switch(k_task *prev)
     next->state = K_RUNNING;
     k_cur = next;
     return next;
+}
+
+void k_sched_wake(k_task *t)
+{
+    t->state = K_READY;
+    t->slice_ticks = K_SLICE_TICKS;
+    push_tail(t);
+    k_sched_preempt_check();
+}
+
+void k_sched_reprioritize(k_task *t, uint8_t prio)
+{
+    if (t->prio == prio) {
+        return;
+    }
+    bool in_ready_list = (t->state == K_READY || t->state == K_RUNNING);
+    if (in_ready_list) {
+        k_sched_remove(t);
+    }
+    t->prio = prio;
+    if (in_ready_list) {
+        push_tail(t);
+    }
 }
 
 uint32_t k_sched_ticks(void)

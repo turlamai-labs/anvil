@@ -42,10 +42,13 @@
            "boards/stm32f4/stm32f4.ld"
            '("hal/arm-m/startup.S" "hal/arm-m/arm-m.c" "hal/arm-m/port.S"
              "hal/console.c" "hal/panic.c" "lib/string.c"
-             "kernel/rtos/k_sched.c" "kernel/rtos/k_task.c" "kernel/rtos/kmain.c"
+             "kernel/rtos/k_sched.c" "kernel/rtos/k_task.c" "kernel/rtos/k_sync.c" "kernel/rtos/kmain.c"
              "boards/stm32f4/board.c")
            '("[fast  ] tick=" "[slow  ] iteration" "[worker] 50M iterations"
-             "starting scheduler")))
+             "starting scheduler"
+             "[isr   ] semaphore from IRQ6, 0"
+             "[mutex ] low holds" "[mutex ] low releases at prio=1" "[mutex ] high holds"
+             "[queue ] got 10, queued=0" "[queue ] receive timed out")))
 
 (define unix-profile
   (profile "unix" "raspi2b" "cortex-a7"

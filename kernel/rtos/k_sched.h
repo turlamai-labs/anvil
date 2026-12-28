@@ -20,6 +20,19 @@ k_task *k_sched_pick(void);
 /* Pending a switch if a ready task has higher priority than the current one. */
 void k_sched_preempt_check(void);
 
+/* Makes a blocked task ready again. Caller holds a critical section or runs
+ * in an ISR. The caller has already removed it from any wait list. */
+void k_sched_wake(k_task *t);
+
+/* Changes the effective priority of a task and moves it between ready lists
+ * if it is in one. Used by priority inheritance. */
+void k_sched_reprioritize(k_task *t, uint8_t prio);
+
+/* Called by the tick for a K_BLOCKED task whose deadline has passed. Lives in
+ * k_sync.c because it must remove the task from its object's wait list and
+ * undo any priority inheritance. */
+void k_wait_timeout(k_task *t);
+
 /* Kernel tick: wakes sleeping tasks and applies time slicing. Called from
  * hal_tick_isr(), so interrupts are already masked. */
 void k_sched_tick(void);

@@ -34,6 +34,13 @@ The guide is written milestone by milestone (see @filepath{docs/ROADMAP.md}).
   the system timer.}
 ]
 
+@subsection{Milestone 2: waiting and interrupt handlers}
+
+@itemize[
+ @item{@secref["guide-rtos-m2"] adds semaphores, priority-inheriting
+  mutexes, queues and interrupt registration to the RTOS profile.}
+]
+
 @subsection[#:tag "guide-rtos-m1"]{RTOS: boot and scheduler}
 
 Sources to read, in order:
@@ -63,6 +70,36 @@ Sources to read, in order:
   timer.}
 ]
 
+@subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
+
+Milestone 2 adds the three primitives every RTOS is built from. Read
+@filepath{kernel/rtos/k_sync.c} top to bottom; the wait-list helpers come
+first and everything else is expressed through them.
+
+@itemize[
+ @item{A @bold{wait list} is a singly linked list ordered by effective
+  priority, FIFO among equals. A task that blocks leaves the ready list and
+  joins exactly one wait list; the object's give path moves it back.}
+ @item{@racket[k_sem] counts, or hands itself to the first waiter. A give
+  from an interrupt handler is safe because it never blocks: it wakes the
+  waiter and pends the switch exception.}
+ @item{@racket[k_mutex] is non-recursive and inherits priority: when a
+  higher-priority task blocks on it, the owner's effective priority is raised
+  before the waiter stops being runnable. The demo prints the owner's
+  effective priority at release; it is the waiter's priority, not its own.}
+ @item{@racket[k_queue] stores pointers in caller-provided slots. Senders
+  and receivers each have a wait list; a receive wakes one sender and a send
+  wakes one receiver.}
+ @item{Interrupt lines are registered with @racket[hal_irq_attach] and the
+  Cortex-M vector table routes every external line through one C entry,
+  @racket[hal_irq_isr]. PendSV and SysTick run at the lowest priorities so a
+  give from a peripheral interrupt takes effect as soon as the handler
+  returns.}
+]
+
+The demo in @filepath{kernel/rtos/kmain.c} runs all four in a deterministic
+order; @tt{racket tools/build.rkt test} asserts that order.
+
 @section[#:tag "reference"]{Reference}
 
 @section[#:tag "ref-hal"]{HAL}
@@ -77,6 +114,18 @@ they were enabled before.}
 mask saved by @racket[hal_critical_enter].}
 
 @defproc[(hal_context_switch) void?]{Pends a context switch.}
+
+@defproc[(hal_in_isr) boolean?]{True inside an interrupt handler. Blocking
+calls check this and panic.}
+
+@defproc[(hal_irq_init) void?]{Sets the priority of the switch and tick
+exceptions. Call once before attaching any line.}
+
+@defproc[(hal_irq_attach [irq exact-nonnegative-integer?] [handler procedure?]) void?]{Routes
+an interrupt line to a handler and enables the line.}
+
+@defproc[(hal_irq_pend [irq exact-nonnegative-integer?]) void?]{Forces an
+interrupt line pending, as a peripheral assertion would.}
 
 @defproc[(hal_millis) uint32?]{Milliseconds since boot.}
 
@@ -98,3 +147,42 @@ level and switches.}
 given number of kernel ticks.}
 
 @defproc[(k_ticks) uint32?]{Tick counter since boot.}
+
+@subsection{Synchronisation}
+
+Every blocking call takes a timeout in ticks: @racketid{K_WAIT_FOREVER} or
+a count. It returns @racketid{#f} on timeout and must not be called from an
+interrupt handler.
+
+@defproc[(k_sem_init [s k_sem?] [initial exact-nonnegative-integer?]
+[limit exact-positive-integer?]) void?]{Initialises a counting semaphore.}
+
+@defproc[(k_sem_take [s k_sem?] [timeout exact-nonnegative-integer?]) boolean?]{Waits
+for one count.}
+
+@defproc[(k_sem_give [s k_sem?]) void?]{Releases one count or hands the
+semaphore to the first waiter. Safe from interrupt context.}
+
+@defproc[(k_sem_count [s k_sem?]) exact-nonnegative-integer?]{Current count.}
+
+@defproc[(k_mutex_init [m k_mutex?]) void?]{Initialises an unlocked mutex.}
+
+@defproc[(k_mutex_lock [m k_mutex?] [timeout exact-nonnegative-integer?]) boolean?]{Locks,
+raising the owner's priority while waiting. Locking a mutex already held
+panics: the mutex is not recursive.}
+
+@defproc[(k_mutex_unlock [m k_mutex?]) boolean?]{Unlocks and hands ownership
+to the first waiter. Returns @racketid{#f} if the caller is not the owner.}
+
+@defproc[(k_queue_init [q k_queue?] [slots vector?] [cap exact-positive-integer?]) void?]{Initialises
+a queue over caller-provided pointer slots.}
+
+@defproc[(k_queue_send [q k_queue?] [item any/c] [timeout exact-nonnegative-integer?]) boolean?]{Sends
+at the tail, blocking while full. From an interrupt handler it only
+succeeds when a slot is free.}
+
+@defproc[(k_queue_recv [q k_queue?] [item (or/c #f box?)] [timeout exact-nonnegative-integer?]) boolean?]{Receives
+from the head; stores the pointer in @racket[item] when it is a box.}
+
+@defproc[(k_queue_count [q k_queue?]) exact-nonnegative-integer?]{Items
+queued.}

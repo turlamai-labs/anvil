@@ -41,6 +41,24 @@ void hal_critical_exit(bool prev);
 /* Request a context switch from the scheduler (pends the switch exception). */
 void hal_context_switch(void);
 
+/* True while executing an interrupt handler. Kernels use it to refuse
+ * blocking calls from ISR context. */
+bool hal_in_isr(void);
+
+/* External interrupt lines ----------------------------------------------- */
+
+/* CPU-level priority of the switch and tick exceptions. Called once from
+ * the board before any line is enabled. */
+void hal_irq_init(void);
+
+/* Routes an interrupt line to a handler and enables the line. The handler
+ * runs with interrupts masked to the priority of the line. */
+void hal_irq_attach(unsigned irq, void (*handler)(void));
+
+/* Forces an interrupt line pending, exactly as a peripheral assertion
+ * would. Used by tests and by software-triggered interrupts. */
+void hal_irq_pend(unsigned irq);
+
 /* Wait until the next interrupt. Safe to call from the idle task. */
 void hal_wait_for_interrupt(void);
 
@@ -78,6 +96,8 @@ void kmain(void) __attribute__((noreturn));
 /* Interrupt handlers implemented by the kernel port. Weak defaults live in
  * hal/ so that a profile without a tick source still links. */
 void hal_tick_isr(void);
+/* Shared entry for every external interrupt line (vector table entry on
+ * Cortex-M); dispatches to the handler registered with hal_irq_attach(). */
 void hal_irq_isr(void);
 /* Context switch handler (vector table entry). Implemented by the hal port
  * (hal/arm-m/port.S on Cortex-M). */
