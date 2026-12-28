@@ -100,6 +100,22 @@ int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_c
    passed in are user addresses, valid only while the program runs. */
 uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2);
 
+/* Kernel threads (unix profile) --------------------------------------------- */
+
+/* Makes the stack frame a never-run thread starts from: nine words below
+ * `stack_top` (8-byte aligned), such that the first hal_ctx_switch to the
+ * returned stack pointer enters `entry(arg)`. A thread function that
+ * returns ends in a panic; the kernel ends threads itself. */
+uintptr_t hal_ctx_make(uintptr_t stack_top, void (*entry)(void *), void *arg);
+
+/* Swaps stacks: pushes the callee-saved registers and the return address
+ * on the running thread's stack, stores the resulting stack pointer in
+ * *save, loads `load` into the stack pointer and pops the same frame.
+ * Returns when another thread switches back. The caller masks interrupts
+ * across the call. On Cortex-M this does not exist (the port switches
+ * through PendSV instead). */
+void hal_ctx_switch(uintptr_t *save, uintptr_t load);
+
 /* Fatal -------------------------------------------------------------------- */
 
 /* Prints the message and spins forever with interrupts disabled. */

@@ -38,7 +38,7 @@ hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
 hal/arm-a/   Cortex-A 启动、异常桩、GICv2、通用定时器、MMU
 boards/      板级驱动与链接脚本
 kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
-kernel/unix  后续里程碑：MMU、ELF、系统调用、VFS
+kernel/unix  内核线程（协作式轮转）；后续里程碑：ELF、系统调用、VFS
 examples/    一课一个文件；两个 profile 的入口也在这里
 compat/      FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）、AUTOSAR OS 兼容层（一个概念一个文件）；POSIX 兼容层（规划中）
 lib/         freestanding 字符串辅助函数
@@ -63,6 +63,7 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | unix 中断 | GICv2 distributor 与 CPU interface、通用定时器 tick、软件触发中断、handler 注册 | handler 不嵌套；尚无线程可唤醒 |
 | unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004） | 无 1 MB 以下的页（M6） |
 | unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无 ELF 加载、无 fork（M6） |
+| unix 线程 | 协作式轮转内核线程，静态数组，调用方提供栈，栈切换用汇编实现（`hal_ctx_switch`） | 无抢占（下一步：定时器触发让出） |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |
 

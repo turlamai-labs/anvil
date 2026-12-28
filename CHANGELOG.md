@@ -7,6 +7,15 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: kernel threads. `kernel/unix/k_thread.{h,c}` is a cooperative
+  round-robin scheduler over a static array of up to eight threads with
+  caller-provided stacks; `k_thread_start` runs them until every one has
+  exited and returns to its caller (thread 0). The Cortex-A swap is
+  `hal_ctx_make`/`hal_ctx_switch`/`hal_ctx_start`
+  (`hal/arm-a/context.{c,S}`): nine words of frame, the swap itself in
+  assembly because the stack changes under the compiler's feet. Lesson 5:
+  three threads that yield and a thread that runs the user program.
+  Manual: "Unix: kernel threads" chapter, HAL and thread reference.
 - Unix: user mode. The kernel is linked in the high half of the address
   space (`KVA_OFFSET`, `boards/virt/virt.ld`) and `hal/arm-a/startup.S`
   bootstraps it: `.text.boot` runs on physical addresses, maps its own

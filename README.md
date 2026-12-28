@@ -42,7 +42,7 @@ hal/arm-m/   Cortex-M startup, SysTick, PendSV port
 hal/arm-a/   Cortex-A startup, exception stubs, GICv2, generic timer, MMU
 boards/      board drivers and linker scripts
 kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
-kernel/unix  MMU, ELF, syscalls, VFS (later milestones)
+kernel/unix  kernel threads (cooperative round-robin); ELF, syscalls, VFS (later milestones)
 examples/    one lesson per file; the profile entry point lives here too
 compat/      FreeRTOS layer in FreeRTOS's header layout, AUTOSAR OS layer (one file per concept); POSIX layer (planned)
 lib/         freestanding string helpers
@@ -69,6 +69,7 @@ enforces this; `test` runs it before compiling.
 | unix interrupts | GICv2 distributor and CPU interface, generic timer tick, software-generated interrupts, handler registration | Handlers do not nest; no threads to wake yet |
 | unix memory | Kernel in the high half (TTBR1), bootstrap table in `startup.S`, 1 MB sections, RAM and device attributes, aborts report the fault address (ADR 0004) | No pages finer than 1 MB (M6) |
 | unix user mode | A program in the low half with its own TTBR0 table and unprivileged CPU mode, `svc` system calls in and out, a user fault stops the program and the kernel continues | No ELF loader, no fork (M6) |
+| unix threads | Cooperative round-robin kernel threads over a static array, caller-provided stacks, stack swap in assembly (`hal_ctx_switch`) | No pre-emption (timer-driven yield next) |
 | Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
 | Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |
 

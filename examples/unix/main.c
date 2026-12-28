@@ -12,21 +12,29 @@
  * kernel continues, which is the whole point of the two halves. With arg
  * 1 it exits through the system call.
  *
+ * Milestone 5 adds kernel threads (kernel/unix/k_thread.c): the lesson
+ * runs three threads that print and yield, and the user program from a
+ * thread of its own, under a cooperative round-robin scheduler.
+ *
  * Lines the smoke test asserts:
  *   [unix  ] 10 ticks = 1 s
  *   [unix  ] SGI 0 pended from thread mode
  *   [unix  ] SGI 0 handled
  *   [unix  ] uptime 3 s
  *   [unix  ] mmu on: 130 sections
+ *   [unix  ] thread ping: round 1 (ping)
+ *   [unix  ] thread zoom: round 3 (zoom)
  *   [unix  ] user says: hello from user mode
  *   user fault: data abort: pc=... far=0xc0081000 section permission fault
- *   [unix  ] user exited with code 42
+ *   [unix  ] user exited with code 42 (rc 0)
+ *   [unix  ] threads: all exited, back in kmain
  */
 
 #include <inttypes.h>
 
 #include <hal/hal.h>
 #include <hal/mmu.h>
+#include <kernel/unix/k_thread.h>
 
 #define DEMO_SGI 0u
 
@@ -107,6 +115,58 @@ static int run_user(uint32_t arg, uint32_t *exit_code)
     return hal_user_enter(USER_TEXT_VA, USER_STACK_TOP, arg, exit_code);
 }
 
+/* Runs the user program twice from a thread of its own, exactly as
+ * kmain did in milestone 4: with argument 0 the program reads the
+ * kernel and is stopped, with argument 1 it exits. From the kernel's
+ * side a user program is a call that returns; the thread goes on. */
+static void thread_user(void *arg)
+{
+    (void)arg;
+    uint32_t exit_code = 0;
+    k_printf("[unix  ] user arg 0: the program reads the kernel\n");
+    run_user(0, &exit_code);
+    k_printf("[unix  ] user stopped by the kernel, back at tick %" PRIu32 "\n", s_ticks);
+    k_printf("[unix  ] user arg 1: the program exits\n");
+    int rc = run_user(1, &exit_code);
+    k_printf("[unix  ] user exited with code %" PRIu32 " (rc %d)\n", exit_code, rc);
+    k_thread_exit();
+}
+
+/* Lesson 5: cooperative kernel threads. Each thread prints its name and a
+ * round number, then yields; the order of the lines is the round-robin
+ * order of creation, because nothing pre-empts a thread. A thread ends
+ * with k_thread_exit(); returning from the function would be a panic. */
+#define THREAD_ROUNDS 3
+#define THREAD_STACK_WORDS 512
+
+static uint32_t s_stack_a[THREAD_STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t s_stack_b[THREAD_STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t s_stack_c[THREAD_STACK_WORDS] __attribute__((aligned(8)));
+static uint32_t s_stack_user[THREAD_STACK_WORDS] __attribute__((aligned(8)));
+
+static void thread_talker(void *arg)
+{
+    const char *name = (const char *)arg;
+    for (uint32_t round = 1; round <= THREAD_ROUNDS; round++) {
+        k_printf("[unix  ] thread %s: round %" PRIu32 " (%s)\n", name, round,
+                 k_thread_name(k_thread_self()));
+        k_thread_yield();
+    }
+    k_printf("[unix  ] thread %s: done\n", name);
+    k_thread_exit();
+}
+
+static void lesson_threads(void)
+{
+    k_thread_create("ping", thread_talker, "ping", s_stack_a, sizeof(s_stack_a));
+    k_thread_create("pong", thread_talker, "pong", s_stack_b, sizeof(s_stack_b));
+    k_thread_create("zoom", thread_talker, "zoom", s_stack_c, sizeof(s_stack_c));
+    k_thread_create("user", thread_user, NULL, s_stack_user, sizeof(s_stack_user));
+    k_printf("[unix  ] threads: %u created, starting\n", k_thread_count());
+    k_thread_start();
+    k_printf("[unix  ] threads: all exited, back in kmain\n");
+}
+
 void kmain(void)
 {
     hal_irq_disable();
@@ -142,13 +202,7 @@ void kmain(void)
         if (s_ticks >= 30u) {
             k_printf("[unix  ] uptime %" PRIu32 " s\n", s_ticks / hal_tick_hz());
             k_printf("[unix  ] mmu on: %u sections\n", hal_mmu_sections());
-            uint32_t exit_code = 0;
-            k_printf("[unix  ] user arg 0: the program reads the kernel\n");
-            run_user(0, &exit_code);
-            k_printf("[unix  ] user stopped by the kernel, back at tick %" PRIu32 "\n", s_ticks);
-            k_printf("[unix  ] user arg 1: the program exits\n");
-            int rc = run_user(1, &exit_code);
-            k_printf("[unix  ] user exited with code %" PRIu32 " (rc %d)\n", exit_code, rc);
+            lesson_threads();
             for (;;) {
                 hal_wait_for_interrupt();
             }

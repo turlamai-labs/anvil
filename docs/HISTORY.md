@@ -25,7 +25,10 @@ systems, the guide explains it in a "history" box.
   and ARMv7-A (Cortex-A7). Other ISAs arrive as new `hal/` ports, not as
   `#ifdef` in `kernel/`.
 - **Cooperative-only scheduling.** The RTOS is pre-emptive from day one;
-  yielding is an optimisation, not the scheduling model.
+  yielding is an optimisation, not the scheduling model. The unix
+  profile's threads are cooperative in M5 only because the swap comes
+  first: a timer-driven yield is the next step, and it reuses the same
+  `hal_ctx_switch`.
 - **Board conditionals in the kernel.** All CPU and board code lives in
   `hal/` and `boards/`. `kernel/` contains no inline assembly and no
   register addresses.

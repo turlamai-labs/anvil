@@ -78,6 +78,8 @@
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
              "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/arm-a/mmu.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
+             "kernel/unix/k_thread.c"
+             "hal/arm-a/context.c" "hal/arm-a/context.S"
              "examples/unix/main.c" "examples/unix/user_hello.c"
              "boards/virt/board.c")
            '("=== anvil / unix profile ==="
@@ -85,11 +87,16 @@
              "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
              "mmu    : on, 130 sections"
              "[unix  ] mmu on: 130 sections"
+             "[unix  ] threads: 4 created, starting"
+             "[unix  ] thread ping: round 1 (ping)"
+             "[unix  ] thread pong: round 2 (pong)"
+             "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] user says: hello from user mode"
              "[unix  ] user reports 4661"
              "user fault: data abort: pc=" "far=0xc0081000 section permission fault"
              "[unix  ] user stopped by the kernel"
-             "[unix  ] user exited with code 42 (rc 0)")))
+             "[unix  ] user exited with code 42 (rc 0)"
+             "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 

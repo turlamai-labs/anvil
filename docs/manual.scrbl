@@ -290,8 +290,55 @@ continues at the next line. With argument 1 it exits through the system
 call, and the kernel prints the exit code. A fault in a program is a
 line of output, not a dead kernel.
 
-What this milestone does not do, and milestone 5 will: run more than one
+What this milestone does not do, and milestone 6 will: run more than one
 program, load a program from a file, and map anything finer than 1 MB.
+
+@subsection[#:tag "guide-unix-m5"]{Unix: kernel threads}
+
+A kernel thread is a function with a stack of its own. The scheduler in
+@filepath{kernel/unix/k_thread.c} is a short file on purpose: an array of
+threads, an index into it, and a round-robin walk to the next runnable
+one. Read it with these three facts in mind.
+
+@itemize[
+ @item{@bold{A switch is a stack swap.} Everything a thread owns lives on
+ its stack or in the callee-saved registers r4 to r11. @racket[hal_ctx_switch]
+ pushes those nine words, stores the stack pointer into the slot of the
+ thread leaving, loads the slot of the thread arriving and pops the same
+ nine words. Nothing else distinguishes one thread from another.}
+ @item{@bold{A new thread starts from a frame the kernel wrote.}
+ @racket[hal_ctx_make] writes the nine words below the top of the new
+ stack: the entry in r4, the argument in r5, and the trampoline
+ @racket[hal_ctx_start] where the return address goes. The first switch to
+ the thread ``returns'' into the trampoline, which moves the argument to
+ r0 and jumps to the entry. The thread begins in the middle of a
+ @racket[hal_ctx_switch] it never entered, which is exactly what a
+ switched-out thread sees when it resumes.}
+ @item{@bold{The swap is assembly.} After the stack pointer changes, a C
+ function would restore the registers the compiler saved @emph{on the way
+ in} from the @emph{other} thread's stack. @racket[hal_ctx_switch] in
+ @filepath{hal/arm-a/context.S} touches no memory except the two stacks,
+ and the C scheduler around it masks interrupts so a timer tick never
+ catches the kernel between the two stacks.}
+]
+
+The scheduling policy is cooperative: a thread runs until it calls
+@racket[k_thread_yield] or @racket[k_thread_exit], and the order in the
+lesson is the order of creation because nothing else can intervene. A
+thread function that @emph{return}s is a bug, and @racket[hal_ctx_returned]
+says so: a thread must end with @racket[k_thread_exit], which marks it
+unrunnable and switches away for good.
+
+@margin-note{The RTOS profile pre-empts; this one does not yet. Pre-emption
+adds a timer-driven yield and per-thread interrupt masks; it changes who
+calls @racket[k_thread_yield], not the swap.}
+
+@filepath{examples/unix/main.c} creates four threads: three that print a
+round number and yield, and one that runs the user program of the
+previous chapter twice. The user program runs on the thread's stack: a
+system call enters the kernel in SVC mode on that stack, and returns to
+the same thread. After the last thread exits, @racket[k_thread_start]
+returns to its caller, which is thread 0 and never switched.
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -489,6 +536,14 @@ standard's own error for the rest.
   directions.}
 ]
 
+@subsection{Milestone 5 (unix): kernel threads}
+
+@itemize[
+ @item{@secref["guide-unix-m5"] gives the kernel threads with stacks of
+ their own: a cooperative round-robin scheduler over a static array, and
+ a stack swap written in assembly (@racket[hal_ctx_switch]).}
+]
+
 @section[#:tag "reference"]{Reference}
 
 @section[#:tag "ref-hal"]{HAL}
@@ -536,6 +591,46 @@ ending at @racket[sp], with @racket[arg] in its r0. The program's table
 must already be in TTBR0 (@racket[hal_mmu_user_switch]). Returns 0 when
 the program exited through @racket[HAL_SYS_EXIT], with its code in
 @racket[exit-code], and -1 when the HAL stopped it after a fault.}
+
+@defproc[(hal_ctx_make [stack-top exact-nonnegative-integer?] [entry procedure?] [arg any/c]) exact-nonnegative-integer?]{Cortex-A:
+writes the stack frame a never-run kernel thread starts from, nine words
+below @racket[stack-top] (rounded down to 8 bytes), and returns the stack
+pointer for @racket[hal_ctx_switch]. The frame enters @racket[entry] with
+@racket[arg] in r0 through @racket[hal_ctx_start]; a return from
+@racket[entry] reaches @racket[hal_ctx_returned] and a panic.}
+
+@defproc[(hal_ctx_switch [save (box/c exact-nonnegative-integer?)] [load exact-nonnegative-integer?]) void?]{Cortex-A:
+swaps stacks. Pushes r4 to r11 and the return address, stores the stack
+pointer in @racket[save], loads @racket[load] and pops the frame.
+Assembly, in @filepath{hal/arm-a/context.S}. The caller masks interrupts
+across the call.}
+
+@section[#:tag "ref-threads"]{Kernel threads (unix)}
+
+Defined in @filepath{kernel/unix/k_thread.h}. Cooperative: a thread runs
+until it yields or exits.
+
+@defproc[(k_thread_create [name string?] [fn procedure?] [arg any/c] [stack vector?] [stack-size exact-nonnegative-integer?]) thread?]{Registers
+a thread running @racket[(fn arg)] on the stack @racket[stack], which
+grows down from @racket[stack] plus @racket[stack-size]. The thread
+starts at the next @racket[k_thread_start]; creating a thread while
+threads run is a panic. At most seven threads.}
+
+@defproc[(k_thread_start) void?]{Runs the created threads in creation
+order until all have exited, then returns. The caller is thread 0: it
+runs whenever no other thread is runnable.}
+
+@defproc[(k_thread_yield) boolean?]{Switches to the next runnable
+thread and returns true when that thread yields back; false when there
+is none. From an interrupt handler it is a panic.}
+
+@defproc[(k_thread_exit) void?]{Ends the calling thread. Never returns;
+thread 0 cannot exit.}
+
+@defproc[(k_thread_self) thread?]{The running thread.}
+@defproc[(k_thread_name [t thread?]) string?]{The name given at creation.}
+@defproc[(k_thread_count) exact-nonnegative-integer?]{Threads created so
+far, not counting thread 0.}
 
 @defproc[(hal_user_syscall_handler [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?]) exact-nonnegative-integer?]{Kernel:
 answers a system call the program made with @racket[hal_user_syscall].
