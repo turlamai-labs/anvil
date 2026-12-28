@@ -157,14 +157,23 @@ uses it:
 @tabular[#:sep @hspace[2]
          #:column-properties '(left left left)
          #:row-properties '(((#:alignment left)))]{
- @elem{@bold{FreeRTOS call}} @elem{@bold{anvil call}} @elem{@bold{Where the difference lives}}
- @elem{@racket[xTaskCreateStatic]} @elem{@racket[k_task_create]} @elem{priority direction flipped: 0 is lowest for FreeRTOS, highest for anvil}
- @elem{@racket[vTaskDelay]} @elem{@racket[k_sleep]} @elem{same ticks}
- @elem{@racket[taskENTER_CRITICAL]} @elem{@racket[hal_critical_enter]} @elem{nesting counted by the compat layer}
- @elem{@racket[xQueueCreateStatic], @racket[xQueueSend], @racket[xQueueReceive]} @elem{two @racket[k_sem] and a ring} @elem{FreeRTOS copies items; anvil's @racket[k_queue] passes pointers}
- @elem{@racket[xSemaphoreTake], @racket[xSemaphoreGive]} @elem{@racket[k_sem_take] / @racket[k_mutex_lock]} @elem{one handle type, dispatched on a kind field}
- @elem{@racket[xEventGroupWaitBits]} @elem{@racket[k_event_wait]} @elem{return value: bits that satisfied the wait, not the whole group}
- @elem{@racket[vTaskStartScheduler]} @elem{@racket[k_start]} @elem{}
+ @list[
+  @list[@elem{@bold{FreeRTOS call}} @elem{@bold{anvil call}} @elem{@bold{Where the difference lives}}]
+  @list[@elem{@racket[xTaskCreateStatic]} @elem{@racket[k_task_create]}
+        @elem{priority direction flipped: 0 is lowest for FreeRTOS, highest for anvil}]
+  @list[@elem{@racket[vTaskDelay]} @elem{@racket[k_sleep]} @elem{same ticks}]
+  @list[@elem{@racket[taskENTER_CRITICAL]} @elem{@racket[hal_critical_enter]}
+        @elem{nesting counted by the compat layer}]
+  @list[@elem{@racket[xQueueCreateStatic], @racket[xQueueSend], @racket[xQueueReceive]}
+        @elem{two @racket[k_sem] and a ring}
+        @elem{FreeRTOS copies items; anvil's @racket[k_queue] passes pointers}]
+  @list[@elem{@racket[xSemaphoreTake], @racket[xSemaphoreGive]}
+        @elem{@racket[k_sem_take] / @racket[k_mutex_lock]}
+        @elem{one handle type, dispatched on a kind field}]
+  @list[@elem{@racket[xEventGroupWaitBits]} @elem{@racket[k_event_wait]}
+        @elem{return value: bits that satisfied the wait, not the whole group}]
+  @list[@elem{@racket[vTaskStartScheduler]} @elem{@racket[k_start]} @elem{}]
+ ]
 }
 
 Three things FreeRTOS does that the compat layer deliberately does not:
