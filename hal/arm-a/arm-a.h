@@ -70,6 +70,85 @@ static inline void arm_a_sctlr_set(uint32_t v)
     arm_a_isb();
 }
 
+/* SCTLR bits this port sets or clears. */
+#define SCTLR_MMU (1u << 0)
+#define SCTLR_DCACHE (1u << 2)
+#define SCTLR_ICACHE (1u << 12)
+
+/* MMU registers -------------------------------------------------------------
+ *
+ * Translation, fault reporting and cache maintenance. The ARMv7-A encodings:
+ * TTBR0 c2, c0, 0; TTBCR c2, c0, 2; DACR c3, c0, 0; DFSR c5, c0, 0; IFSR
+ * c5, c0, 1; DFAR c6, c0, 0; IFAR c6, c0, 2; ICIALLU c7, c5, 0; BPIALL
+ * c7, c5, 6; TLBIALL c8, c7, 0. */
+
+static inline void arm_a_ttbr0_set(uint32_t v)
+{
+    __asm volatile("mcr p15, 0, %0, c2, c0, 0" ::"r"(v) : "memory");
+}
+
+static inline uint32_t arm_a_ttbr0(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c2, c0, 0" : "=r"(r));
+    return r & ~0x3FFFu;
+}
+
+static inline void arm_a_ttbcr_set(uint32_t v)
+{
+    __asm volatile("mcr p15, 0, %0, c2, c0, 2" ::"r"(v) : "memory");
+}
+
+static inline void arm_a_dacr_set(uint32_t v)
+{
+    __asm volatile("mcr p15, 0, %0, c3, c0, 0" ::"r"(v) : "memory");
+}
+
+static inline void arm_a_icache_invalidate(void)
+{
+    __asm volatile("mcr p15, 0, %0, c7, c5, 0" ::"r"(0u) : "memory");
+}
+
+static inline void arm_a_branch_flush(void)
+{
+    __asm volatile("mcr p15, 0, %0, c7, c5, 6" ::"r"(0u) : "memory");
+}
+
+static inline void arm_a_tlb_flush(void)
+{
+    __asm volatile("mcr p15, 0, %0, c8, c7, 0" ::"r"(0u) : "memory");
+    arm_a_dsb();
+}
+
+/* Fault status and address, for the abort handlers. */
+static inline uint32_t arm_a_dfsr(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(r));
+    return r;
+}
+
+static inline uint32_t arm_a_ifsr(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c5, c0, 1" : "=r"(r));
+    return r;
+}
+
+static inline uint32_t arm_a_dfar(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c6, c0, 0" : "=r"(r));
+    return r;
+}
+
+static inline uint32_t arm_a_ifar(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c6, c0, 2" : "=r"(r));
+    return r;
+}
+
 /* Generic timer -------------------------------------------------------------
  *
  * Every ARMv7-A core has a free-running 64-bit counter driven by a fixed

@@ -7,6 +7,23 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: translation. `hal/mmu.h` (the contract: the board lists RAM and
+  device ranges, the HAL maps them at identity and enables the MMU) and
+  `hal/arm-a/mmu.c` (a short-descriptor level-1 table of 1 MB sections,
+  RAM write-back and executable, devices uncached and execute-never,
+  everything else a fault; TTBR0/TTBCR/DACR set, TLB and branch predictor
+  flushed, MMU and both caches enabled). ADR 0004 records the address
+  space model and what M4 and M5 will add.
+- Cortex-A: aborts report the fault address (DFAR/IFAR) and the fault
+  kind (section/page translation or permission fault, and whether it was
+  a write).
+- Cortex-A: `startup.S` zeroes `.bss`; RAM is not zero on a real board
+  and the page table must start as all faults.
+- Unix: lesson 3, the end of `examples/unix/main.c`: a read of an
+  unmapped address becomes a data abort with the address in it.
+- Manual: a milestone 3 chapter for the unix profile and the MMU
+  reference.
+
 - Unix: the Cortex-A interrupt path. `hal/gicv2.h` and
   `hal/arm-a/gicv2.c` bring up a GICv2 (distributor and CPU interface),
   route every line to core 0, keep one handler per INTID and pend

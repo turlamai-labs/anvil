@@ -6,7 +6,7 @@
  *   0x08000000  GICv2 distributor
  *   0x08010000  GICv2 CPU interface
  *   0x09000000  PL011 UART (serial0)
- *   0x40000000  RAM; the kernel is linked at 0x40080000
+ *   0x40000000  RAM, 128 MB by default; the kernel is linked at 0x40080000
  *
  * The PL011 needs no baud setup under QEMU: it is configured at reset and
  * the clock is whatever the model says it is. The registers are written
@@ -19,11 +19,14 @@
 #include <hal/arm-a/arm-a.h>
 #include <hal/gicv2.h>
 #include <hal/hal.h>
+#include <hal/mmu.h>
 
 
 #define GICD_BASE 0x08000000u
 #define GICC_BASE 0x08010000u
 #define UART0_BASE 0x09000000u
+#define RAM_BASE 0x40000000u
+#define RAM_SIZE (128u * 1024u * 1024u)
 
 /* Ticks per second of the unix profile's tick. */
 #define BOARD_TICK_HZ 10u
@@ -40,8 +43,19 @@
 #define UART_CR_TXE (1u << 8)
 #define UART_CR_RXE (1u << 9)
 
+/* The board's memory map, in the order every Cortex-A board brings it up:
+ * describe what exists, then turn translation on, then touch anything. */
+static void map_memory(void)
+{
+    hal_mmu_map_ram(RAM_BASE, RAM_SIZE);
+    hal_mmu_map_dev(GICD_BASE, 0x100000u);
+    hal_mmu_map_dev(UART0_BASE, 0x100000u);
+    hal_mmu_enable();
+}
+
 void hal_board_init(void)
 {
+    map_memory();
     UART_CR = 0;
     UART_ICR = 0x7FFu;
     /* QEMU ignores the divisor; a real PL011 wants clock / (16 * baud). */
@@ -85,4 +99,6 @@ void hal_boot_info(void)
              arm_a_mpidr() & 0xFFu);
     k_printf("board  : QEMU virt (GICv2, PL011, generic timer) / i.MX6ULL class\n");
     k_printf("timer  : generic counter %" PRIu32 " Hz\n", arm_a_cntfrq());
+    k_printf("mmu    : %s, %" PRIu32 " sections of 1 MB, L1 table at %#" PRIx32 "\n",
+             hal_mmu_on() ? "on" : "off", (uint32_t)hal_mmu_sections(), arm_a_ttbr0());
 }

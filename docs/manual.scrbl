@@ -156,6 +156,54 @@ either. And the GIC's own state is never saved across a context switch,
 because there are no kernel threads to switch to yet; milestone 4 adds
 them, and with them the question of what a handler may block on.
 
+@subsection[#:tag "guide-unix-m3"]{Unix: translation}
+
+Milestone 3 turns on the MMU. Until now every address the kernel used
+was a physical address; from here a pointer is a virtual address the
+MMU translates through a table the kernel wrote, and what is not in
+the table does not exist for the CPU.
+
+Read, in order:
+
+@itemize[
+ @item{@filepath{hal/mmu.h}: the contract. The board lists what exists
+  in physical memory and of which kind (RAM or device), the HAL maps
+  each region at its own address and enables translation. An identity
+  map is the first table every kernel builds: it changes nothing about
+  the addresses the kernel already uses, so the code that enabled the
+  MMU keeps running, and it stays the kernel's map until user address
+  spaces arrive (ADR 0004).}
+ @item{@filepath{hal/arm-a/mmu.c}: one level-1 table in the
+  short-descriptor format of ARMv7-A, 4096 entries of one 1 MB section
+  each. The top 12 bits of a virtual address select the entry; the
+  entry holds the physical section and its attributes: cacheable for
+  RAM, never cached and never executed for devices (a peripheral
+  register read twice means something different from a RAM byte read
+  twice), and nothing at all for everything else, which is a fault.}
+ @item{@filepath{hal/arm-a/arm-a.c}: the abort handlers now read the
+  fault address register (DFAR or IFAR) and the fault status (DFSR or
+  IFSR), so a wild pointer becomes a line with the address in it
+  instead of a silent write into some peripheral.}
+]
+
+The enable sequence in @racket[hal_mmu_enable] is the order the
+architecture asks for: write the table, drain (a @tt{dsb}), point
+TTBR0 at it, flush the TLB and the branch predictor, then set the
+three SCTLR bits (MMU, data cache, instruction cache) and execute an
+@tt{isb}. The instruction after the @tt{isb} is the first one fetched
+through the table, which is why the map must be identity at that
+moment: the code that just enabled the MMU has to keep running.
+
+@filepath{boards/virt/board.c} describes its memory in three calls,
+before it touches a single register, and @filepath{examples/unix/main.c}
+ends by reading an address nothing maps. The last line of a run is
+the data abort with the address and the fault kind in it.
+
+What this milestone does not do, and milestone 4 will: split the
+address space between kernel and user, and map anything finer than
+1 MB. Both only make sense with a second privilege level, which is
+what milestone 4 adds (ADR 0004).
+
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
 Milestone 2 adds the primitives every RTOS is built from. Start with
@@ -335,6 +383,14 @@ standard's own error for the rest.
   lists what the port leaves out and why.}
 ]
 
+@subsection{Milestone 3 (unix): translation}
+
+@itemize[
+ @item{@secref["guide-unix-m3"] builds the first page table (1 MB
+  sections at identity), turns on the MMU and both caches, and makes
+  aborts report the fault address.}
+]
+
 @section[#:tag "reference"]{Reference}
 
 @section[#:tag "ref-hal"]{HAL}
@@ -375,6 +431,30 @@ interrupt line pending, as a peripheral assertion would. For an SGI
 this writes the GIC's software interrupt register.}
 
 @defproc[(hal_millis) uint32?]{Milliseconds since boot.}
+
+@section[#:tag "ref-mmu"]{MMU}
+
+Only the unix profile has an MMU; the interface is in
+@filepath{hal/mmu.h} and the implementation for ARMv7-A in
+@filepath{hal/arm-a/mmu.c}.
+
+@defproc[(hal_mmu_map_ram [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
+@racket[size] bytes of normal memory (cacheable, executable) at physical
+address @racket[pa], at identity. Both arguments follow the 1 MB
+granularity: @racket[pa] must be aligned to 1 MB and @racket[size] is
+rounded up.}
+
+@defproc[(hal_mmu_map_dev [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
+device memory: not cached, not executable, accesses kept in order.}
+
+@defproc[(hal_mmu_enable) void?]{Installs the table, flushes the TLB and
+enables the MMU with both caches on. Idempotent; must run with
+interrupts masked.}
+
+@defproc[(hal_mmu_on) boolean?]{True once the MMU translates.}
+
+@defproc[(hal_mmu_sections) exact-nonnegative-integer?]{Number of 1 MB
+sections the table maps.}
 
 @defproc[(hal_panic [fmt string?] ...) void?]{Prints a message and spins with
 interrupts masked.}

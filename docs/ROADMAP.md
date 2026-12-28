@@ -21,9 +21,9 @@ milestones additionally require a run on the real board.
 |---|---|---|
 | M1 | Boot on Cortex-A7, per-mode stacks, VBAR vectors, exception stubs, PL011 console, system timer | done |
 | M2 | GICv2 driver, generic timer IRQ, IRQ registration API; QEMU machine moved to `virt` | done |
-| M3 | Page tables (short-descriptor LPAE-free), identity map, kernel/user split, MMU on, caches on | next |
-| M4 | Kernel threads, user mode, system call entry/exit | planned |
-| M5 | Processes, ELF loader, fork/exec/exit/wait | planned |
+| M3 | Short-descriptor L1 page table (1 MB sections, identity), RAM/device attributes, MMU and caches on from the board, aborts report FAR/FSR (ADR 0004) | done |
+| M4 | Kernel threads, user mode, system call entry/exit; kernel moves to TTBR1 (high half, TTBCR.N = 1) so the low half can become per process | next |
+| M5 | Processes, ELF loader, fork/exec/exit/wait; per-process TTBR0 tables with second-level pages for user mappings | planned |
 | M6 | VFS, a read-only ROM filesystem, a character device driver model (Linux `file_operations` style) | planned |
 | M7 | `compat/posix`: pthread subset, epoll, mmap; guide chapter mapping each to Linux | planned |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
@@ -36,4 +36,4 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | RTOS M1 to M4 done; Unix M1 and M2 done |
+| Guide chapters per milestone | RTOS M1 to M4 done; Unix M1 to M3 done |

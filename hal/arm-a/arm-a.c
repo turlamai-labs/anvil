@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * ARMv7-A implementation of the HAL. Exceptions print the faulting state and
- * stop; the kernel teaches how to handle them properly in later milestones.
+ * ARMv7-A implementation of the HAL. Exceptions report the faulting address
+ * and stop; the kernel teaches how to handle them properly in later
+ * milestones.
  */
 
 #include <inttypes.h>
@@ -102,6 +103,30 @@ static void fault(const char *kind, uint32_t lr, uint32_t spsr)
     hal_panic("%s: lr=%#" PRIx32 " spsr=%#" PRIx32, kind, lr, spsr);
 }
 
+/* Short-descriptor fault status, the four kinds this port's table can
+ * produce (ARMv7-A B3.12.6, DFSR/IFSR bits [3:0] and [10]). */
+static const char *fsr_kind(uint32_t fsr, bool write)
+{
+    switch (fsr & 0xFu) {
+    case 0x5u:
+        return "section translation fault";
+    case 0x7u:
+        return "page translation fault";
+    case 0xDu:
+        return "section permission fault";
+    case 0xFu:
+        return "page permission fault";
+    default:
+        return write ? "external abort" : "abort";
+    }
+}
+
+static void abort_fault(const char *kind, uint32_t lr, uint32_t far, uint32_t fsr, bool write)
+{
+    hal_panic("%s: pc=%#" PRIx32 " far=%#" PRIx32 " %s%s", kind, lr, far,
+              fsr_kind(fsr, write), write ? " on write" : "");
+}
+
 void hal_exc_undef(uint32_t lr, uint32_t spsr)
 {
     fault("undefined instruction", lr, spsr);
@@ -109,12 +134,15 @@ void hal_exc_undef(uint32_t lr, uint32_t spsr)
 
 void hal_exc_pabt(uint32_t lr, uint32_t spsr)
 {
-    fault("prefetch abort", lr, spsr);
+    (void)spsr;
+    abort_fault("prefetch abort", lr, arm_a_ifar(), arm_a_ifsr(), false);
 }
 
 void hal_exc_dabt(uint32_t lr, uint32_t spsr)
 {
-    fault("data abort", lr, spsr);
+    (void)spsr;
+    uint32_t fsr = arm_a_dfsr();
+    abort_fault("data abort", lr, arm_a_dfar(), fsr, (fsr & (1u << 11)) != 0u);
 }
 
 /* The vectors pass (lr, spsr) in r0/r1; the HAL contract is void(void). */

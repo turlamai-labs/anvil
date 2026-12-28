@@ -45,6 +45,14 @@ systems, the guide explains it in a "history" box.
   Pi) would be a driver with nothing to carry over to the next board.
 - **Board-specific tick constants.** The Cortex-A tick is derived from
   CNTFRQ at boot, not from a frequency compiled into the board file.
+- **Running with the MMU off.** The unix kernel turns translation on
+  during board bring-up and never runs with it off again. An identity
+  map is the first table, as in every kernel; the kernel is relinked
+  at a high virtual address only when user address spaces need the low
+  half (ADR 0004).
+- **One attribute for everything.** RAM is cacheable, peripherals are
+  not; a mapping without the device attributes is a bug the cache
+  makes invisible until the hardware is real.
 
 ## Build system
 

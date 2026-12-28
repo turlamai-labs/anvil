@@ -1,25 +1,32 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * Unix profile entry. Milestone M2: the Cortex-A port grows the one thing
- * every later milestone needs, the interrupt path. The board starts the
- * generic timer, hal_irq_init binds its line to the HAL's time base, and
- * the kernel below implements hal_tick_isr(), the same contract the RTOS
- * profile honours on SysTick. A software-generated interrupt shows the
- * GIC's SGI path, the one a core uses to poke another core.
+ * Unix profile entry. Milestone M2 gave the Cortex-A port its interrupt
+ * path; milestone M3 gives it translation: the board describes its memory
+ * (hal/mmu.h), the HAL maps it and turns the MMU on before anything else
+ * runs, and the last lines of this file show what that buys: a read of an
+ * address nothing lives at becomes a fault that names the address, instead
+ * of a silent access to whatever the bus happens to decode there.
  *
  * Lines the smoke test asserts:
  *   [unix  ] 10 ticks = 1 s
  *   [unix  ] SGI 0 pended from thread mode
  *   [unix  ] SGI 0 handled
  *   [unix  ] uptime 3 s
+ *   [unix  ] mmu on: 130 sections
+ *   PANIC: data abort: pc=... far=0x30000000 section translation fault
  */
 
 #include <inttypes.h>
 
 #include <hal/hal.h>
+#include <hal/mmu.h>
 
 #define DEMO_SGI 0u
+
+/* Nothing is mapped here: RAM starts at 0x40000000 and the peripherals sit
+ * below 0x10000000. */
+#define UNMAPPED_ADDRESS 0x30000000u
 
 static volatile uint32_t s_ticks;
 static volatile uint32_t s_sgis;
@@ -70,6 +77,13 @@ void kmain(void)
         }
         if (s_ticks >= 30u) {
             k_printf("[unix  ] uptime %" PRIu32 " s\n", s_ticks / hal_tick_hz());
+            k_printf("[unix  ] mmu on: %u sections\n", hal_mmu_sections());
+            k_printf("[unix  ] reading %#" PRIx32 ", which nothing maps\n",
+                     (uint32_t)UNMAPPED_ADDRESS);
+            /* The handler in hal/arm-a/arm-a.c reports the address and
+             * stops; it never comes back here. */
+            uint32_t wild = *(volatile uint32_t *)UNMAPPED_ADDRESS;
+            k_printf("[unix  ] no fault, read %" PRIu32 "\n", wild);
             for (;;) {
                 hal_wait_for_interrupt();
             }

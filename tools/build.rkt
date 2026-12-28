@@ -76,13 +76,15 @@
            '("-marm")
            "boards/virt/virt.ld"
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
-             "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c"
+             "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/arm-a/mmu.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
              "examples/unix/main.c"
              "boards/virt/board.c")
            '("=== anvil / unix profile ==="
              "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
-             "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s")))
+             "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
+             "[unix  ] mmu on: 130 sections"
+             "PANIC: data abort: pc=" "far=0x30000000 section translation fault")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
