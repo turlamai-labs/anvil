@@ -11,9 +11,8 @@
 
 #include <hal/hal.h>
 #include <kernel/unix/k_elf.h>
+#include <kernel/unix/k_file.h>
 #include <lib/string.h>
-
-#define K_MAX_PROCS 8
 
 typedef enum {
     K_PROC_FREE,
@@ -162,6 +161,7 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
         p->faulted = (rc != 0);
         p->state = K_PROC_ZOMBIE;
         p->exit_code = code;
+        k_file_exit(s_current);
         k_printf("[unix  ] proc %" PRIu32 " (%s) %s with code %" PRIu32 "\n", (uint32_t)s_current,
                  p->name, p->faulted ? "stopped by the kernel" : "exited", p->exit_code);
         if (s_current == pid) {
@@ -250,6 +250,8 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         hal_user_ctx_save(&cur->ctx);
         child->ctx = cur->ctx;
         child->ctx.r0 = 0;
+        /* Open files are inherited: the same descriptions, shared. */
+        k_file_fork(s_current, pid);
         k_printf("[unix  ] proc %" PRIu32 " forked: proc %" PRIu32 "\n", (uint32_t)s_current,
                  (uint32_t)pid);
         /* The child runs first, on its own table. */

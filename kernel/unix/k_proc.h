@@ -28,6 +28,8 @@
 
 typedef unsigned k_pid;
 #define K_PID_NONE 0u
+/* Process ids run from 1; 0 is "no process". The table is static. */
+#define K_MAX_PROCS 8u
 
 /* System call numbers of this file, for the kernel's side of the trap
  * (k_proc_syscall) and for the programs (examples/unix). HAL_SYS_EXIT
@@ -35,6 +37,11 @@ typedef unsigned k_pid;
 #define K_SYS_FORK 10u
 #define K_SYS_WAIT 11u
 #define K_SYS_GETPID 12u
+/* Files (k_file.h): a path and three descriptors' worth of operations. */
+#define K_SYS_OPEN 20u
+#define K_SYS_READ 21u
+#define K_SYS_WRITE 22u
+#define K_SYS_CLOSE 23u
 
 /* Where processes live in physical memory: 1 MB sections handed out in
  * order from this arena (a real allocator comes with exec). The kernel

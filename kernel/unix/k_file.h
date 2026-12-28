@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ji Ren
+ *
+ * Open files for the unix profile. Two layers, as in Unix:
+ *
+ *   An open file description (struct k_file) is one opening of a file:
+ *   the vnode and the position in it. It lives in a kernel-wide table,
+ *   and is shared by every descriptor that refers to it.
+ *
+ *   A descriptor is a small number per process (K_MAX_FDS of them) that
+ *   points at a description. fork copies the table, so parent and child
+ *   share the descriptions: a read by the child moves the position the
+ *   parent sees. That is what makes "|"-style sharing between processes
+ *   work later.
+ *
+ * A description is freed when its last descriptor closes or its owner
+ * exits. There is no dup or pipe yet; both are small additions to this
+ * file. Reads and writes take kernel buffers: the system call layer
+ * (k_user.h) copies between the program and these.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <kernel/unix/k_proc.h>
+#include <kernel/unix/k_vfs.h>
+
+#define K_MAX_FDS 4u      /* descriptors per process */
+#define K_OPEN_MAX 8u    /* open file descriptions in the kernel */
+#define K_FD_NONE (-1)
+
+/* Opens the path for the process and returns its descriptor (the lowest
+ * free one), or K_FD_NONE when the path does not resolve, the process
+ * has no descriptor left or the table of descriptions is full. */
+int k_file_open(k_pid pid, const char *path);
+
+/* Reads up to n bytes into the kernel buffer buf; returns the number of
+ * bytes read (0 at end of file), or -1 on a bad descriptor. */
+int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n);
+
+/* Writes n bytes from the kernel buffer buf; returns the number written,
+ * or -1 on a bad descriptor or a vnode that cannot be written. */
+int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n);
+
+/* Closes the descriptor (the description when that was its last one).
+ * Returns 0, or -1 on a bad descriptor. */
+int k_file_close(k_pid pid, int fd);
+
+/* Makes the child's descriptors the parent's, sharing the descriptions. */
+void k_file_fork(k_pid parent, k_pid child);
+
+/* Closes every descriptor of the process: the process has exited. */
+void k_file_exit(k_pid pid);

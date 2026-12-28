@@ -7,57 +7,95 @@
  * of the program is inside the kernel image; the kernel knows only its
  * file, its exit code and the fact that it forked.
  *
- * The program can do exactly three things: compute, trap, and fork. The
- * trap is hal_user_syscall (hal/user.h), the one instruction of the
- * kernel's ABI that lives in user code. The kernel's side is
- * hal_user_syscall_handler in main.c, which hands fork and wait to the
- * process table.
+ * The program does what a Unix program does: it opens a file, writes to
+ * it, forks, waits and exits. Its output goes through "/dev/console",
+ * a character device the kernel registered (k_console.c), found by the
+ * path (k_vfs.c) and held open as a descriptor (k_file.c): there is no
+ * "print" system call, only write. The trap under all of it is
+ * hal_user_syscall (hal/user.h), the one instruction of the kernel's ABI
+ * that lives in user code.
  *
  * With arg == 0 it also tries to read the kernel, which is what the
  * lesson is about: the read faults, and the kernel gets a precise report
  * with the address instead of a corrupted kernel. With arg == 1 it
- * forks: the child changes its copy of the data and exits with 7; the
- * parent waits for that code and exits with it.
+ * forks: the child inherits the open console, changes its copy of the
+ * data and exits with 7; the parent waits for that code and exits with it.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <hal/user.h>
 #include <kernel/unix/k_proc.h>
 
-#define SYS_WRITE 1u
 #define SYS_REPORT 2u
-
-#define KERNEL_TEXT 0xc0081000u
+#define BAD_FD (-1)
 
 static const char g_greeting[] = "hello from user mode\n";
 static const char g_child[] = "hello from the child\n";
+static const char g_parent[] = "hello again from the parent\n";
+static const char g_console[] = "/dev/console";
+static const char g_missing[] = "/dev/nothing";
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
 static uint32_t g_zero;                   /* .bss: the kernel zeroes it */
+
+static uint32_t str_len(const char *s)
+{
+    uint32_t n = 0u;
+    while (s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+/* The program's libc: the kernel's calls with C types around them. */
+static int open_file(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, 0u, 0u);
+}
+
+static uint32_t write_file(int fd, const char *s)
+{
+    return hal_user_syscall(K_SYS_WRITE, (uint32_t)fd, (uint32_t)s, str_len(s));
+}
+
+static uint32_t close_file(int fd)
+{
+    return hal_user_syscall(K_SYS_CLOSE, (uint32_t)fd, 0u, 0u);
+}
 
 /* Entry: r0 = arg, from hal_user_enter(). */
 __attribute__((noreturn)) void user_main(uint32_t arg)
 {
-    hal_user_syscall(SYS_WRITE, (uint32_t)g_greeting, (uint32_t)(sizeof(g_greeting) - 1u), 0u);
+    /* A path that is not there: the kernel says so with -1. */
+    int missing = open_file(g_missing);
+    hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);
+
+    int con = open_file(g_console);
+    write_file(con, g_greeting);
     g_own = g_own + 1u;
     g_zero = g_own + 1u;
     hal_user_syscall(SYS_REPORT, g_zero, 0u, 0u);
     if (arg == 0u) {
         /* The kernel's text is mapped privileged only: this is a fault. */
-        uint32_t stolen = *(volatile uint32_t *)KERNEL_TEXT;
+        uint32_t stolen = *(volatile uint32_t *)0xc0081000u;
         hal_user_syscall(SYS_REPORT, stolen, 0u, 0u);
     }
     uint32_t pid = hal_user_syscall(K_SYS_FORK, 0u, 0u, 0u);
     if (pid == 0u) {
-        /* The child: its own copy of the data, on its own pages. */
-        hal_user_syscall(SYS_WRITE, (uint32_t)g_child, (uint32_t)(sizeof(g_child) - 1u), 0u);
+        /* The child: its own copy of the data, on its own pages, and the
+         * same open console. */
+        write_file(con, g_child);
         g_own = g_own + 100u;
         hal_user_syscall(SYS_REPORT, g_own, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 7u, 0u, 0u);
     }
-    /* The parent: its copy is unchanged; it waits for the child's code. */
+    /* The parent: its copy is unchanged; it waits for the child's code,
+     * writes once more through the descriptor it opened, and closes it. */
     hal_user_syscall(SYS_REPORT, g_own, 0u, 0u);
     uint32_t code = hal_user_syscall(K_SYS_WAIT, pid, 0u, 0u);
+    write_file(con, g_parent);
+    close_file(con);
     hal_user_syscall(HAL_SYS_EXIT, code, 0u, 0u);
     for (;;) {
     }

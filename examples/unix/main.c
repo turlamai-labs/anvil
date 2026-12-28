@@ -40,8 +40,12 @@
 
 #include <hal/hal.h>
 #include <hal/mmu.h>
+#include <kernel/unix/k_console.h>
+#include <kernel/unix/k_file.h>
 #include <kernel/unix/k_proc.h>
 #include <kernel/unix/k_thread.h>
+#include <kernel/unix/k_user.h>
+#include <kernel/unix/k_vfs.h>
 
 #define DEMO_SGI 0u
 
@@ -51,8 +55,13 @@
 extern const uint8_t g_user_hello[];
 extern const unsigned g_user_hello_size;
 
-#define SYS_WRITE 1u
-#define SYS_REPORT 2u
+/* The file system: the device table at /dev, with the console in it. A
+ * real root comes with the ROM file system (M7). */
+static void mount_fs(void)
+{
+    k_console_init();
+    k_vfs_mount_dev();
+}
 
 static volatile uint32_t s_ticks;
 static volatile uint32_t s_sgis;
@@ -71,31 +80,53 @@ static void sgi_isr(void)
 
 /* The kernel's side of the system calls. The addresses in are user
  * addresses, valid only while the program runs (its table is the one
- * the CPU uses for the low half). SYS_WRITE copies the bytes into a
- * kernel buffer before printing, bounded to the size given: the kernel
- * never trusts a user pointer or a user length. fork, wait and getpid
- * belong to the process table and are answered there. */
-#define SYS_WRITE_MAX 256
+ * the CPU uses for the low half); every byte that crosses is copied
+ * through a kernel buffer bounded by the kernel (k_user.h), never
+ * trusted. fork, wait and getpid belong to the process table; open,
+ * read, write and close to the file table, with the program's bytes
+ * copied in and out around them. SYS_REPORT is the lesson's own: a
+ * number on the console, so that a program can show what it holds. */
+#define SYS_REPORT 2u
+#define K_USER_BUF_MAX 128u
+
+static uint32_t sys_read_write(uint32_t fd, uint32_t buf, uint32_t n, bool write)
+{
+    static uint8_t copy[K_USER_BUF_MAX];
+    if (n > K_USER_BUF_MAX) {
+        n = K_USER_BUF_MAX;
+    }
+    uint32_t pid = k_proc_current();
+    if (write) {
+        k_user_in(copy, buf, n);
+        return (uint32_t)k_file_write(pid, (int)fd, copy, n);
+    }
+    int got = k_file_read(pid, (int)fd, copy, n);
+    if (got > 0) {
+        k_user_out(buf, copy, (uint32_t)got);
+    }
+    return (uint32_t)got;
+}
 
 uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
 {
-    (void)a2;
     uint32_t result;
     if (k_proc_syscall(nr, a0, &result)) {
         return result;
     }
     switch (nr) {
-    case SYS_WRITE: {
-        static char buf[SYS_WRITE_MAX];
-        uint32_t n = a1 < SYS_WRITE_MAX - 1u ? a1 : SYS_WRITE_MAX - 1u;
-        const char *src = (const char *)a0;
-        for (uint32_t i = 0; i < n; i++) {
-            buf[i] = src[i];
+    case K_SYS_OPEN: {
+        static char path[32];
+        if (!k_user_str(path, a0, sizeof(path))) {
+            return (uint32_t)K_FD_NONE;
         }
-        buf[n] = '\0';
-        k_printf("[unix  ] user says: %s", buf);
-        return n;
+        return (uint32_t)k_file_open(k_proc_current(), path);
     }
+    case K_SYS_READ:
+        return sys_read_write(a0, a1, a2, false);
+    case K_SYS_WRITE:
+        return sys_read_write(a0, a1, a2, true);
+    case K_SYS_CLOSE:
+        return (uint32_t)k_file_close(k_proc_current(), (int)a0);
     case SYS_REPORT:
         k_printf("[unix  ] user reports %" PRIu32 "\n", a0);
         return 0u;
@@ -181,6 +212,7 @@ void kmain(void)
     hal_irq_init();
     hal_irq_attach(DEMO_SGI, sgi_isr);
     hal_irq_enable();
+    mount_fs();
 
     uint32_t reported = 0;
     bool pended = false;
