@@ -10,8 +10,8 @@ milestones additionally require a run on the real board.
 |---|---|---|
 | M1 | Boot, HAL, SysTick, static task pool, fixed-priority pre-emptive scheduler with round-robin time slicing, PendSV context switch with FPU save | done |
 | M2 | Counting semaphores, mutexes with priority inheritance, queues, event groups, fixed-size memory pools, interrupt registration and ISR-safe gives | done |
-| M3 | `compat/freertos`: FreeRTOS-compatible API layer; guide chapter mapping every API to its FreeRTOS counterpart | next |
-| M4 | AUTOSAR OS mapping (Tasks, ISRs, Alarms, Schedule Tables, Spinlocks, OS-Application protection) as a guide chapter with examples on top of M2 primitives | planned |
+| M3 | `compat/freertos`: FreeRTOS-compatible API layer; guide chapter mapping every API to its FreeRTOS counterpart | done |
+| M4 | AUTOSAR OS mapping (Tasks, ISRs, Alarms, Schedule Tables, Spinlocks, OS-Application protection) as a guide chapter with examples on top of M2 primitives | next |
 | M5 | Power: tickless idle, sleep/wake hooks, low-power timer driver | planned |
 | H1 | Hardware bring-up on STM32F4: clock tree (PLL), USART, SysTick timing measured against a logic analyzer or the system timer | planned |
 
@@ -36,4 +36,4 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | in progress |
+| Guide chapters per milestone | RTOS M1 to M3 done; Unix pending |

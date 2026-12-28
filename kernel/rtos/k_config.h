@@ -7,7 +7,7 @@
 #pragma once
 
 #define K_PRIO_LEVELS 32          /* priority 0 is the highest */
-#define K_MAX_TASKS 16            /* including the idle task */
+#define K_MAX_TASKS 24            /* including the idle task */
 #define K_TICK_HZ 1000           /* kernel tick frequency */
 #define K_SLICE_TICKS 5          /* round-robin quantum among equal priorities */
 #define K_IDLE_STACK_WORDS 128   /* idle task stack, in 32-bit words */

@@ -5,7 +5,7 @@
  * freestanding code, so they must exist for the kernel to link.
  */
 
-#include <stddef.h>
+#include <lib/string.h>
 
 void *memcpy(void *dst, const void *src, size_t n)
 {

@@ -49,6 +49,9 @@ introduced.
   the rule the primitive adds on top of @filepath{k_wait.c}.}
  @item{@filepath{examples/rtos/}: one lesson per file, in the order
   @filepath{demos.h} lists them. @filepath{main.c} only starts them.}
+ @item{@filepath{compat/freertos/}: the FreeRTOS names for everything
+  above, one header and one source file each. Read it last, or first if
+  you already know FreeRTOS.}
 ]
 
 @subsection{Milestone 1: boot and the first context switch}
@@ -136,6 +139,57 @@ every primitive is expressed through them.
 
 The lessons in @filepath{examples/rtos/} run all six in a deterministic
 order; @tt{racket tools/build.rkt test} asserts that order.
+
+@subsection[#:tag "guide-rtos-m3"]{RTOS: the same kernel through the FreeRTOS API}
+
+@filepath{compat/freertos/} is the one directory where history is welcome.
+It gives the FreeRTOS names to the primitives of milestone 2 so that a
+reader who already knows FreeRTOS can start from what they know and read
+backwards, and so that code written for FreeRTOS compiles against a kernel
+small enough to read in an afternoon. The headers mirror FreeRTOS's own
+(@filepath{FreeRTOS.h}, @filepath{task.h}, @filepath{queue.h},
+@filepath{semphr.h}, @filepath{event_groups.h}); each has one
+@filepath{.c} file.
+
+The mapping, in the order the demo @filepath{examples/rtos/demo_freertos.c}
+uses it:
+
+@tabular[#:sep @hspace[2]
+         #:column-properties '(left left left)
+         #:row-properties '(((#:alignment left)))]{
+ @elem{@bold{FreeRTOS call}} @elem{@bold{anvil call}} @elem{@bold{Where the difference lives}}
+ @elem{@racket[xTaskCreateStatic]} @elem{@racket[k_task_create]} @elem{priority direction flipped: 0 is lowest for FreeRTOS, highest for anvil}
+ @elem{@racket[vTaskDelay]} @elem{@racket[k_sleep]} @elem{same ticks}
+ @elem{@racket[taskENTER_CRITICAL]} @elem{@racket[hal_critical_enter]} @elem{nesting counted by the compat layer}
+ @elem{@racket[xQueueCreateStatic], @racket[xQueueSend], @racket[xQueueReceive]} @elem{two @racket[k_sem] and a ring} @elem{FreeRTOS copies items; anvil's @racket[k_queue] passes pointers}
+ @elem{@racket[xSemaphoreTake], @racket[xSemaphoreGive]} @elem{@racket[k_sem_take] / @racket[k_mutex_lock]} @elem{one handle type, dispatched on a kind field}
+ @elem{@racket[xEventGroupWaitBits]} @elem{@racket[k_event_wait]} @elem{return value: bits that satisfied the wait, not the whole group}
+ @elem{@racket[vTaskStartScheduler]} @elem{@racket[k_start]} @elem{}
+}
+
+Three things FreeRTOS does that the compat layer deliberately does not:
+
+@itemize[
+ @item{@racket[xTaskCreate], @racket[xQueueCreate] and the other
+  @racket[Create] functions allocate from a heap. Only the
+  @racketid{...Static} variants exist here, as they do in FreeRTOS with
+  @racketid{configSUPPORT_DYNAMIC_ALLOCATION} set to 0.}
+ @item{A FreeRTOS mutex is recursive. Locking an anvil mutex twice panics.}
+ @item{@racket[pxHigherPriorityTaskWoken] is accepted and always set to
+  false: a wake from an interrupt pends the context switch itself.}
+]
+
+The priority flip is the one that bites. @filepath{demo_freertos.c} gives
+its tasks FreeRTOS priorities near @racketid{configMAX_PRIORITIES}; with
+small numbers they would sit below the CPU-bound task of lesson 1 and
+never run.
+
+@subsection{Milestone 3: the FreeRTOS API on the same kernel}
+
+@itemize[
+ @item{@secref["guide-rtos-m3"] maps every FreeRTOS call to the anvil
+  primitive it lands on and lists what the compat layer leaves out.}
+]
 
 @section[#:tag "reference"]{Reference}
 
@@ -262,3 +316,41 @@ pool or is already free. Safe from interrupt context.}
 
 @defproc[(k_mempool_available [p k_mempool?]) exact-nonnegative-integer?]{Free
 blocks.}
+
+@section[#:tag "ref-compat"]{FreeRTOS compatibility}
+
+The signatures follow FreeRTOS; the types are the ones defined in
+@filepath{compat/freertos/FreeRTOS.h}. Every function below is a direct
+call into the RTOS API above; see @secref["guide-rtos-m3"] for the
+mapping and the differences.
+
+@defproc[(xTaskCreateStatic [fn procedure?] [name string?] [stack_depth exact-positive-integer?]
+[param any/c] [prio exact-nonnegative-integer?] [stack vector?] [tcb any/c])
+(or/c #f task?)]{Creates a task. @racket[prio] follows FreeRTOS: 0 is the
+lowest, @racketid{configMAX_PRIORITIES} minus one the highest. The TCB
+argument is accepted and not used.}
+
+@defproc[(vTaskDelay [ticks exact-nonnegative-integer?]) void?]{Sleeps.}
+
+@defproc[(xQueueCreateStatic [len exact-positive-integer?] [item_size exact-positive-integer?]
+[storage bytes?] [buf queue?]) queue?]{Creates a queue that copies
+@racket[item_size] bytes per item into @racket[storage].}
+
+@defproc[(xQueueSend [q queue?] [item any/c] [timeout exact-nonnegative-integer?]) boolean?]{Sends
+a copy of @racket[item].}
+
+@defproc[(xQueueReceive [q queue?] [buffer box?] [timeout exact-nonnegative-integer?]) boolean?]{Copies
+the oldest item into @racket[buffer].}
+
+@defproc[(xSemaphoreCreateMutexStatic [buf semaphore?]) semaphore?]{Creates
+a non-recursive mutex.}
+
+@defproc[(xSemaphoreTake [h semaphore?] [timeout exact-nonnegative-integer?]) boolean?]{Takes
+a semaphore or locks the mutex, by kind.}
+
+@defproc[(xSemaphoreGive [h semaphore?]) boolean?]{Gives a semaphore or
+unlocks the mutex. From an ISR use the @racketid{FromISR} variants.}
+
+@defproc[(xEventGroupWaitBits [h event?] [bits exact-positive-integer?] [clear_on_exit boolean?]
+[wait_for_all boolean?] [timeout exact-nonnegative-integer?]) exact-nonnegative-integer?]{Waits
+for bits; returns the bits that satisfied the wait, 0 on timeout.}

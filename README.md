@@ -6,13 +6,13 @@ A two-profile teaching operating system that runs on real hardware: an RTOS
 for Cortex-M4 boards and a Unix-style kernel for Cortex-A7 boards, built from
 one tree with one hardware abstraction layer.
 
-**Status: milestone M2 complete.** Both profiles build with `-std=c2x
--Wall -Wextra -Werror` and boot under QEMU. The RTOS runs a fixed-priority
-pre-emptive scheduler with FPU-aware context switches, counting semaphores,
-priority-inheriting mutexes, queues, event groups and fixed-size memory
-pools; a semaphore given from a software-pended interrupt wakes its waiter.
-No board is qualified yet; the first targets are STM32F4 (rtos) and
-i.MX6ULL (unix).
+**Status: RTOS milestone M3 complete, Unix milestone M1.** Both profiles
+build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU. The RTOS
+runs a fixed-priority pre-emptive scheduler with FPU-aware context
+switches, counting semaphores, priority-inheriting mutexes, queues, event
+groups and fixed-size memory pools, and offers them under the FreeRTOS
+names through `compat/freertos`. No board is qualified yet; the first
+targets are STM32F4 (rtos) and i.MX6ULL (unix).
 
 ## First boot
 
@@ -43,7 +43,7 @@ boards/      board drivers and linker scripts
 kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
 kernel/unix  MMU, ELF, syscalls, VFS (later milestones)
 examples/    one lesson per file; the profile entry point lives here too
-compat/      FreeRTOS and POSIX compatibility layers (planned)
+compat/      FreeRTOS compatibility layer in FreeRTOS's own header layout; POSIX layer (planned)
 lib/         freestanding string helpers
 tools/       Racket build tool
 docs/        roadmap, ADRs, HISTORY, Scribble manual
@@ -62,6 +62,7 @@ enforces this; `test` runs it before compiling.
 | rtos boot | QEMU netduinoplus2, USART1 console | Clock tree (PLL) not configured; HSI only |
 | rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | No tickless idle |
 | rtos sync | Semaphores, priority-inheriting mutexes, queues, event groups, memory pools, tick timeouts, ISR-safe gives, interrupt registration | No software timers yet (M5) |
+| rtos compat | `compat/freertos`: tasks, queues, semaphores, mutexes, event groups, static allocation only | No software timers, no stream buffers, no recursive mutex (by design) |
 | unix boot | QEMU raspi2b, PL011 console, system timer | MMU off, no interrupts, no processes (M2+) |
 | Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
 | Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |

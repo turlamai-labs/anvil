@@ -7,6 +7,16 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- RTOS: `compat/freertos`, the FreeRTOS API on top of the kernel:
+  `xTaskCreateStatic`, `vTaskDelay`, `vTaskDelete`, nested
+  `taskENTER_CRITICAL`, `xQueueCreateStatic`/`xQueueSend`/`xQueueReceive`
+  (copying semantics rebuilt from two semaphores and a ring),
+  `xSemaphoreCreate{Binary,Counting,Mutex}Static` with `xSemaphoreTake`
+  and `xSemaphoreGive`, and the event group calls, each with its
+  `FromISR` variant. Only static allocation; no recursive mutex.
+- `lib/string.h` declares the freestanding string helpers.
+- Manual: a milestone 3 chapter with the FreeRTOS-to-anvil mapping table
+  and the reference entries for the compatibility layer.
 - RTOS: counting semaphores, non-recursive mutexes with priority inheritance,
   fixed-capacity queues, event groups (all/any waits, clear-on-exit) and
   fixed-size memory pools, every blocking call with a tick timeout.
@@ -25,6 +35,7 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Changed
 
+- `K_MAX_TASKS` is 24 (was 16): the FreeRTOS lesson adds five tasks.
 - One idea per file: the synchronisation primitives are `k_sem`, `k_mutex`,
   `k_queue`, `k_event` and `k_pool`, each built on the kernel-private wait
   list in `k_wait.c`. The demos moved to `examples/rtos/`, one lesson per

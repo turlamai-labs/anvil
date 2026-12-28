@@ -6,10 +6,10 @@
 以及面向 Cortex-A7 开发板的 Unix 风格内核。两者来自同一棵源码树，共用一套硬件
 抽象层。
 
-**状态：里程碑 M2 完成。** 两个 profile 均以 `-std=c2x -Wall -Wextra -Werror`
-编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式调度器，上下文切换保存 FPU 帧，
-并提供计数信号量、优先级继承互斥、队列、事件组和固定大小内存池；软件挂起中断里
-给出的信号量能唤醒等待任务。
+**状态：RTOS 线里程碑 M3 完成，Unix 线 M1。** 两个 profile 均以
+`-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式
+调度器，上下文切换保存 FPU 帧，并提供计数信号量、优先级继承互斥、队列、事件组和
+固定大小内存池，还能通过 `compat/freertos` 以 FreeRTOS 的名字使用它们。
 尚未在任何开发板上验证；首批目标是 STM32F4（rtos）和 i.MX6ULL（unix）。
 
 ## 第一次启动
@@ -40,7 +40,7 @@ boards/      板级驱动与链接脚本
 kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
 kernel/unix  后续里程碑：MMU、ELF、系统调用、VFS
 examples/    一课一个文件；两个 profile 的入口也在这里
-compat/      FreeRTOS 与 POSIX 兼容层（规划中）
+compat/      FreeRTOS 兼容层（按 FreeRTOS 自己的头文件布局）；POSIX 兼容层（规划中）
 lib/         freestanding 字符串辅助函数
 tools/       Racket 构建工具
 docs/        路线图、ADR、HISTORY、Scribble 手册
@@ -57,6 +57,7 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | rtos 启动 | QEMU netduinoplus2，USART1 控制台 | 未配置时钟树（PLL），仅使用 HSI |
 | rtos 调度器 | 固定优先级、时间片轮转、`k_sleep`、保存 FPU 帧的 PendSV 切换 | 无 tickless 空闲 |
 | rtos 同步 | 信号量、优先级继承互斥、队列、事件组、内存池、tick 超时、ISR 安全的 give、中断注册 | 尚无软件定时器（M5） |
+| rtos compat | `compat/freertos`：任务、队列、信号量、互斥、事件组，仅静态分配 | 无软件定时器、流缓冲；无递归互斥（有意为之） |
 | unix 启动 | QEMU raspi2b，PL011 控制台、系统定时器 | MMU 关闭，无中断，无进程（M2 起） |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |

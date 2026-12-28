@@ -23,3 +23,5 @@ void demo_queue(void);
 void demo_event(void);
 /* 6. a memory pool: blocking until a block is freed */
 void demo_pool(void);
+/* 7. the same kernel through the FreeRTOS API (compat/freertos) */
+void demo_freertos(void);

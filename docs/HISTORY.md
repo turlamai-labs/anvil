@@ -53,3 +53,23 @@ The `compat/` layers are the one place history is welcome. Every
 FreeRTOS or POSIX function there carries a comment explaining the wart it
 reproduces and why. That keeps the kernels clean and still teaches readers
 what they will meet in industry.
+
+The FreeRTOS layer reproduces these and no others:
+
+- **Heap allocation in the API.** `xTaskCreate`, `xQueueCreate` and the
+  other `Create` functions do not exist; only the `...Static` variants do,
+  as in FreeRTOS with `configSUPPORT_DYNAMIC_ALLOCATION` set to 0.
+- **Priorities that count upwards.** FreeRTOS gives idle priority 0 and
+  higher numbers to more important tasks. The layer converts; the demo
+  shows how easily the flip is got wrong.
+- **One handle type for semaphore and mutex.** `xSemaphoreTake` looks at a
+  kind field at run time. The kernel keeps `k_sem` and `k_mutex` apart.
+- **Queues that copy.** FreeRTOS copies `item_size` bytes on every send.
+  The layer rebuilds that from two semaphores and a ring over a kernel
+  queue that passes pointers.
+- **`...FromISR` twins.** Every one of them sets
+  `pxHigherPriorityTaskWoken` to false, because a wake from an interrupt
+  already pends the context switch.
+
+It does not reproduce a recursive mutex: `xSemaphoreTake` on a mutex the
+caller holds panics, exactly as `k_mutex_lock` does.

@@ -50,6 +50,9 @@
              "examples/rtos/main.c"
              "examples/rtos/demo_sched.c" "examples/rtos/demo_isr.c" "examples/rtos/demo_mutex.c"
              "examples/rtos/demo_queue.c" "examples/rtos/demo_event.c" "examples/rtos/demo_pool.c"
+             "examples/rtos/demo_freertos.c"
+             "compat/freertos/FreeRTOS.c" "compat/freertos/task.c" "compat/freertos/queue.c"
+             "compat/freertos/semphr.c" "compat/freertos/event_groups.c"
              "boards/stm32f4/board.c")
            '("[fast  ] tick=" "[slow  ] iteration" "[worker] 50M iterations"
              "starting scheduler"
@@ -59,7 +62,9 @@
              "[event ] link+frame flags=0x5" "[event ] frame-or-error flags=0x8"
              "[event ] wait timed out, flags=0x0"
              "[pool  ] allocated 4, free=0" "[pool  ] got block after wait, free=0"
-             "[pool  ] freed 4, free=4")))
+             "[pool  ] freed 4, free=4"
+             "[freertos] received 42 from queue" "[freertos] event bits=0x3"
+             "[freertos] mutex taken")))
 
 (define unix-profile
   (profile "unix" "raspi2b" "cortex-a7"
@@ -155,7 +160,9 @@
     [(under "kernel/") (list "kernel/" "hal/hal.h" "lib/")]
     [(under "hal/") (list "hal/" "lib/")]
     [(under "boards/") (list "boards/" "hal/" "lib/")]
-    [(under "examples/") (list "examples/" "kernel/" "hal/" "boards/" "lib/")]
+    [(under "examples/") (list "examples/" "kernel/" "hal/" "boards/" "lib/" "compat/")]
+    [(under "compat/freertos/") (list "compat/freertos/" "kernel/" "hal/hal.h" "lib/")]
+    [(under "compat/") (list "compat/" "kernel/" "hal/hal.h" "lib/")]
     [(under "lib/") (list "lib/")]
     [else (list)]))
 

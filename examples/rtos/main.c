@@ -31,6 +31,7 @@ void kmain(void)
     demo_queue();
     demo_event();
     demo_pool();
+    demo_freertos();
 
     k_printf("starting scheduler\n");
     k_start();
