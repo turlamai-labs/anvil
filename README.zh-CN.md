@@ -38,7 +38,7 @@ hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
 hal/arm-a/   Cortex-A 启动、异常桩、GICv2、通用定时器、MMU
 boards/      板级驱动与链接脚本
 kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
-kernel/unix  内核线程（协作式轮转）、ELF 加载器；后续里程碑：系统调用、VFS
+kernel/unix  内核线程（协作式轮转）、ELF 加载器、进程（fork/wait/exit）；后续里程碑：VFS
 examples/    一课一个文件；两个 profile 的入口也在这里
 compat/      FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）、AUTOSAR OS 兼容层（一个概念一个文件）；POSIX 兼容层（规划中）
 lib/         freestanding 字符串辅助函数
@@ -59,11 +59,12 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | rtos 同步 | 信号量、优先级继承互斥、队列、事件组、内存池、tick 超时、ISR 安全的 give、中断注册 | 尚无软件定时器（M5） |
 | rtos compat | `compat/freertos`：任务、队列、信号量、互斥、事件组，仅静态分配 | 无软件定时器、流缓冲；无递归互斥（有意为之） |
 | rtos compat | `compat/autosar`：声明式任务、事件、资源、闹钟、自旋锁、中断控制、钩子，X-macro 配置 | 无调度表、无多重激活、无任务切换钩子 |
-| unix 启动 | QEMU virt，PL011 控制台，通用计数器作时基 | 一次只运行一个程序，且链接在镜像内（进程从 M6 起） |
+| unix 启动 | QEMU virt，PL011 控制台，通用计数器作时基 | 程序以进程运行（M6），不再链接进镜像 |
 | unix 中断 | GICv2 distributor 与 CPU interface、通用定时器 tick、软件触发中断、handler 注册 | handler 不嵌套；尚无线程可唤醒 |
-| unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004） | 无 1 MB 以下的页（M6） |
-| unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无 ELF 加载、无 fork（M6） |
-| unix ELF | 程序是独立于内核构建的 ELF 文件（`boards/virt/user.ld`）；`k_elf_load` 解析，内核为每个段映射一个 section 并拷入 | 无 fork/exec/wait；有文件系统前程序仍以字节数组随内核镜像（M7） |
+| unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004） | 无 1 MB 以下的页（M8） |
+| unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无写时复制（M8） |
+| unix ELF | 程序是独立于内核构建的 ELF 文件（`boards/virt/user.ld`）；`k_elf_load` 解析，内核为每个段映射一个 section 并拷入 | 无 exec；有文件系统前程序仍以字节数组随内核镜像（M7） |
+| unix 进程 | 最多 8 个进程，各自有地址空间；fork（整段拷贝）、wait、exit，父进程回收僵尸进程；内核从保存的寄存器恢复 fork 后的父进程（`hal_user_ctx_*`） | 无 exec、无抢占（fork 把子进程跑到结束才回到父进程）、section 无空闲链表（M7） |
 | unix 线程 | 协作式轮转内核线程，静态数组，调用方提供栈，栈切换用汇编实现（`hal_ctx_switch`） | 无抢占（下一步：定时器触发让出） |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |

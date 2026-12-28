@@ -362,12 +362,72 @@ bytes through the kernel's mapping of those pages, and zeroes the rest
 of the segment, which is the program's @tt{.bss}.
 
 Three numbers on the line the lesson prints tell the story: one segment,
-148 bytes of file, entry @racket[0x100000]. Everything the program has
+284 bytes of file, entry @racket[0x100000]. Everything the program has
 is in those bytes; its stack is a section the kernel maps and never
-writes; the rest of its section is zero. The program runs twice from two
-separate loads, so its @tt{.data} starts fresh each time: both runs
-report 4662, where the linked-in copy of milestone 4 reported 4661 and
-then 4662 on a variable it had already incremented.
+writes; the rest of its section is zero. The program is loaded once per
+process (@secref["guide-unix-proc"] runs it twice), so its @tt{.data}
+starts fresh each time: both runs report 4662, where the linked-in copy
+of milestone 4 reported 4661 and then 4662 on a variable it had already
+incremented.
+
+@subsection[#:tag "guide-unix-proc"]{Unix: processes}
+
+A process is a program plus an address space of its own.
+@filepath{kernel/unix/k_proc.c} keeps at most eight of them in a static
+array: a name, a state (@tt{FREE}, @tt{RUNNING} or @tt{ZOMBIE}), the
+parent's id, the entry and stack the program starts with, the exit code,
+a saved user context and a level-1 page table of 16 KB. The sections
+that back the table come from a fixed arena of physical memory
+(@racket[0x41000000] to @racket[0x43000000], handed out in order; a real
+allocator comes with exec).
+
+@racket[k_proc_spawn] loads the ELF into a fresh table and
+@racket[k_proc_run] enters the program with @racket[hal_user_enter].
+What makes it a process rather than a program is what happens on the
+way out:
+
+@itemize[
+ @item{@bold{exit} is the HAL's @racket[HAL_SYS_EXIT] system call: the
+ SVC handler abandons the program and the kernel resumes where
+ @racket[hal_user_enter] left off, with the code. The process becomes a
+ zombie until its parent waits for it.}
+ @item{@bold{fork} is the kernel's system call @racket[K_SYS_FORK]. The
+ kernel copies every section of the parent's table into a section of the
+ child's own, copies the parent's saved registers into the child, sets
+ the child's r0 to 0 and continues the @italic{child} at once, on its
+ own table, from the instruction after the @tt{svc}. When the child
+ exits, the kernel resumes the @italic{parent} from its saved
+ registers with the child's id in r0: that is fork's return value there.}
+ @item{@bold{wait} is @racket[K_SYS_WAIT]: the parent asks for a child's
+ exit code, which the kernel hands over once the child is a zombie,
+ freeing its slot.}
+]
+
+The scheduling is cooperative and nested: nothing pre-empts a process,
+and fork runs the child to its exit before the parent's fork returns.
+That keeps every piece small and the order of the lesson's lines is the
+order of the calls, but it is not how a Unix feels: a timer-driven
+preemption belongs with a real allocator and exec (docs/ROADMAP.md).
+
+The user context is the one new HAL idea. @racket[hal_user_ctx_save]
+copies the registers the SVC entry pushed (all of them, r0 to r12 and
+the user's sp and lr, which the entry frame now holds) into a
+@racket[hal_user_ctx]; @racket[hal_user_ctx_load] writes them back and
+returns to user mode; @racket[hal_user_enter_ctx] is the kernel's door
+back into a program that was saved mid-way, the way @racket[hal_user_enter]
+is the door into one that has never run. The program it returns from
+has had every register, so the kernel code at the resume point tells
+the compiler so (an empty @tt{asm} with every register clobbered): the
+faults this avoids are subtle, see docs/HISTORY.md.
+
+The lesson runs @filepath{examples/unix/user_hello.c} twice. The first
+process (argument 0) reads a kernel address and is stopped by the
+kernel: a fault in one process ends that process and nothing else. The
+second forks. The child writes, adds 100 to the program's variable
+(4761) and exits with 7; the parent, back from fork, still sees its own
+copy (4661), waits for the child and exits with its code. The two
+numbers, 4661 and 4761, are the address space copy: the child's write
+went to its own section.
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -573,14 +633,17 @@ standard's own error for the rest.
  a stack swap written in assembly (@racket[hal_ctx_switch]).}
 ]
 
-@subsection{Milestone 6 (unix): processes, in progress}
+@subsection{Milestone 6 (unix): processes}
 
 @itemize[
  @item{@secref["guide-unix-m6"] loads a program from an ELF file
  (@racket[k_elf_load]): the program is built apart from the kernel and
  mapped, copied and run from its file bytes.}
- @item{Not yet: fork, exec, wait, and per-process tables with second-level
- pages.}
+ @item{@secref["guide-unix-proc"] gives each run an address space of
+ its own (@racket[k_proc_spawn], @racket[k_proc_run]) and the three
+ system calls a Unix is built on: fork, wait and exit.}
+ @item{Not yet: exec, preemption, copy-on-write, second-level pages and
+ a real allocator.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -630,6 +693,26 @@ ending at @racket[sp], with @racket[arg] in its r0. The program's table
 must already be in TTBR0 (@racket[hal_mmu_user_switch]). Returns 0 when
 the program exited through @racket[HAL_SYS_EXIT], with its code in
 @racket[exit-code], and -1 when the HAL stopped it after a fault.}
+
+@defstruct[hal_user_ctx ([r4 exact-nonnegative-integer?] [r5 exact-nonnegative-integer?] [r6 exact-nonnegative-integer?] [r7 exact-nonnegative-integer?] [r8 exact-nonnegative-integer?] [r9 exact-nonnegative-integer?] [r10 exact-nonnegative-integer?] [r11 exact-nonnegative-integer?] [r12 exact-nonnegative-integer?]
+ [r0 exact-nonnegative-integer?] [r1 exact-nonnegative-integer?] [r2 exact-nonnegative-integer?] [r3 exact-nonnegative-integer?]
+ [sp_usr exact-nonnegative-integer?] [lr_usr exact-nonnegative-integer?] [pc exact-nonnegative-integer?] [cpsr exact-nonnegative-integer?])]{Cortex-A:
+the registers of a program as an exception entry saved them, r0 to r12,
+the user sp and lr and the pc and cpsr to return to.}
+
+@defproc[(hal_user_ctx_save [ctx hal_user_ctx?]) void?]{Cortex-A:
+fills @racket[ctx] from the system call frame the program's latest
+@tt{svc} left. Only valid inside a system call.}
+
+@defproc[(hal_user_ctx_load [ctx hal_user_ctx?]) void?]{Cortex-A:
+restores @racket[ctx] and returns to the program: the way back from
+fork. Never returns; the program's table must be in TTBR0.}
+
+@defproc[(hal_user_enter_ctx [ctx hal_user_ctx?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Cortex-A:
+like @racket[hal_user_enter], for a program saved with
+@racket[hal_user_ctx_save] instead of one that never ran. Returns 0 with
+the exit code in @racket[exit-code] when the program exits, -1 after a
+fault.}
 
 @defproc[(hal_ctx_make [stack-top exact-nonnegative-integer?] [entry procedure?] [arg any/c]) exact-nonnegative-integer?]{Cortex-A:
 writes the stack frame a never-run kernel thread starts from, nine words
@@ -685,6 +768,36 @@ in file order; @racket[src] points into the file and the segment occupies
 entry address, the number of segments and the bytes copied. Prints why
 and returns false on a bad image, or when a segment callback returns
 false.}
+
+@section[#:tag "ref-proc"]{Processes (unix)}
+
+Defined in @filepath{kernel/unix/k_proc.h}. System calls:
+@racket[K_SYS_FORK] (10), @racket[K_SYS_WAIT] (11), @racket[K_SYS_GETPID]
+(12); exit stays the HAL's @racket[HAL_SYS_EXIT].
+
+@defproc[(k_proc_spawn [name string?] [image bytes?] [size exact-nonnegative-integer?] [arg exact-nonnegative-integer?]) pid?]{Loads
+the ELF @racket[image] as a new process that starts with @racket[arg] in
+r0, and returns its id, or 0 when the table is full or the file is not
+loadable. The process runs at @racket[k_proc_run].}
+
+@defproc[(k_proc_run [pid pid?] [exit-code (box/c exact-nonnegative-integer?)] [faulted (box/c boolean?)]) exact-integer?]{Runs
+@racket[pid] and every process it forks until @racket[pid] exits, then
+returns its exit code and whether it faulted. A forked child runs inside
+its parent's fork; the parent continues when the child has exited.}
+
+@defproc[(k_proc_syscall [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [result (box/c exact-nonnegative-integer?)]) boolean?]{Kernel:
+answers the system calls above and stores the program's r0 in
+@racket[result]; false when @racket[nr] is not one of them, so the caller
+can try its own. @tt{fork} does not return to the caller: it continues as
+the child and comes back through @racket[k_proc_run] when the child
+exits.}
+
+@defproc[(k_proc_current) pid?]{The running process; 0 outside
+@racket[k_proc_run].}
+@defproc[(k_proc_reap [pid pid?]) void?]{Frees a zombie's slot; its
+sections stay allocated.}
+@defproc[(k_proc_section_alloc) uint32?]{The next free 1 MB section of
+the process arena; panics when it is full.}
 
 @defproc[(hal_user_syscall_handler [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?]) exact-nonnegative-integer?]{Kernel:
 answers a system call the program made with @racket[hal_user_syscall].

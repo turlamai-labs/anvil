@@ -61,6 +61,29 @@ systems, the guide explains it in a "history" box.
   the kernel, bounded to a length the kernel decides, before it uses
   it; the user's table is active during the call and nothing in it is
   assumed to be what the program says.
+- **Copy-on-write fork.** Fork copies every section of the parent into
+  one of the child's own (M6). A page copied is a page the child may
+  never write, but copy-on-write needs second-level pages and a fault
+  path that can write a mapping, both of which belong with mmap (M8);
+  until then the cost is one memcpy per section and the semantics are
+  Unix's.
+- **A scheduler that pre-empts a process.** Fork runs the child at
+  once, to its exit, and only then does the parent's fork return. That
+  is cooperative and nested, and it keeps `k_proc_run` a loop with one
+  saved context per process; timer pre-emption comes with the same
+  `hal_user_ctx_save` once a process can be interrupted anywhere.
+- **Freeing a process's sections.** The arena hands sections out in
+  order and a reaped process leaves its sections behind. A free list
+  needs the same bookkeeping exec does (M7), so the two come together.
+- **Taking the address of a label the compiler sees no jump to.** The
+  kernel resumes a program's caller at a C label whose address is handed
+  to an empty `asm goto` that names the label as a target. Without the
+  goto the compiler folds the address to the function's entry, and every
+  exit re-enters the function with whatever registers the program left.
+  The resume point also declares every register clobbered: a program
+  returns with r0 to r12 and the flags all its own, and a value the
+  compiler kept in one of them across the call is read back as garbage
+  otherwise.
 - **One attribute for everything.** RAM is cacheable, peripherals are
   not; a mapping without the device attributes is a bug the cache
   makes invisible until the hardware is real.

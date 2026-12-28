@@ -201,13 +201,31 @@ void hal_fiq_entry(uint32_t lr, uint32_t spsr, uint32_t *frame)
  * and the kernel running on its own stack and its own table. Number 0
  * ends the program; anything else belongs to the kernel, and whatever
  * the kernel returns is the user's r0 after the trap. */
+/* The SVC frame, as vector_svc pushes it: r0-r3, r4-r11, r12, lr. */
+typedef struct {
+    uint32_t r0, r1, r2, r3;
+    uint32_t r4, r5, r6, r7, r8, r9, r10, r11;
+    uint32_t r12, lr;
+} arm_a_svc_frame_t;
+
+/* The trap the kernel is answering: kept so hal_user_ctx_save can copy
+ * the user's registers out of it. */
+static arm_a_svc_frame_t *s_svc_frame;
+static uint32_t s_svc_spsr;
+/* The kernel's SVC-mode stack pointer when hal_user_enter was called:
+ * hal_user_ctx_load puts it back, so a process switch abandons the
+ * handler's frames instead of leaking them. */
+static uint32_t s_svc_top;
+
 void hal_svc_entry(uint32_t lr, uint32_t spsr, uint32_t *frame)
 {
     (void)lr;
-    arm_a_frame_t *f = (arm_a_frame_t *)frame;
+    arm_a_svc_frame_t *f = (arm_a_svc_frame_t *)frame;
     if (!from_user(spsr)) {
         hal_panic("svc from privileged mode: nr=%" PRIu32, f->r0);
     }
+    s_svc_frame = f;
+    s_svc_spsr = spsr;
     if (f->r0 == HAL_SYS_EXIT) {
         hal_user_resume(0, f->r1);
     }
@@ -224,16 +242,33 @@ static uint32_t s_resume_cpsr;
 static uint32_t s_exit_code;
 static int s_faulted;
 
-int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_code)
+/* Both entry points save where the kernel resumes when the program stops
+ * (the instruction after the jump, this stack) and come back through the
+ * same epilogue: a program's exit lands in the frame of the call that
+ * entered it, so a resumed program needs a fresh frame of its own. */
+static void user_prologue(void)
 {
-    /* The kernel's table stays in TTBR1; the low half is the program's
-     * (hal_mmu_user_switch), so the kernel keeps running on its own
-     * addresses while the program runs on its own. */
     s_faulted = 0;
     s_exit_code = 0;
     s_resume_cpsr = arm_a_cpsr();
     arm_a_irq_disable();
     __asm__ volatile("mov %0, sp" : "=r"(s_resume_sp));
+    s_svc_top = s_resume_sp;
+}
+
+static int user_epilogue(uint32_t *exit_code)
+{
+    hal_mmu_user_clear();
+    *exit_code = s_exit_code;
+    return s_faulted ? -1 : 0;
+}
+
+int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_code)
+{
+    /* The kernel's table stays in TTBR1; the low half is the program's
+     * (hal_mmu_user_switch), so the kernel keeps running on its own
+     * addresses while the program runs on its own. */
+    user_prologue();
     s_resume_pc = (uint32_t)&&resumed;
     /* The three values ride in fixed registers, named to the compiler as
      * the asm's inputs; it must not keep anything of its own in them. */
@@ -261,9 +296,29 @@ int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_c
 resumed:
     /* Nothing the program touched is trusted here, r4-r6 included. */
     __asm__ volatile("" : : : "r4", "r5", "r6", "memory");
-    hal_mmu_user_clear();
-    *exit_code = s_exit_code;
-    return s_faulted ? -1 : 0;
+    return user_epilogue(exit_code);
+}
+
+int hal_user_enter_ctx(const hal_user_ctx *ctx, uint32_t *exit_code)
+{
+    /* A program that was saved mid-way (fork) resumes from its saved
+     * registers; its table must already be in TTBR0. Interrupts are
+     * masked here: hal_user_ctx_load hands the registers over one by
+     * one, and an interrupt handler in between would clobber them. The
+     * program's own cpsr re-enables them on the return to user mode. */
+    user_prologue();
+    s_resume_pc = (uint32_t)&&resumed;
+    /* An asm goto with the label as its target, even an empty one: without
+     * it the compiler sees no jump to the label and takes its address as
+     * the function's, which would re-enter this function on every exit. */
+    __asm__ volatile goto("" : : : : resumed);
+    hal_user_ctx_load(ctx);
+resumed:
+    /* The program had every register; what the compiler kept in them
+     * across the call must be reloaded from this frame. */
+    __asm__ volatile("" : : : "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11",
+                     "r12", "cc", "memory");
+    return user_epilogue(exit_code);
 }
 
 /* Abandons the user program and continues the kernel where
@@ -287,5 +342,88 @@ void hal_user_resume(int faulted, uint32_t code)
         :
         : [sp]"r"(in_sp), [cpsr]"r"(in_cpsr), [pc]"r"(in_pc)
         : "r0", "r1", "r2", "r3", "r7", "r8", "r9", "r10", "r11", "r12", "lr", "cc", "memory");
+    __builtin_unreachable();
+}
+
+/* User contexts ------------------------------------------------------------
+ *
+ * A process is its registers and its table. The SVC frame holds the
+ * user's registers (vector_svc saves all of them); the user's banked sp
+ * and lr are read in SYS mode, which shares them. Saved into a
+ * hal_user_ctx, that is a complete point to resume from.
+ */
+
+static void user_sp_lr(uint32_t *sp, uint32_t *lr)
+{
+    /* Fixed registers: in SYS mode sp and lr are the user's, so neither
+     * may hold one of ours; the compiler must not pick them. */
+    register uint32_t p_sp __asm__("r0") = (uint32_t)sp;
+    register uint32_t p_lr __asm__("r1") = (uint32_t)lr;
+    __asm__ volatile(
+        "mrs r3, cpsr\n\t"
+        "bic r2, r3, #0x1f\n\t"
+        "orr r2, r2, #0x1f\n\t"
+        "msr cpsr_c, r2\n\t" /* SYS mode: privileged, with the user's sp and lr */
+        "mov r2, sp\n\t"
+        "str r2, [r0]\n\t"
+        "mov r2, lr\n\t"
+        "str r2, [r1]\n\t"
+        "msr cpsr_c, r3\n\t"
+        :
+        : "r"(p_sp), "r"(p_lr)
+        : "r2", "r3", "memory");
+}
+
+void hal_user_ctx_save(hal_user_ctx *c)
+{
+    if (!s_svc_frame) {
+        hal_panic("hal_user_ctx_save outside a system call");
+    }
+    c->r0 = s_svc_frame->r0;
+    c->r1 = s_svc_frame->r1;
+    c->r2 = s_svc_frame->r2;
+    c->r3 = s_svc_frame->r3;
+    c->r4 = s_svc_frame->r4;
+    c->r5 = s_svc_frame->r5;
+    c->r6 = s_svc_frame->r6;
+    c->r7 = s_svc_frame->r7;
+    c->r8 = s_svc_frame->r8;
+    c->r9 = s_svc_frame->r9;
+    c->r10 = s_svc_frame->r10;
+    c->r11 = s_svc_frame->r11;
+    c->r12 = s_svc_frame->r12;
+    user_sp_lr(&c->sp_usr, &c->lr_usr);
+    c->pc = s_svc_frame->lr;
+    c->cpsr = s_svc_spsr;
+}
+
+void hal_user_ctx_load(const hal_user_ctx *to)
+{
+    register uint32_t base __asm__("r0") = (uint32_t)to;
+    register uint32_t ksp __asm__("r1") = s_svc_top;
+    /* Everything is read from the context before the stack pointer and
+     * the registers are given away; r0 goes last because it is the base. */
+    __asm__ volatile(
+        "ldr r2, [r0, #52]\n\t"    /* sp_usr */
+        "ldr r3, [r0, #56]\n\t"    /* lr_usr */
+        "ldr r12, [r0, #60]\n\t"   /* pc */
+        "msr cpsr_c, #0x1f\n\t"    /* SYS mode */
+        "mov sp, r2\n\t"
+        "mov lr, r3\n\t"
+        "msr cpsr_c, #0x13\n\t"    /* SVC mode */
+        "ldr r2, [r0, #64]\n\t"    /* cpsr */
+        "msr spsr_fsxc, r2\n\t"
+        "mov lr, r12\n\t"
+        "mov sp, r1\n\t"           /* the kernel's stack, back at its top */
+        "ldm r0, {r4-r11}\n\t"
+        "ldr r12, [r0, #32]\n\t"
+        "ldr r3, [r0, #48]\n\t"
+        "ldr r2, [r0, #44]\n\t"
+        "ldr r1, [r0, #40]\n\t"
+        "ldr r0, [r0, #36]\n\t"
+        "movs pc, lr\n\t"
+        :
+        : "r"(base), "r"(ksp)
+        : "r2", "r3", "r12", "lr", "memory");
     __builtin_unreachable();
 }

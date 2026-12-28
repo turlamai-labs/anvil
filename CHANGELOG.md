@@ -7,6 +7,18 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: processes. `kernel/unix/k_proc.{h,c}` gives a program an address
+  space of its own (a level-1 table per process, sections from a fixed
+  arena) and the system calls fork, wait and getpid; exit stays the
+  HAL's. Fork copies every section of the parent into the child's own,
+  copies the saved registers, runs the child at once and resumes the
+  parent with the child's id when the child has exited (cooperative and
+  nested, no pre-emption). A process that faults is stopped and the
+  kernel runs on; a zombie's slot is freed when its parent waits. The
+  HAL gains a user context: `hal_user_ctx_save` (from the full SVC
+  frame, r0 to r12 and the user sp/lr), `hal_user_ctx_load` and
+  `hal_user_enter_ctx`. Manual: "Unix: processes" chapter, HAL and
+  process reference; Milestone 6 done.
 - Unix: ELF loader. `kernel/unix/k_elf.{h,c}` reads a 32-bit ARM
   executable and hands each loadable segment to a callback; the caller
   maps one 1 MB section per segment from a simple arena, copies the file

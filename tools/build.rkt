@@ -79,7 +79,7 @@
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
              "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/arm-a/mmu.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
-             "kernel/unix/k_thread.c" "kernel/unix/k_elf.c"
+             "kernel/unix/k_thread.c" "kernel/unix/k_elf.c" "kernel/unix/k_proc.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "examples/unix/main.c"
              "boards/virt/board.c")
@@ -96,13 +96,19 @@
              "[unix  ] thread ping: round 1 (ping)"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
-             "[unix  ] elf: 1 segments"
-             "entry 0x100000, arena 0x41200000"
-             "[unix  ] user says: hello from user mode"
+             "[unix  ] proc 1 (user_hello): 1 segments"
              "[unix  ] user reports 4662"
              "user fault: data abort: pc=" "far=0xc0081000 section permission fault"
-             "[unix  ] user stopped by the kernel"
-             "[unix  ] user exited with code 42 (rc 0)"
+             "[unix  ] proc 1 (user_hello) stopped by the kernel with code 0"
+             "[unix  ] proc 2 (user_hello): 1 segments"
+             "[unix  ] proc 2 forked: proc 3"
+             "[unix  ] user says: hello from the child"
+             "[unix  ] user reports 4761"
+             "[unix  ] proc 3 (user_hello) exited with code 7"
+             "[unix  ] user reports 4661"
+             "[unix  ] proc 3 reaped"
+             "[unix  ] proc 2 (user_hello) exited with code 7"
+             "[unix  ] kmain: process 2 gone with code 7"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
@@ -186,6 +192,9 @@
   (define (under prefix) (string-prefix? rel prefix))
   (cond
     [(under "kernel/rtos/") (list "kernel/rtos/" "hal/hal.h" "lib/")]
+    ;; The unix kernel owns the MMU's user half (process tables), so it
+    ;; sees hal/mmu.h; the RTOS kernel has no MMU and never does.
+    [(under "kernel/unix/") (list "kernel/" "hal/hal.h" "hal/mmu.h" "lib/")]
     [(under "kernel/") (list "kernel/" "hal/hal.h" "lib/")]
     [(under "hal/") (list "hal/" "lib/")]
     [(under "boards/") (list "boards/" "hal/" "lib/")]

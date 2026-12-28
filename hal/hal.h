@@ -91,8 +91,41 @@ void hal_boot_info(void);
  * 0 when it called the exit system call (the code is in *exit_code), -1
  * when it faulted (the fault was printed). On Cortex-M this does not
  * exist. The page table for the low half must already be the program's
- * (hal/mmu.h). Interrupts stay enabled in user mode. */
+ * (hal/mmu.h). Interrupts stay enabled in user mode.
+ *
+ * The program may clobber every register: the callee-saved ones are
+ * saved here and restored before the return, so the kernel's own state
+ * survives a program that does not know about it. */
 int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_code);
+
+/* A user context: every register the program owns at a system call, and
+ * the point to resume from. The layout is what hal_user_ctx_load reads
+ * in one pass (r4-r12, r0-r3, the user's banked sp and lr, pc, cpsr). */
+typedef struct hal_user_ctx {
+    uint32_t r4, r5, r6, r7, r8, r9, r10, r11, r12;
+    uint32_t r0, r1, r2, r3;
+    uint32_t sp_usr, lr_usr;
+    uint32_t pc, cpsr;
+} hal_user_ctx;
+
+/* Cortex-A: from inside a system call handler, copies the program's
+ * registers into *ctx. */
+void hal_user_ctx_save(hal_user_ctx *ctx);
+
+/* Cortex-A: resumes the program from *ctx (after the kernel has put the
+ * program's table in TTBR0 with hal_mmu_user_switch): the registers, the
+ * user stack and the return address are the context's. This is how a
+ * kernel switches processes inside a system call: a forked child from a
+ * copy of its parent's context (r0 = 0). Never returns: the next
+ * hal_user_enter or hal_user_enter_ctx returns to its caller instead. */
+void hal_user_ctx_load(const hal_user_ctx *ctx) __attribute__((noreturn));
+
+/* Cortex-A: like hal_user_enter, for a program that resumes from a saved
+ * context instead of starting at its entry (a parent after its child
+ * exited). Returns the same way as hal_user_enter. Call this rather than
+ * hal_user_ctx_load when the kernel is not inside a system call: the
+ * program's next exit lands in this call's frame. */
+int hal_user_enter_ctx(const hal_user_ctx *ctx, uint32_t *exit_code);
 
 /* Kernel: handles the system call `nr` made from user mode with arguments
    a0 to a2 (in r0 to r3 of the trap); the return value is the user's r0
