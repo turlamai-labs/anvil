@@ -81,13 +81,14 @@
              "hal/console.c" "hal/panic.c" "lib/string.c"
              "kernel/unix/k_thread.c" "kernel/unix/k_elf.c" "kernel/unix/k_proc.c"
              "kernel/unix/k_dev.c" "kernel/unix/k_console.c" "kernel/unix/k_vfs.c"
-             "kernel/unix/k_file.c" "kernel/unix/k_user.c"
+             "kernel/unix/k_file.c" "kernel/unix/k_user.c" "kernel/unix/k_romfs.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "examples/unix/main.c"
              "boards/virt/board.c")
            ;; User programs: each is linked as an executable ELF of its
-           ;; own with the given script, then carried into the kernel as
-           ;; bytes (see build-user-program).
+           ;; own with the given script; all of them are packed into a
+           ;; ROM file system image the kernel mounts at /bin
+           ;; (see build-user-program and build-romfs).
            '(("examples/unix/user_hello.c" . "boards/virt/user.ld"))
            '("=== anvil / unix profile ==="
              "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
@@ -98,22 +99,34 @@
              "[unix  ] thread ping: round 1 (ping)"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
-             "[unix  ] proc 1 (user_hello): 1 segments"
+             "[unix  ] fs: " "bytes at /bin, console at /dev/console"
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] user reports 1"
              "hello from user mode"
              "[unix  ] user reports 4662"
              "user fault: data abort: pc=" "far=0xc0081000 section permission fault"
              "[unix  ] proc 1 (user_hello) stopped by the kernel with code 0"
-             "[unix  ] proc 2 (user_hello): 1 segments"
-             "[unix  ] proc 2 forked: proc 3"
+             "[unix  ] proc 1 reaped"
+             "[unix  ] kmain: process 1 gone (fault), back at tick "
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
+             "[unix  ] user reports 4662"
+             "[unix  ] proc 1 forked: proc 2"
              "hello from the child"
              "[unix  ] user reports 4761"
-             "[unix  ] proc 3 (user_hello) exited with code 7"
-             "[unix  ] user reports 4661"
-             "[unix  ] proc 3 reaped"
-             "hello again from the parent"
              "[unix  ] proc 2 (user_hello) exited with code 7"
-             "[unix  ] kmain: process 2 gone with code 7"
+             "[unix  ] user reports 4661"
+             "[unix  ] proc 2 reaped"
+             "hello again from the parent"
+             "[unix  ] proc 1 (user_hello) exited with code 7"
+             "[unix  ] proc 1 reaped"
+             "[unix  ] kmain: process 1 gone with code 7"
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
+             "[unix  ] proc 1 (user_hello): exec "
+             " bytes from /bin/user_hello"
+             "hello from the exec'd image"
+             "[unix  ] user reports 4242"
+             "[unix  ] proc 1 (user_hello) exited with code 5"
+             "[unix  ] kmain: process 1 gone with code 5"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
@@ -278,9 +291,10 @@
 
 ;; A user program is an executable ELF of its own: compiled like the kernel
 ;; (freestanding, the same CPU) and linked with its own script at the
-;; virtual addresses it runs at. The kernel cannot read a file yet, so the
-;; ELF is carried inside it as a C byte array it compiles against:
-;;   g_user_hello[] and g_user_hello_size for examples/unix/user_hello.c.
+;; virtual addresses it runs at. The kernel cannot read a disk yet, so the
+;; programs are packed into one ROM file system image (see build-romfs)
+;; that is linked into the kernel as a C byte array.
+;; Returns (cons name bytes): the file name under /bin and the ELF.
 (define (build-user-program p out src script)
   (define stem (path->string (file-name-from-path (path-replace-extension src ""))))
   (define obj (build-path out (string-append stem ".user.o")))
@@ -295,36 +309,63 @@
                (list "-T" (path->string (build-path repo-root script))
                      "-nostdlib" "-nostartfiles" "-static" "-Wl,--gc-sections"
                      "-Wl,--build-id=none" "-Wl,--no-warn-rwx-segments"
+                     ;; The program is compiled with -g3 like everything
+                     ;; else; the file the kernel mounts needs no debug
+                     ;; info or symbol table.
+                     "-Wl,-s"
                      "-o" (path->string elf))))
-  (define bytes (file->bytes elf))
-  (define var (string-append "g_" (regexp-replace* #rx"[^a-zA-Z0-9]" stem "_")))
-  (define blob (build-path out (string-append stem "_blob.c")))
+  (cons stem (file->bytes elf)))
+
+;; The ROM file system image (the format is in kernel/unix/k_romfs.h):
+;; "KR", the NUL-terminated name length and the file size as a header,
+;; then the name and the bytes, each padded to 4; an empty header ends it.
+;; Written as one C array, g_romfs, that the kernel mounts at /bin.
+(define (build-romfs out programs)
+  (define (pad4 n) (* 4 (ceiling (/ n 4))))
+  (define (record name bytes)
+    (define nb (string->bytes/utf-8 (string-append name "\0")))
+    (define size (bytes-length bytes))
+    (define total (+ 8 (pad4 (bytes-length nb)) (pad4 size)))
+    (define rec (make-bytes total 0))
+    (bytes-copy! rec 0 #"KR")
+    (define nl (bytes-length nb))
+    (bytes-set! rec 2 (bitwise-and nl #xff))
+    (bytes-set! rec 3 (arithmetic-shift nl -8))
+    (bytes-copy! rec 4 (integer->integer-bytes size 4 #f))
+    (bytes-copy! rec 8 nb)
+    (bytes-copy! rec (+ 8 (pad4 (bytes-length nb))) bytes)
+    rec)
+  (define image
+    (apply bytes-append (append (map (lambda (p) (record (car p) (cdr p))) programs)
+                                (list (make-bytes 8 0)))))
+  (define blob (build-path out "romfs_blob.c"))
   (with-output-to-file blob
     #:exists 'replace
     (lambda ()
-      (printf "// Generated by tools/build.rkt from ~a: the ELF file as bytes.\n" src)
+      (printf "// Generated by tools/build.rkt: the ROM file system image as bytes.\n")
       (printf "#include <stdint.h>\n\n")
-      (printf "const uint8_t ~a[] = {\n" var)
+      (printf "const uint8_t g_romfs[] = {\n")
       (let loop ([i 0])
-        (when (< i (bytes-length bytes))
+        (when (< i (bytes-length image))
           (printf "    ")
-          (for ([j (in-range (min 16 (- (bytes-length bytes) i)))])
-            (printf "0x~a," (~r (bytes-ref bytes (+ i j)) #:base 16 #:min-width 2 #:pad-string "0")))
+          (for ([j (in-range (min 16 (- (bytes-length image) i)))])
+            (printf "0x~a," (~r (bytes-ref image (+ i j)) #:base 16 #:min-width 2 #:pad-string "0")))
           (printf "\n")
           (loop (+ i 16))))
       (printf "};\n")
-      (printf "const unsigned ~a_size = sizeof(~a);\n" var var)))
+      (printf "const unsigned g_romfs_size = sizeof(g_romfs);\n")))
   (relative-string blob))
 
 (define (build-profile p)
   (define out (build-path build-dir (profile-name p)))
   (make-directory* out)
-  ;; User programs first: the kernel compiles against the bytes.
-  (define user-blobs
+  ;; User programs first: the kernel compiles against their file system.
+  (define programs
     (for/list ([prog (in-list (profile-user-programs p))])
       (build-user-program p out (car prog) (cdr prog))))
+  (define romfs (if (null? programs) '() (list (build-romfs out programs))))
   (define objs
-    (for/list ([src (in-list (append (profile-sources p) user-blobs))])
+    (for/list ([src (in-list (append (profile-sources p) romfs))])
       (define obj (build-path out (string-append (path->string (file-name-from-path src)) ".o")))
       (run (gcc) (append (source-flags p src)
                          (list "-c" (path->string (build-path repo-root src))

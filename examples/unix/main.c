@@ -43,24 +43,33 @@
 #include <kernel/unix/k_console.h>
 #include <kernel/unix/k_file.h>
 #include <kernel/unix/k_proc.h>
+#include <kernel/unix/k_romfs.h>
 #include <kernel/unix/k_thread.h>
 #include <kernel/unix/k_user.h>
 #include <kernel/unix/k_vfs.h>
 
 #define DEMO_SGI 0u
 
-/* The user program as a file: tools/build.rkt links
- * examples/unix/user_hello.c on its own and hands the ELF to the kernel
- * as this array. */
-extern const uint8_t g_user_hello[];
-extern const unsigned g_user_hello_size;
+/* The user programs as a file system: tools/build.rkt links each program
+ * of examples/unix on its own and packs the ELFs into a ROM image the
+ * kernel mounts at /bin. The kernel knows no symbol of a program: it
+ * knows /bin/user_hello, as it will know files on a disk. */
+extern const uint8_t g_romfs[];
+extern const unsigned g_romfs_size;
 
-/* The file system: the device table at /dev, with the console in it. A
- * real root comes with the ROM file system (M7). */
+#define ROMFS_MOUNT "/bin"
+
+/* The file system: the device table at /dev with the console in it, and
+ * the ROM image at /bin. */
 static void mount_fs(void)
 {
     k_console_init();
     k_vfs_mount_dev();
+    if (!k_romfs_mount(g_romfs, (uint32_t)g_romfs_size)) {
+        hal_panic("kmain: the ROM image is not a ROM image");
+    }
+    k_printf("[unix  ] fs: %u bytes at %s, console at /dev/console\n", g_romfs_size,
+             ROMFS_MOUNT);
 }
 
 static volatile uint32_t s_ticks;
@@ -127,6 +136,14 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         return sys_read_write(a0, a1, a2, true);
     case K_SYS_CLOSE:
         return (uint32_t)k_file_close(k_proc_current(), (int)a0);
+    case K_SYS_EXEC: {
+        static char exec_path[32];
+        if (!k_user_str(exec_path, a0, sizeof(exec_path))) {
+            return (uint32_t)-1;
+        }
+        /* Returns only on failure: success continues as the new program. */
+        return (uint32_t)k_proc_exec(exec_path, a1);
+    }
     case SYS_REPORT:
         k_printf("[unix  ] user reports %" PRIu32 "\n", a0);
         return 0u;
@@ -136,20 +153,31 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
     }
 }
 
-/* Lesson 6: processes. The same file twice: a fault stops the first
- * process and the kernel goes on; the second forks. */
+/* Lesson 6 and 7: processes from files. The same file three times: a fault
+ * stops the first process and the kernel goes on; the second forks; the
+ * third execs itself with another argument and ends as the new image. */
+#define PROGRAM "/bin/user_hello"
+
 static void lesson_processes(void)
 {
-    k_pid faulty = k_proc_spawn("user_hello", g_user_hello, g_user_hello_size, 0u);
     uint32_t code = 0;
     bool faulted = false;
+    k_pid faulty = k_proc_spawn(PROGRAM, 0u);
     k_proc_run(faulty, &code, &faulted);
+    k_proc_reap(faulty);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone%s, back at tick %" PRIu32 "\n",
              (uint32_t)faulty, faulted ? " (fault)" : "", s_ticks);
 
-    k_pid parent = k_proc_spawn("user_hello", g_user_hello, g_user_hello_size, 1u);
+    k_pid parent = k_proc_spawn(PROGRAM, 1u);
     k_proc_run(parent, &code, &faulted);
+    k_proc_reap(parent);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)parent,
+             code);
+
+    k_pid execed = k_proc_spawn(PROGRAM, 2u);
+    k_proc_run(execed, &code, &faulted);
+    k_proc_reap(execed);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)execed,
              code);
 }
 

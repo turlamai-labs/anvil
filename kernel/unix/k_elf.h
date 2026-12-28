@@ -35,8 +35,14 @@ typedef struct k_elf_info {
 typedef bool (*k_elf_segment_fn)(void *ctx, uint32_t va, const uint8_t *src, uint32_t filesz,
                                   uint32_t memsz);
 
-/* Loads the ELF image `image` (`size` bytes) through `segment`. Prints
- * why not and returns false on an image that is not a 32-bit ARM
- * executable, or whose segments do not fit in the file. */
+/* Checks that `image` (`size` bytes) is an ELF k_elf_load would load: a
+ * 32-bit little-endian ARM executable whose every segment lies inside
+ * the file. Fills `info` (may be NULL) with the entry and the segment
+ * counts; prints why not and returns false otherwise. */
+bool k_elf_check(const uint8_t *image, size_t size, k_elf_info *info);
+
+/* Checks the image (k_elf_check), then loads it through `segment`.
+ * Returns false when the check fails or a segment callback returns
+ * false. */
 bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, void *ctx,
                 k_elf_info *info);

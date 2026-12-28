@@ -57,9 +57,12 @@ static uint16_t le16(const uint8_t *p)
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, void *ctx,
-                k_elf_info *info)
+bool k_elf_check(const uint8_t *image, size_t size, k_elf_info *info)
 {
+    k_elf_info scratch;
+    if (info == NULL) {
+        info = &scratch;
+    }
     info->entry = 0;
     info->segments = 0;
     info->bytes = 0;
@@ -97,13 +100,14 @@ bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, voi
         return false;
     }
 
+    /* Every segment is checked before any is mapped: a caller that has
+     * to give up an old image first (exec) must know the new one loads. */
     for (uint16_t i = 0; i < phnum; i++) {
         const uint8_t *ph = image + phoff + (uint32_t)i * phentsize;
         if (le32(ph) != PT_LOAD) {
             continue;
         }
         uint32_t offset = le32(ph + 4);
-        uint32_t vaddr = le32(ph + 8);
         uint32_t filesz = le32(ph + 16);
         uint32_t memsz = le32(ph + 20);
         if ((uint64_t)offset + filesz > size) {
@@ -114,12 +118,34 @@ bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, voi
             k_printf("elf: segment %" PRIu16 " smaller in memory than in the file\n", i);
             return false;
         }
-        if (!segment(ctx, vaddr, image + offset, filesz, memsz)) {
-            return false;
-        }
         info->segments++;
         info->bytes += filesz;
     }
     info->entry = entry;
+    return true;
+}
+
+bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, void *ctx,
+                k_elf_info *info)
+{
+    if (!k_elf_check(image, size, info)) {
+        return false;
+    }
+    uint32_t phoff = le32(image + 28);
+    uint16_t phentsize = le16(image + 42);
+    uint16_t phnum = le16(image + 44);
+    for (uint16_t i = 0; i < phnum; i++) {
+        const uint8_t *ph = image + phoff + (uint32_t)i * phentsize;
+        if (le32(ph) != PT_LOAD) {
+            continue;
+        }
+        uint32_t offset = le32(ph + 4);
+        uint32_t vaddr = le32(ph + 8);
+        uint32_t filesz = le32(ph + 16);
+        uint32_t memsz = le32(ph + 20);
+        if (!segment(ctx, vaddr, image + offset, filesz, memsz)) {
+            return false;
+        }
+    }
     return true;
 }

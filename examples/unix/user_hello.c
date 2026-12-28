@@ -34,8 +34,10 @@
 static const char g_greeting[] = "hello from user mode\n";
 static const char g_child[] = "hello from the child\n";
 static const char g_parent[] = "hello again from the parent\n";
+static const char g_execed[] = "hello from the exec'd image\n";
 static const char g_console[] = "/dev/console";
 static const char g_missing[] = "/dev/nothing";
+static const char g_self[] = "/bin/user_hello";
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
 static uint32_t g_zero;                   /* .bss: the kernel zeroes it */
 
@@ -64,9 +66,24 @@ static uint32_t close_file(int fd)
     return hal_user_syscall(K_SYS_CLOSE, (uint32_t)fd, 0u, 0u);
 }
 
-/* Entry: r0 = arg, from hal_user_enter(). */
+static int exec_file(const char *path, uint32_t arg)
+{
+    return (int)hal_user_syscall(K_SYS_EXEC, (uint32_t)path, arg, 0u);
+}
+
+/* Entry: r0 = arg, from the kernel: spawn's argument, or exec's. */
 __attribute__((noreturn)) void user_main(uint32_t arg)
 {
+    /* arg 3 is the image exec'd below: the same file, a new program. Its
+     * descriptor 0 is the console the previous image opened: exec keeps
+     * open files, so the new program writes through the old one's fd. */
+    if (arg == 3u) {
+        write_file(0, g_execed);
+        hal_user_syscall(SYS_REPORT, 4242u, 0u, 0u);
+        close_file(0);
+        hal_user_syscall(HAL_SYS_EXIT, 5u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);
@@ -80,6 +97,14 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         /* The kernel's text is mapped privileged only: this is a fault. */
         uint32_t stolen = *(volatile uint32_t *)0xc0081000u;
         hal_user_syscall(SYS_REPORT, stolen, 0u, 0u);
+    }
+    if (arg == 2u) {
+        /* exec: this image ends here. The file replaces it, and the
+         * descriptor it opened carries over: exec keeps open files.
+         * Only a failed exec comes back. */
+        int r = exec_file(g_self, 3u);
+        hal_user_syscall(SYS_REPORT, r == -1 ? 2u : 0u, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 9u, 0u, 0u);
     }
     uint32_t pid = hal_user_syscall(K_SYS_FORK, 0u, 0u, 0u);
     if (pid == 0u) {

@@ -12,6 +12,7 @@
 #include <hal/hal.h>
 #include <kernel/unix/k_elf.h>
 #include <kernel/unix/k_file.h>
+#include <kernel/unix/k_vfs.h>
 #include <lib/string.h>
 
 typedef enum {
@@ -24,31 +25,52 @@ struct k_proc {
     const char *name;
     k_proc_state state;
     k_pid parent;
-    uintptr_t entry;
-    uintptr_t sp;
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
-    /* Where the program resumes when it is not the process that trapped:
-     * saved at fork, loaded when it is scheduled again. */
+    /* Where the program resumes: written at spawn and exec for a program
+     * that never ran, saved at fork, loaded when it is run again. */
     hal_user_ctx ctx;
     uint32_t table[HAL_MMU_L1_ENTRIES] __attribute__((aligned(HAL_MMU_L1_ALIGN)));
 };
 
 static struct k_proc s_procs[K_MAX_PROCS];
 static k_pid s_current = K_PID_NONE;
-static uint32_t s_arena_next = K_PROC_ARENA_PA;
+/* One bit per section of the arena, set while allocated. 32 MB of 1 MB
+ * sections is exactly one word, which is all the allocator is. */
+static uint32_t s_arena_bits;
 
 /* The arena ---------------------------------------------------------------- */
 
 uint32_t k_proc_section_alloc(void)
 {
-    if (s_arena_next + K_PROC_SECTION > K_PROC_ARENA_END) {
-        hal_panic("k_proc: arena full");
+    for (uint32_t i = 0; i < 32u; i++) {
+        if ((s_arena_bits & (1u << i)) == 0u) {
+            s_arena_bits |= 1u << i;
+            return K_PROC_ARENA_PA + i * K_PROC_SECTION;
+        }
     }
-    uint32_t pa = s_arena_next;
-    s_arena_next += K_PROC_SECTION;
-    return pa;
+    hal_panic("k_proc: arena full");
+}
+
+void k_proc_section_free(uint32_t pa)
+{
+    if (pa < K_PROC_ARENA_PA || pa >= K_PROC_ARENA_END) {
+        return;
+    }
+    s_arena_bits &= ~(1u << ((pa - K_PROC_ARENA_PA) / K_PROC_SECTION));
+}
+
+/* Gives back every section the table maps, then empties the table: what
+ * happens to an address space when its process exits or execs. */
+static void table_release(uint32_t *table)
+{
+    for (uint32_t i = 0; i < HAL_MMU_L1_ENTRIES / 2u; i++) {
+        if (table[i] != 0u) {
+            k_proc_section_free(table[i] & 0xFFF00000u);
+            table[i] = 0u;
+        }
+    }
 }
 
 /* The kernel's own address for a physical address (ADR 0004: bit 31). */
@@ -91,13 +113,45 @@ static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t fi
 
 /* spawn -------------------------------------------------------------------- */
 
+/* Loads the ELF the vnode holds into the process's fresh table, with the
+ * stack section mapped first; the entry is in *entry. */
+static bool proc_load(struct k_proc *p, const k_vnode *file, uint32_t *entry)
+{
+    memset(p->table, 0, sizeof(p->table));
+    hal_mmu_user_map(p->table, K_PROC_STACK_VA, k_proc_section_alloc(), K_PROC_SECTION);
+    k_elf_info info;
+    if (!k_elf_load(file->data, file->size, load_segment, p->table, &info)) {
+        table_release(p->table);
+        return false;
+    }
+    *entry = info.entry;
+    return true;
+}
+
+/* The registers a program starts with: r0 = arg, sp at the top of the
+ * stack section, lr 0 (a return from user_main is a fault), user mode
+ * with interrupts enabled, Thumb if the entry says so. */
+static void ctx_start(hal_user_ctx *ctx, uint32_t entry, uint32_t arg)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->r0 = arg;
+    ctx->sp_usr = K_PROC_STACK_VA + K_PROC_SECTION;
+    ctx->pc = entry & ~1u;
+    ctx->cpsr = 0x10u | ((entry & 1u) ? 0x20u : 0u);
+}
+
 static struct k_proc *proc_slot(k_pid pid)
 {
     return (pid > 0u && pid < K_MAX_PROCS) ? &s_procs[pid] : NULL;
 }
 
-k_pid k_proc_spawn(const char *name, const uint8_t *image, size_t size, uint32_t arg)
+k_pid k_proc_spawn(const char *path, uint32_t arg)
 {
+    k_vnode file;
+    if (!k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE) {
+        k_printf("k_proc: %s is not a file\n", path);
+        return K_PID_NONE;
+    }
     k_pid pid = K_PID_NONE;
     for (k_pid i = 1; i < K_MAX_PROCS; i++) {
         if (s_procs[i].state == K_PROC_FREE) {
@@ -106,40 +160,33 @@ k_pid k_proc_spawn(const char *name, const uint8_t *image, size_t size, uint32_t
         }
     }
     if (pid == K_PID_NONE) {
-        k_printf("k_proc: table full, %s not started\n", name);
+        k_printf("k_proc: table full, %s not started\n", path);
         return K_PID_NONE;
     }
     struct k_proc *p = &s_procs[pid];
-    memset(p->table, 0, sizeof(p->table));
-    hal_mmu_user_map(p->table, K_PROC_STACK_VA, k_proc_section_alloc(), K_PROC_SECTION);
-
-    k_elf_info info;
-    if (!k_elf_load(image, size, load_segment, p->table, &info)) {
+    uint32_t entry = 0u;
+    if (!proc_load(p, &file, &entry)) {
         return K_PID_NONE;
     }
-    p->name = name;
+    p->name = file.name;
     p->state = K_PROC_RUNNING;
     p->parent = K_PID_NONE;
-    p->entry = info.entry;
-    p->sp = K_PROC_STACK_VA + K_PROC_SECTION;
     p->arg = arg;
-    p->exit_code = 0;
-    p->faulted = false;
-    k_printf("[unix  ] proc %" PRIu32 " (%s): %" PRIu32 " segments, %" PRIu32
-             " bytes, entry %#" PRIx32 ", arena %#" PRIx32 "\n",
-             (uint32_t)pid, name, (uint32_t)info.segments, info.bytes, info.entry,
-             s_arena_next);
+    ctx_start(&p->ctx, entry, arg);
+    k_printf("[unix  ] proc %" PRIu32 " (%s): %s, %" PRIu32 " bytes, entry %#" PRIx32 "\n",
+             (uint32_t)pid, p->name, path, file.size, entry);
     return pid;
 }
 
 /* The run loop -------------------------------------------------------------
  *
- * hal_user_enter returns when the process that was running exits (or
- * faults). Which one that is, is s_current: fork may have changed it.
- * The process that exited is a zombie until its parent waits for it or
+ * A process runs from its saved context: the one ctx_start wrote for a
+ * process that never ran, or the one fork saved. hal_user_enter_ctx
+ * returns when the process that was running exits (or faults). Which
+ * one that is, is s_current: fork or exec may have changed it. The
+ * process that exited is a zombie until its parent waits for it or
  * k_proc_run returns; then the parent continues with the child's id in
- * its r0 (that is fork's return value in the parent), through
- * hal_user_ctx_load, which never returns.
+ * its r0 (that is fork's return value in the parent).
  */
 int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
 {
@@ -151,9 +198,10 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
     struct k_proc *p = &s_procs[s_current];
     hal_mmu_user_switch(p->table);
     /* A local: the process that exits may be a forked child, and
-     * hal_user_enter writes the code through the pointer it was given. */
+     * hal_user_enter_ctx writes the code through the pointer it was
+     * given. */
     uint32_t code = 0;
-    int rc = hal_user_enter(p->entry, p->sp, p->arg, &code);
+    int rc = hal_user_enter_ctx(&p->ctx, &code);
     for (;;) {
         /* The one that exited is the one that was running, which fork
          * may have changed since hal_user_enter was called. */
@@ -240,8 +288,6 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         child->name = cur->name;
         child->state = K_PROC_RUNNING;
         child->parent = s_current;
-        child->entry = cur->entry;
-        child->sp = cur->sp;
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;
@@ -278,6 +324,34 @@ void k_proc_reap(k_pid pid)
         return;
     }
     k_printf("[unix  ] proc %" PRIu32 " reaped\n", (uint32_t)pid);
+    table_release(p->table);
     p->state = K_PROC_FREE;
     p->name = NULL;
+}
+
+int k_proc_exec(const char *path, uint32_t arg)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    k_vnode file;
+    if (!cur || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE ||
+        !k_elf_check(file.data, file.size, NULL)) {
+        return -1;
+    }
+    /* The old image is gone only once the new one is known to be an ELF:
+     * a failed exec leaves the calling program running, as in Unix. */
+    table_release(cur->table);
+    uint32_t entry = 0u;
+    if (!proc_load(cur, &file, &entry)) {
+        hal_panic("k_proc: exec %s: the ELF checked but did not load", path);
+    }
+    cur->name = file.name;
+    cur->arg = arg;
+    ctx_start(&cur->ctx, entry, arg);
+    k_printf("[unix  ] proc %" PRIu32 " (%s): exec %" PRIu32 " bytes from %s\n",
+             (uint32_t)s_current, cur->name, file.size, path);
+    /* The same process, a new program: run it from its first
+     * instruction, on the table just written. */
+    hal_mmu_user_switch(cur->table);
+    hal_user_ctx_load(&cur->ctx);
+    __builtin_unreachable();
 }
