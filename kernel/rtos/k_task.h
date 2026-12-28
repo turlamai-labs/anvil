@@ -21,7 +21,7 @@ typedef enum {
     K_BLOCKED,          /* waiting on a synchronisation object (see wait_kind) */
 } k_state;
 
-/* What a K_BLOCKED task is waiting on. k_sync.c owns these values. */
+/* What a K_BLOCKED task is waiting on. k_wait.c dispatches on these. */
 typedef enum {
     K_WAIT_NONE = 0,
     K_WAIT_SEM,

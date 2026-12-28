@@ -25,6 +25,32 @@ racket tools/build.rkt test
 
 The guide is written milestone by milestone (see @filepath{docs/ROADMAP.md}).
 
+@subsection{Module map and reading order}
+
+One idea per file, and each file includes only what the layers beneath it
+provide (@tt{racket tools/build.rkt check} enforces the layering). Read the
+RTOS profile in this order; each step uses only what the steps before it
+introduced.
+
+@itemize[
+ @item{@secref["guide-rtos-m1"]: @filepath{hal/arm-m/startup.S} brings the
+  chip to C, @filepath{hal/hal.h} is the whole interface the kernel is
+  allowed to see, and @filepath{hal/arm-m/port.S} switches stacks.}
+ @item{@filepath{kernel/rtos/k_task.h}: the task control block. Every
+  blocking state is a field here, so read it before anything that blocks.}
+ @item{@filepath{kernel/rtos/k_sched.c}: ready lists, the tick and the
+  choice of the next task.}
+ @item{@filepath{kernel/rtos/k_wait.c}: wait lists and deadlines. This is
+  the one mechanism every primitive below is built from; it is kernel
+  private and nothing outside @filepath{kernel/rtos} includes it.}
+ @item{One primitive per file, shortest first: @filepath{k_sem.c},
+  @filepath{k_mutex.c}, @filepath{k_queue.c}, @filepath{k_event.c},
+  @filepath{k_pool.c} under @filepath{kernel/rtos/}. Each header states
+  the rule the primitive adds on top of @filepath{k_wait.c}.}
+ @item{@filepath{examples/rtos/}: one lesson per file, in the order
+  @filepath{demos.h} lists them. @filepath{main.c} only starts them.}
+]
+
 @subsection{Milestone 1: boot and the first context switch}
 
 @itemize[
@@ -73,9 +99,9 @@ Sources to read, in order:
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
-Milestone 2 adds the primitives every RTOS is built from. Read
-@filepath{kernel/rtos/k_sync.c} top to bottom; the wait-list helpers come
-first and everything else is expressed through them.
+Milestone 2 adds the primitives every RTOS is built from. Start with
+@filepath{kernel/rtos/k_wait.c}: the wait-list helpers come first and
+every primitive is expressed through them.
 
 @itemize[
  @item{A @bold{wait list} is a singly linked list ordered by effective
@@ -108,7 +134,7 @@ first and everything else is expressed through them.
   returns.}
 ]
 
-The demo in @filepath{kernel/rtos/kmain.c} runs all six in a deterministic
+The lessons in @filepath{examples/rtos/} run all six in a deterministic
 order; @tt{racket tools/build.rkt test} asserts that order.
 
 @section[#:tag "reference"]{Reference}

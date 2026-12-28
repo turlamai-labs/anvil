@@ -8,7 +8,8 @@
 ;;
 ;;   racket tools/build.rkt build <rtos|unix>
 ;;   racket tools/build.rkt run   <rtos|unix>      (interactive, Ctrl-A X to quit QEMU)
-;;   racket tools/build.rkt test                   (build both, boot both under QEMU)
+;;   racket tools/build.rkt test                   (check layering, build both, boot both under QEMU)
+;;   racket tools/build.rkt check                  (include layering only)
 ;;   racket tools/build.rkt clean
 
 (require racket/cmdline
@@ -18,7 +19,8 @@
          racket/path
          racket/port
          racket/string
-         racket/system)
+         racket/system
+         (only-in racket/set set set-member?))
 
 ;; ---------------------------------------------------------------- repo layout
 
@@ -42,7 +44,12 @@
            "boards/stm32f4/stm32f4.ld"
            '("hal/arm-m/startup.S" "hal/arm-m/arm-m.c" "hal/arm-m/port.S"
              "hal/console.c" "hal/panic.c" "lib/string.c"
-             "kernel/rtos/k_sched.c" "kernel/rtos/k_task.c" "kernel/rtos/k_sync.c" "kernel/rtos/kmain.c"
+             "kernel/rtos/k_sched.c" "kernel/rtos/k_task.c"
+             "kernel/rtos/k_wait.c" "kernel/rtos/k_sem.c" "kernel/rtos/k_mutex.c"
+             "kernel/rtos/k_queue.c" "kernel/rtos/k_event.c" "kernel/rtos/k_pool.c"
+             "examples/rtos/main.c"
+             "examples/rtos/demo_sched.c" "examples/rtos/demo_isr.c" "examples/rtos/demo_mutex.c"
+             "examples/rtos/demo_queue.c" "examples/rtos/demo_event.c" "examples/rtos/demo_pool.c"
              "boards/stm32f4/board.c")
            '("[fast  ] tick=" "[slow  ] iteration" "[worker] 50M iterations"
              "starting scheduler"
@@ -60,7 +67,7 @@
            "boards/raspi2/raspi2.ld"
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
-             "kernel/unix/kmain.c"
+             "examples/unix/main.c"
              "boards/raspi2/board.c")
            '("=== anvil / unix profile ===" "[unix  ] uptime 1 s" "[unix  ] uptime 2 s")))
 
@@ -126,6 +133,88 @@
   (unless (zero? code)
     (eprintf "FAILED (exit ~a): ~a\n" code what)
     (exit code)))
+
+;; ------------------------------------------------------------- layering rules
+;; A directory may include only what the layers beneath it provide, so a
+;; reader can trust the layout: the kernel never sees a register, a board
+;; never reaches into another board, and the kernel-private wait list never
+;; escapes. `check` enforces it and `test` runs it before compiling.
+
+;; Freestanding standard headers, without the angle brackets.
+(define std-headers
+  (set "stdbool.h" "stddef.h" "stdint.h" "inttypes.h" "stdarg.h"))
+
+(define (relative-string p)
+  (string-replace (path->string (find-relative-path repo-root p)) "\\" "/"))
+
+;; Include prefixes each directory is allowed to use.
+(define (allowed-prefixes rel)
+  (define (under prefix) (string-prefix? rel prefix))
+  (cond
+    [(under "kernel/rtos/") (list "kernel/rtos/" "hal/hal.h" "lib/")]
+    [(under "kernel/") (list "kernel/" "hal/hal.h" "lib/")]
+    [(under "hal/") (list "hal/" "lib/")]
+    [(under "boards/") (list "boards/" "hal/" "lib/")]
+    [(under "examples/") (list "examples/" "kernel/" "hal/" "boards/" "lib/")]
+    [(under "lib/") (list "lib/")]
+    [else (list)]))
+
+;; Directories that must not contain inline assembly or raw register access.
+(define (no-asm? rel)
+  (or (string-prefix? rel "kernel/") (string-prefix? rel "boards/")
+      (string-prefix? rel "examples/") (string-prefix? rel "lib/")))
+
+(define skip-dirs '(".git" "build" "docs"))
+
+;; Every .c/.h file under `dir`, depth first, skipping build output, git
+;; data and documentation. Written by hand so the walk is obvious.
+(define (source-files dir)
+  (define (walk d)
+    (define entries (directory-list d))
+    (define files
+      (for/list ([e (in-list entries)]
+                 #:when (and (file-exists? (build-path d e))
+                             (regexp-match? #rx"[.](c|h)$" (path->string e))))
+        (build-path d e)))
+    (define sub-files
+      (for/list ([e (in-list entries)]
+                 #:when (and (directory-exists? (build-path d e))
+                             (not (member (path->string e) skip-dirs))))
+        (walk (build-path d e))))
+    (apply append files sub-files))
+  (walk dir))
+
+(define (file-violations p)
+  (define rel (relative-string p))
+  (define allowed (allowed-prefixes rel))
+  (define out '())
+  (for ([line (in-list (file->lines p))] [n (in-naturals 1)])
+    (define inc (regexp-match #px"^\\s*#\\s*include\\s*<([^>]+)>" line))
+    (define bad?
+      (cond
+        [(and (no-asm? rel) (regexp-match? #px"\\b(__asm__|asm)\\s*\\(" line)) #t]
+        [inc
+         (define h (cadr inc))
+         (not (or (set-member? std-headers h)
+                  (and (string=? h "kernel/rtos/k_wait.h")
+                       (string-prefix? rel "kernel/rtos/"))
+                  (ormap (lambda (pre) (string-prefix? h pre)) allowed)))]
+        [else #f]))
+    (when bad?
+      (set! out (cons (format "~a:~a: ~a" rel n (string-trim line)) out))))
+  (reverse out))
+
+(define (layering-violations)
+  (map file-violations (source-files repo-root)))
+
+(define (check-layering)
+  (define violations (flatten (layering-violations)))
+  (if (null? violations)
+      (printf "layering: OK\n")
+      (begin
+        (for ([v (in-list violations)])
+          (eprintf "~a\n" v))
+        (exit 1))))
 
 ;; ------------------------------------------------------------------- building
 
@@ -201,6 +290,7 @@
   ok?)
 
 (define (test-all)
+  (check-layering)
   (define results
     (for/list ([name (in-list '("rtos" "unix"))])
       (define p (hash-ref profiles name))
@@ -242,5 +332,6 @@
     [(run) (qemu-run (hash-ref profiles (or prof-name (error 'run "profile required")))
                      (build-profile (hash-ref profiles (or prof-name (error 'run "profile required")))))]
     [(test) (test-all)]
+    [(check) (check-layering)]
     [(clean) (clean)]
     [else (error 'build "unknown action ~a" action)]))

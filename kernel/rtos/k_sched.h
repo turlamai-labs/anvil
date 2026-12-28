@@ -29,7 +29,7 @@ void k_sched_wake(k_task *t);
 void k_sched_reprioritize(k_task *t, uint8_t prio);
 
 /* Called by the tick for a K_BLOCKED task whose deadline has passed. Lives in
- * k_sync.c because it must remove the task from its object's wait list and
+ * k_wait.c because it must remove the task from its object's wait list and
  * undo any priority inheritance. */
 void k_wait_timeout(k_task *t);
 

@@ -25,6 +25,15 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Changed
 
+- One idea per file: the synchronisation primitives are `k_sem`, `k_mutex`,
+  `k_queue`, `k_event` and `k_pool`, each built on the kernel-private wait
+  list in `k_wait.c`. The demos moved to `examples/rtos/`, one lesson per
+  file, and both profile entry points (`examples/rtos/main.c`,
+  `examples/unix/main.c`) live next to them, so `kernel/` knows nothing
+  about a board.
+- `racket tools/build.rkt check` enforces the layering: a directory may
+  include only what the layers beneath it provide, and no inline assembly
+  outside `hal/`. `test` runs it before compiling.
 - Console output is atomic per line: `k_printf` runs with interrupts masked
   so pre-empted tasks cannot interleave characters.
 - `cpsie i` is followed by `isb` so a pending exception is taken before the

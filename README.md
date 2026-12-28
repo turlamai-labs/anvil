@@ -40,12 +40,20 @@ hal/         HAL: console, interrupts, time, panic, context switch
 hal/arm-m/   Cortex-M startup, SysTick, PendSV port
 hal/arm-a/   Cortex-A startup, exception stubs
 boards/      board drivers and linker scripts
-kernel/rtos  task, scheduler, tick          (no CPU code)
-kernel/unix  kernel main, later MMU, ELF, syscalls, VFS
+kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
+kernel/unix  MMU, ELF, syscalls, VFS (later milestones)
+examples/    one lesson per file; the profile entry point lives here too
 compat/      FreeRTOS and POSIX compatibility layers (planned)
+lib/         freestanding string helpers
 tools/       Racket build tool
 docs/        roadmap, ADRs, HISTORY, Scribble manual
 ```
+
+Each directory may include only what the layers beneath it provide:
+`kernel/` sees the HAL interface and nothing about a CPU or a board,
+`boards/` never reaches into another board, and `examples/` is the only
+place that combines kernel, board and HAL. `racket tools/build.rkt check`
+enforces this; `test` runs it before compiling.
 
 ## Scope and limits
 

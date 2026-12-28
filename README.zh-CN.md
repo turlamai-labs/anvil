@@ -37,12 +37,18 @@ hal/         HAL：控制台、中断、时间、panic、上下文切换
 hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
 hal/arm-a/   Cortex-A 启动、异常桩
 boards/      板级驱动与链接脚本
-kernel/rtos  任务、调度器、tick（不含任何 CPU 相关代码）
-kernel/unix  内核入口，后续是 MMU、ELF、系统调用、VFS
+kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
+kernel/unix  后续里程碑：MMU、ELF、系统调用、VFS
+examples/    一课一个文件；两个 profile 的入口也在这里
 compat/      FreeRTOS 与 POSIX 兼容层（规划中）
+lib/         freestanding 字符串辅助函数
 tools/       Racket 构建工具
 docs/        路线图、ADR、HISTORY、Scribble 手册
 ```
+
+每个目录只能 include 比它更底层的层：`kernel/` 只看得到 HAL 接口，不知道任何 CPU 或板子；
+`boards/` 不会碰到别的板子；只有 `examples/` 会把内核、板级和 HAL 组合起来。
+`racket tools/build.rkt check` 强制这条规则，`test` 在编译前先跑它。
 
 ## 范围与边界
 

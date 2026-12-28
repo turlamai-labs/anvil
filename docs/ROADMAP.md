@@ -33,6 +33,7 @@ milestones additionally require a run on the real board.
 | Item | Status |
 |---|---|
 | `tools/build.rkt`: build, run, test, clean | done |
+| `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
 | Guide chapters per milestone | in progress |
