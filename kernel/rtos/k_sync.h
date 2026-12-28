@@ -2,7 +2,8 @@
  * Copyright (c) 2026 Ji Ren
  *
  * Synchronisation primitives: counting semaphores, mutexes with priority
- * inheritance and fixed-capacity queues. Instruction-set independent.
+ * inheritance, fixed-capacity queues, event groups and fixed-size memory
+ * pools. Instruction-set independent.
  *
  * Rules every primitive follows:
  *  - Every object is statically allocated by the caller; the kernel never
@@ -12,7 +13,10 @@
  *  - Blocking is refused in ISR context (hal_panic). Gives and sends are
  *    safe from ISRs: they never block and only pend a context switch.
  *  - A blocking call re-checks its condition after waking, because a
- *    higher-priority task may have consumed the event first.
+ *    higher-priority task may have consumed the event first. The two
+ *    exceptions record their result before waking: a semaphore give hands
+ *    the count to the waiter, and an event release clears the consumed bits,
+ *    so those wakes are final.
  */
 
 #pragma once
@@ -88,3 +92,59 @@ bool k_queue_send(k_queue *q, void *item, uint32_t timeout);
 bool k_queue_recv(k_queue *q, void **item, uint32_t timeout);
 
 size_t k_queue_count(const k_queue *q);
+
+/* Event group --------------------------------------------------------------- */
+
+/* Bits 0..23 of a word that tasks wait on. One set can release several
+ * tasks, and a task can wait for several bits at once. */
+#define K_EVENT_ALL_MASK 0x00FFFFFFu
+
+typedef struct k_event {
+    uint32_t flags;
+    struct k_task *waiters;
+} k_event;
+
+void k_event_init(k_event *e);
+
+/* Sets bits and wakes every waiter whose condition they complete. Safe from
+ * tasks and ISRs. */
+void k_event_set(k_event *e, uint32_t flags);
+
+/* Clears bits. Safe from tasks and ISRs. */
+void k_event_clear(k_event *e, uint32_t flags);
+
+/* Waits until every (all) or any of `flags` is set, up to `timeout` ticks.
+ * With clear_on_exit the bits that satisfied the wait are cleared before
+ * the waiter resumes, so an event is consumed by exactly one task even when
+ * several wait for it. Returns the bits that satisfied the wait, or 0 on
+ * timeout. Must not be called from an ISR. */
+uint32_t k_event_wait(k_event *e, uint32_t flags, bool all, bool clear_on_exit, uint32_t timeout);
+
+uint32_t k_event_get(const k_event *e);
+
+/* Fixed-size memory pool ----------------------------------------------------- */
+
+/* Blocks of one size carved from caller-provided storage. The free list is
+ * threaded through the blocks themselves, so there is no side table. */
+typedef struct k_mempool {
+    void *free_list;
+    uint8_t *storage;
+    size_t block_size;
+    size_t blocks;
+    size_t free_count;
+    struct k_task *waiters;
+} k_mempool;
+
+/* `block_size` must be a multiple of the pointer size and `storage` must be
+ * pointer-aligned. */
+void k_mempool_init(k_mempool *p, void *storage, size_t block_size, size_t blocks);
+
+/* Takes a block, blocking up to `timeout` ticks while the pool is empty.
+ * Returns NULL on timeout. From an ISR only timeout 0 succeeds. */
+void *k_mempool_alloc(k_mempool *p, uint32_t timeout);
+
+/* Returns a block and wakes the first waiter. Panics on a block that is not
+ * from this pool or is already free. Safe from tasks and ISRs. */
+void k_mempool_free(k_mempool *p, void *block);
+
+size_t k_mempool_available(const k_mempool *p);

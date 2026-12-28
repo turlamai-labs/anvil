@@ -7,15 +7,19 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
-- RTOS: counting semaphores, non-recursive mutexes with priority inheritance
-  and fixed-capacity queues, every blocking call with a tick timeout.
-  Blocking from interrupt context panics; gives and sends are safe from ISRs.
+- RTOS: counting semaphores, non-recursive mutexes with priority inheritance,
+  fixed-capacity queues, event groups (all/any waits, clear-on-exit) and
+  fixed-size memory pools, every blocking call with a tick timeout.
+  Blocking from interrupt context panics; gives, sends, sets and frees are
+  safe from ISRs. A double free panics at the call that made it.
 - HAL: `hal_in_isr`, `hal_irq_init`, `hal_irq_attach` and `hal_irq_pend`.
   On Cortex-M every external vector entry dispatches through one C handler;
   PendSV and SysTick run at the lowest exception priorities.
 - RTOS demo and smoke test cover a semaphore given from a software-pended
   interrupt, priority inheritance observed as the owner's effective
-  priority at release, a producer/consumer queue and a timed-out receive.
+  priority at release, a producer/consumer queue, a timed-out receive, an
+  event wait satisfied by two separate sets, and a pool allocation that
+  blocks until another task frees a block.
 - Manual: guide chapter for milestone 2 and reference entries for the
   synchronisation API.
 

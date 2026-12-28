@@ -11,6 +11,10 @@
  *   3. mutex with priority inheritance: low holds, high waits, medium must
  *      not run between low's two prints
  *   4. queue: producer/consumer, then a receive that times out
+ *   5. event group: one task waits for several bits, another sets them one
+ *      at a time; a wait that nobody satisfies times out
+ *   6. memory pool: every block taken, one task blocks on alloc, another
+ *      frees a block; then all blocks are returned
  */
 
 #include <inttypes.h>
@@ -33,6 +37,10 @@ static uint32_t s_stack_mid[DEMO_STACK_WORDS];
 static uint32_t s_stack_high[DEMO_STACK_WORDS];
 static uint32_t s_stack_producer[DEMO_STACK_WORDS];
 static uint32_t s_stack_consumer[DEMO_STACK_WORDS];
+static uint32_t s_stack_event[DEMO_STACK_WORDS];
+static uint32_t s_stack_setter[DEMO_STACK_WORDS];
+static uint32_t s_stack_pool[DEMO_STACK_WORDS];
+static uint32_t s_stack_pool_helper[DEMO_STACK_WORDS];
 
 static void fast_task(void *arg)
 {
@@ -169,6 +177,80 @@ static void consumer_task(void *arg)
     }
 }
 
+/* 5. Event group ------------------------------------------------------------ */
+
+#define EV_LINK_UP 0x01u
+#define EV_FRAME   0x04u
+#define EV_ERROR   0x08u
+#define EV_TIMER   0x10u
+
+static k_event s_event;
+
+static void event_task(void *arg)
+{
+    (void)arg;
+    k_sleep(700);
+    /* Link up and a frame, both required; consuming them on exit. */
+    uint32_t got = k_event_wait(&s_event, EV_LINK_UP | EV_FRAME, true, true, K_WAIT_FOREVER);
+    k_printf("[event ] link+frame flags=0x%" PRIx32 "\n", got);
+    /* Whichever of frame or error comes first. */
+    got = k_event_wait(&s_event, EV_FRAME | EV_ERROR, false, true, K_WAIT_FOREVER);
+    k_printf("[event ] frame-or-error flags=0x%" PRIx32 "\n", got);
+    /* Nobody ever sets EV_TIMER: the wait must time out with 0. */
+    got = k_event_wait(&s_event, EV_TIMER, false, true, 300);
+    k_printf("[event ] wait timed out, flags=0x%" PRIx32 "\n", got);
+}
+
+static void setter_task(void *arg)
+{
+    (void)arg;
+    k_sleep(750);
+    k_event_set(&s_event, EV_LINK_UP);
+    k_sleep(50);
+    k_event_set(&s_event, EV_FRAME);
+    k_sleep(100);
+    k_event_set(&s_event, EV_ERROR);
+}
+
+/* 6. Memory pool --------------------------------------------------------------- */
+
+#define POOL_BLOCKS 4
+#define POOL_BLOCK_BYTES 32
+
+static k_mempool s_pool;
+/* Declared as words so alignment is guaranteed; the pool uses the bytes. */
+static uint32_t s_pool_storage[POOL_BLOCKS * POOL_BLOCK_BYTES / sizeof(uint32_t)];
+static void *s_blocks[POOL_BLOCKS];
+
+static void pool_task(void *arg)
+{
+    (void)arg;
+    k_sleep(1300);
+    for (size_t i = 0; i < POOL_BLOCKS; i++) {
+        s_blocks[i] = k_mempool_alloc(&s_pool, 0);
+    }
+    k_printf("[pool  ] allocated %u, free=%u\n", (unsigned)POOL_BLOCKS,
+             (unsigned)k_mempool_available(&s_pool));
+    /* Blocks live at index 0..3; the helper frees index 2 while we wait. */
+    void *extra = k_mempool_alloc(&s_pool, 400);
+    k_printf("[pool  ] got block after wait, free=%u\n", (unsigned)k_mempool_available(&s_pool));
+    for (size_t i = 0; i < POOL_BLOCKS; i++) {
+        if (i != 2) {
+            k_mempool_free(&s_pool, s_blocks[i]);
+        }
+    }
+    k_mempool_free(&s_pool, extra);
+    k_printf("[pool  ] freed %u, free=%u\n", (unsigned)POOL_BLOCKS,
+             (unsigned)k_mempool_available(&s_pool));
+}
+
+static void pool_helper_task(void *arg)
+{
+    (void)arg;
+    k_sleep(1500);
+    k_mempool_free(&s_pool, s_blocks[2]);
+}
+
 void kmain(void)
 {
     hal_irq_disable();
@@ -183,6 +265,8 @@ void kmain(void)
     hal_irq_attach(BOARD_DEMO_IRQ, demo_irq_handler);
     k_mutex_init(&s_mutex);
     k_queue_init(&s_queue, s_queue_slots, 2);
+    k_event_init(&s_event);
+    k_mempool_init(&s_pool, s_pool_storage, POOL_BLOCK_BYTES, POOL_BLOCKS);
 
     /* slow and worker share the lowest level above idle so the CPU-bound
      * worker never starves a demo task that must run at priority 5. */
@@ -196,6 +280,10 @@ void kmain(void)
     k_task_create("high", 1, high_task, NULL, s_stack_high, DEMO_STACK_WORDS);
     k_task_create("producer", 6, producer_task, NULL, s_stack_producer, DEMO_STACK_WORDS);
     k_task_create("consumer", 2, consumer_task, NULL, s_stack_consumer, DEMO_STACK_WORDS);
+    k_task_create("event", 4, event_task, NULL, s_stack_event, DEMO_STACK_WORDS);
+    k_task_create("setter", 5, setter_task, NULL, s_stack_setter, DEMO_STACK_WORDS);
+    k_task_create("pool", 4, pool_task, NULL, s_stack_pool, DEMO_STACK_WORDS);
+    k_task_create("pool-helper", 6, pool_helper_task, NULL, s_stack_pool_helper, DEMO_STACK_WORDS);
     k_printf("starting scheduler\n");
     k_start();
 }

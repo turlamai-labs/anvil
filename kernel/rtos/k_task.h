@@ -28,6 +28,8 @@ typedef enum {
     K_WAIT_MUTEX,
     K_WAIT_QUEUE_SEND,
     K_WAIT_QUEUE_RECV,
+    K_WAIT_EVENT,
+    K_WAIT_POOL,
 } k_wait_kind;
 
 /* Outcome of a blocking call. */
@@ -49,6 +51,9 @@ typedef struct k_task {
     uint8_t wait_kind;    /* k_wait_kind while K_BLOCKED */
     uint8_t wait_timed;   /* nonzero when the wait has a deadline */
     uint8_t wait_result;  /* K_WAIT_OK or K_WAIT_TIMED_OUT after the wait */
+    uint8_t wait_all;     /* event group: require every wanted bit */
+    uint8_t wait_clear;   /* event group: consume the bits before resuming */
+    uint32_t wait_flags;  /* event group: bits wanted while waiting, bits received after */
     const char *name;
     struct k_task *next;       /* link in the ready list of its priority */
     struct k_task *wait_next;  /* link in the wait list of one object */

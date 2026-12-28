@@ -38,7 +38,8 @@ The guide is written milestone by milestone (see @filepath{docs/ROADMAP.md}).
 
 @itemize[
  @item{@secref["guide-rtos-m2"] adds semaphores, priority-inheriting
-  mutexes, queues and interrupt registration to the RTOS profile.}
+  mutexes, queues, event groups, memory pools and interrupt registration
+  to the RTOS profile.}
 ]
 
 @subsection[#:tag "guide-rtos-m1"]{RTOS: boot and scheduler}
@@ -72,7 +73,7 @@ Sources to read, in order:
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
-Milestone 2 adds the three primitives every RTOS is built from. Read
+Milestone 2 adds the primitives every RTOS is built from. Read
 @filepath{kernel/rtos/k_sync.c} top to bottom; the wait-list helpers come
 first and everything else is expressed through them.
 
@@ -90,6 +91,16 @@ first and everything else is expressed through them.
  @item{@racket[k_queue] stores pointers in caller-provided slots. Senders
   and receivers each have a wait list; a receive wakes one sender and a send
   wakes one receiver.}
+ @item{@racket[k_event] is a word of bits that tasks wait on. A waiter asks
+  for all or any of a set of bits. One @racket[k_event_set] can release
+  several tasks; with clear-on-exit the consumed bits are cleared before the
+  waiter resumes, so an event is delivered to exactly one task even when
+  several wait for the same bits. This is the difference between an event
+  and a flag: an event is consumed.}
+ @item{@racket[k_mempool] hands out fixed-size blocks from caller-provided
+  storage. The free list is threaded through the blocks themselves, so the
+  pool has no side table. A free wakes one blocked allocator, and a double
+  free panics at the call that made it instead of corrupting a list later.}
  @item{Interrupt lines are registered with @racket[hal_irq_attach] and the
   Cortex-M vector table routes every external line through one C entry,
   @racket[hal_irq_isr]. PendSV and SysTick run at the lowest priorities so a
@@ -97,7 +108,7 @@ first and everything else is expressed through them.
   returns.}
 ]
 
-The demo in @filepath{kernel/rtos/kmain.c} runs all four in a deterministic
+The demo in @filepath{kernel/rtos/kmain.c} runs all six in a deterministic
 order; @tt{racket tools/build.rkt test} asserts that order.
 
 @section[#:tag "reference"]{Reference}
@@ -186,3 +197,42 @@ from the head; stores the pointer in @racket[item] when it is a box.}
 
 @defproc[(k_queue_count [q k_queue?]) exact-nonnegative-integer?]{Items
 queued.}
+
+@subsection{Event groups}
+
+Bits 0 through 23 of a word; @racketid{K_EVENT_ALL_MASK} is every valid bit.
+
+@defproc[(k_event_init [e k_event?]) void?]{Initialises an event group with
+no bits set.}
+
+@defproc[(k_event_set [e k_event?] [flags exact-nonnegative-integer?]) void?]{Sets
+bits and wakes every waiter whose condition they complete. Safe from
+interrupt context.}
+
+@defproc[(k_event_clear [e k_event?] [flags exact-nonnegative-integer?]) void?]{Clears
+bits. Safe from interrupt context.}
+
+@defproc[(k_event_wait [e k_event?] [flags exact-positive-integer?] [all boolean?]
+[clear_on_exit boolean?] [timeout exact-nonnegative-integer?]) exact-nonnegative-integer?]{Waits
+until every (@racket[all] true) or any of @racket[flags] is set. Returns the
+bits that satisfied the wait, or 0 on timeout.}
+
+@defproc[(k_event_get [e k_event?]) exact-nonnegative-integer?]{Current bits.}
+
+@subsection{Memory pools}
+
+@defproc[(k_mempool_init [p k_mempool?] [storage any/c] [block_size exact-positive-integer?]
+[blocks exact-positive-integer?]) void?]{Carves @racket[blocks] blocks out
+of caller-provided storage. @racket[block_size] must be a multiple of the
+pointer size and @racket[storage] must be pointer-aligned.}
+
+@defproc[(k_mempool_alloc [p k_mempool?] [timeout exact-nonnegative-integer?])
+(or/c #f any/c)]{Takes a block, blocking while the pool is empty. From an
+interrupt handler only a zero timeout succeeds.}
+
+@defproc[(k_mempool_free [p k_mempool?] [block any/c]) void?]{Returns a
+block and wakes the first waiter. Panics on a block that is not from this
+pool or is already free. Safe from interrupt context.}
+
+@defproc[(k_mempool_available [p k_mempool?]) exact-nonnegative-integer?]{Free
+blocks.}

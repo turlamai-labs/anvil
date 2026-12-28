@@ -48,7 +48,11 @@
              "starting scheduler"
              "[isr   ] semaphore from IRQ6, 0"
              "[mutex ] low holds" "[mutex ] low releases at prio=1" "[mutex ] high holds"
-             "[queue ] got 10, queued=0" "[queue ] receive timed out")))
+             "[queue ] got 10, queued=0" "[queue ] receive timed out"
+             "[event ] link+frame flags=0x5" "[event ] frame-or-error flags=0x8"
+             "[event ] wait timed out, flags=0x0"
+             "[pool  ] allocated 4, free=0" "[pool  ] got block after wait, free=0"
+             "[pool  ] freed 4, free=4")))
 
 (define unix-profile
   (profile "unix" "raspi2b" "cortex-a7"

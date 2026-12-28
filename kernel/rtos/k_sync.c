@@ -116,6 +116,17 @@ void k_wait_timeout(k_task *t)
         wait_remove(&q->recv_waiters, t);
         break;
     }
+    case K_WAIT_EVENT: {
+        k_event *e = t->wait_obj;
+        wait_remove(&e->waiters, t);
+        t->wait_flags = 0;
+        break;
+    }
+    case K_WAIT_POOL: {
+        k_mempool *p = t->wait_obj;
+        wait_remove(&p->waiters, t);
+        break;
+    }
     default:
         hal_panic("k_wait_timeout: task %s is not waiting", t->name ? t->name : "?");
     }
@@ -334,4 +345,183 @@ bool k_queue_recv(k_queue *q, void **item, uint32_t timeout)
 size_t k_queue_count(const k_queue *q)
 {
     return q->count;
+}
+
+/* -- event group ---------------------------------------------------------------- */
+
+static bool event_satisfied(const k_event *e, const k_task *t)
+{
+    uint32_t hit = e->flags & t->wait_flags;
+    return t->wait_all ? (hit == t->wait_flags) : (hit != 0);
+}
+
+void k_event_init(k_event *e)
+{
+    e->flags = 0;
+    e->waiters = NULL;
+}
+
+/* Completes `t`'s wait. The consumed bits are cleared here, before the
+ * waiter can run, so a second task waiting for the same bits with
+ * clear_on_exit is not released by the same event. */
+static void event_release(k_event *e, k_task *t)
+{
+    uint32_t got = e->flags & t->wait_flags;
+    if (t->wait_clear) {
+        e->flags &= ~got;
+    }
+    wait_remove(&e->waiters, t);
+    t->wait_obj = NULL;
+    t->wait_kind = K_WAIT_NONE;
+    t->wait_result = K_WAIT_OK;
+    t->wait_flags = got;
+    k_sched_wake(t);
+}
+
+void k_event_set(k_event *e, uint32_t flags)
+{
+    flags &= K_EVENT_ALL_MASK;
+    if (flags == 0) {
+        return;
+    }
+    bool crit = hal_critical_enter();
+    e->flags |= flags;
+    /* Walk a snapshot of the list because event_release unlinks entries. */
+    k_task *t = e->waiters;
+    while (t != NULL) {
+        k_task *next = t->wait_next;
+        if (event_satisfied(e, t)) {
+            event_release(e, t);
+        }
+        t = next;
+    }
+    hal_critical_exit(crit);
+}
+
+void k_event_clear(k_event *e, uint32_t flags)
+{
+    bool crit = hal_critical_enter();
+    e->flags &= ~flags;
+    hal_critical_exit(crit);
+}
+
+uint32_t k_event_wait(k_event *e, uint32_t flags, bool all, bool clear_on_exit, uint32_t timeout)
+{
+    flags &= K_EVENT_ALL_MASK;
+    if (flags == 0) {
+        hal_panic("k_event_wait: no bits requested");
+    }
+    uint32_t start = k_sched_ticks();
+    for (;;) {
+        uint32_t left = remaining(timeout, start);
+        bool crit = hal_critical_enter();
+        uint32_t hit = e->flags & flags;
+        if (all ? (hit == flags) : (hit != 0)) {
+            if (clear_on_exit) {
+                e->flags &= ~hit;
+            }
+            hal_critical_exit(crit);
+            return hit;
+        }
+        if (left == 0) {
+            hal_critical_exit(crit);
+            return 0;
+        }
+        k_cur->wait_flags = flags;
+        k_cur->wait_all = all;
+        k_cur->wait_clear = clear_on_exit;
+        block_on(&e->waiters, e, K_WAIT_EVENT, left);
+        hal_critical_exit(crit);
+
+        /* A release records the bits before waking us, so the wait is final:
+         * wait_flags holds the answer or the deadline passed. */
+        return k_cur->wait_result == K_WAIT_OK ? k_cur->wait_flags : 0;
+    }
+}
+
+uint32_t k_event_get(const k_event *e)
+{
+    return e->flags;
+}
+
+/* -- memory pool ----------------------------------------------------------------- */
+
+static bool pool_owns(const k_mempool *p, const void *block)
+{
+    uintptr_t b = (uintptr_t)block;
+    uintptr_t s = (uintptr_t)p->storage;
+    return b >= s && b < s + p->blocks * p->block_size && (b - s) % p->block_size == 0;
+}
+
+void k_mempool_init(k_mempool *p, void *storage, size_t block_size, size_t blocks)
+{
+    if (storage == NULL || blocks == 0) {
+        hal_panic("k_mempool_init: no storage");
+    }
+    /* A free block holds the next pointer in its first word. */
+    if (block_size < sizeof(void *) || block_size % sizeof(void *) != 0 ||
+        (uintptr_t)storage % sizeof(void *) != 0) {
+        hal_panic("k_mempool_init: block size or storage alignment invalid");
+    }
+    p->free_list = NULL;
+    p->storage = storage;
+    p->block_size = block_size;
+    p->blocks = blocks;
+    p->free_count = 0;
+    p->waiters = NULL;
+    /* Push from the end so the first alloc returns the first block. */
+    for (size_t i = blocks; i > 0; i--) {
+        k_mempool_free(p, (uint8_t *)storage + (i - 1) * block_size);
+    }
+}
+
+void *k_mempool_alloc(k_mempool *p, uint32_t timeout)
+{
+    uint32_t start = k_sched_ticks();
+    for (;;) {
+        uint32_t left = remaining(timeout, start);
+        bool crit = hal_critical_enter();
+        if (p->free_list != NULL) {
+            void *b = p->free_list;
+            p->free_list = *(void **)b;
+            p->free_count--;
+            hal_critical_exit(crit);
+            return b;
+        }
+        if (left == 0 || hal_in_isr()) {
+            hal_critical_exit(crit);
+            return NULL;
+        }
+        block_on(&p->waiters, p, K_WAIT_POOL, left);
+        hal_critical_exit(crit);
+        /* A free woke us; re-check, since a higher-priority task may have
+         * taken the block before we ran. */
+    }
+}
+
+void k_mempool_free(k_mempool *p, void *block)
+{
+    if (!pool_owns(p, block)) {
+        hal_panic("k_mempool_free: block not from this pool");
+    }
+    bool crit = hal_critical_enter();
+    /* A linear scan is fine for the small pools an RTOS uses, and it turns a
+     * double free, which silently corrupts a free list elsewhere, into a
+     * panic at the guilty call site. */
+    for (void *f = p->free_list; f != NULL; f = *(void **)f) {
+        if (f == block) {
+            hal_critical_exit(crit);
+            hal_panic("k_mempool_free: double free");
+        }
+    }
+    *(void **)block = p->free_list;
+    p->free_list = block;
+    p->free_count++;
+    wait_wake_one(&p->waiters);
+    hal_critical_exit(crit);
+}
+
+size_t k_mempool_available(const k_mempool *p)
+{
+    return p->free_count;
 }
