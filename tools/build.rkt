@@ -1,0 +1,239 @@
+#lang racket/base
+;; SPDX-License-Identifier: MIT
+;; Copyright (c) 2026 Ji Ren
+;;
+;; turlamai-os build tool. One Racket program replaces make, cmake and every
+;; shell script: it drives the Arm cross-compiler, links each profile and runs
+;; the QEMU smoke tests.
+;;
+;;   racket tools/build.rkt build <rtos|unix>
+;;   racket tools/build.rkt run   <rtos|unix>      (interactive, Ctrl-A X to quit QEMU)
+;;   racket tools/build.rkt test                   (build both, boot both under QEMU)
+;;   racket tools/build.rkt clean
+
+(require racket/cmdline
+         racket/file
+         racket/format
+         racket/list
+         racket/path
+         racket/port
+         racket/string
+         racket/system)
+
+;; ---------------------------------------------------------------- repo layout
+
+(define tools-dir (path-only (simplify-path (find-system-path 'run-file))))
+(define repo-root (simplify-path (build-path tools-dir 'up)))
+(define build-dir (build-path repo-root "build"))
+
+(struct profile (name machine cpu march-flags linker-script sources qemu-expect)
+  #:transparent)
+
+(define common-cflags
+  '("-std=c2x" "-O2" "-g3" "-Wall" "-Wextra" "-Werror" "-ffreestanding" "-fno-common"
+    "-ffunction-sections" "-fdata-sections" "-fno-unwind-tables"
+    "-fno-asynchronous-unwind-tables"))
+
+(define asm-cflags '("-g3" "-Wall"))
+
+(define rtos-profile
+  (profile "rtos" "netduinoplus2" "cortex-m4"
+           '("-mthumb" "-mfloat-abi=hard" "-mfpu=fpv4-sp-d16")
+           "boards/stm32f4/stm32f4.ld"
+           '("hal/arm-m/startup.S" "hal/arm-m/arm-m.c" "hal/arm-m/port.S"
+             "hal/console.c" "hal/panic.c" "lib/string.c"
+             "kernel/rtos/k_sched.c" "kernel/rtos/k_task.c" "kernel/rtos/kmain.c"
+             "boards/stm32f4/board.c")
+           '("[fast  ] tick=" "[slow  ] iteration" "[worker] 50M iterations"
+             "starting scheduler")))
+
+(define unix-profile
+  (profile "unix" "raspi2b" "cortex-a7"
+           '("-marm")
+           "boards/raspi2/raspi2.ld"
+           '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
+             "hal/console.c" "hal/panic.c" "lib/string.c"
+             "kernel/unix/kmain.c"
+             "boards/raspi2/board.c")
+           '("=== turlamai-os / unix profile ===" "[unix  ] uptime 1 s" "[unix  ] uptime 2 s")))
+
+(define profiles (hash "rtos" rtos-profile "unix" unix-profile))
+
+;; ------------------------------------------------------------ tool discovery
+
+(define windows? (eq? (system-path-convention-type) 'windows))
+
+(define (exe-name s) (if windows? (string-append s ".exe") s))
+
+(define (winget-packages-dir)
+  (define local (getenv "LOCALAPPDATA"))
+  (if local (build-path local "Microsoft" "WinGet" "Packages") #f))
+
+;; Places the Windows installers (winget, Arm, QEMU) put their binaries.
+(define (windows-search-dirs)
+  (define sys (getenv "SystemDrive"))
+  (define drive (if sys sys "C:"))
+  (filter values
+          (list (winget-packages-dir)
+                (build-path drive "Program Files" "qemu")
+                (build-path drive "Program Files (x86)" "Arm GNU Toolchain arm-none-eabi"))))
+
+(define (find-exec name)
+  (define wanted (exe-name name))
+  (or (find-executable-path name)
+      ;; for/or returns the first non-#f body result; for/first would stop at
+      ;; the first directory even when it holds no match.
+      (for*/or ([base (in-list (windows-search-dirs))]
+                #:when (directory-exists? base))
+        (for/or ([p (in-directory base
+                                (lambda (dir)
+                                  (<= (length (explode-path dir))
+                                      (+ (length (explode-path base)) 3))))]
+                 #:when (and (file-exists? p)
+                             (string=? (path->string (file-name-from-path p)) wanted)))
+          (path->complete-path p)))))
+
+(define gcc-path (make-parameter #f))
+(define qemu-path (make-parameter #f))
+
+(define (gcc) (or (gcc-path) (find-exec "arm-none-eabi-gcc")
+                 (error 'build "arm-none-eabi-gcc not found on PATH or under winget; use --toolchain-bin")))
+(define (qemu) (or (qemu-path) (find-exec "qemu-system-arm")
+                   (error 'build "qemu-system-arm not found on PATH or under winget; use --qemu-bin")))
+
+;; ------------------------------------------------------------- subprocess glue
+
+(define (run/exit what args)
+  (printf "  ~a ~a\n" (file-name-from-path what) (string-join (map ~a args) " "))
+  ;; stdout becomes a pipe (#f), stderr is merged into it ('stdout); the pipe
+  ;; is pumped to the console so diagnostics appear in order even when the
+  ;; caller's console redirects output.
+  (define-values (p out _i _e) (apply subprocess #f #f 'stdout what args))
+  (define pump (thread (lambda () (copy-port out (current-output-port)))))
+  (subprocess-wait p)
+  (thread-wait pump)
+  (subprocess-status p))
+
+(define (run what args)
+  (define code (run/exit what args))
+  (unless (zero? code)
+    (eprintf "FAILED (exit ~a): ~a\n" code what)
+    (exit code)))
+
+;; ------------------------------------------------------------------- building
+
+(define (source-flags p src)
+  (define march (profile-march-flags p))
+  (define cpu (list (string-append "-mcpu=" (profile-cpu p))))
+  (if (string-suffix? src ".S")
+      (append asm-cflags cpu march)
+      (append common-cflags cpu march
+              (list "-I" (path->string repo-root)))))
+
+(define (build-profile p)
+  (define out (build-path build-dir (profile-name p)))
+  (make-directory* out)
+  (define objs
+    (for/list ([src (in-list (profile-sources p))])
+      (define obj (build-path out (string-append (path->string (file-name-from-path src)) ".o")))
+      (run (gcc) (append (source-flags p src)
+                         (list "-c" (path->string (build-path repo-root src))
+                               "-o" (path->string obj))))
+      obj))
+  (define elf (build-path out (string-append (profile-name p) ".elf")))
+  (define map-file (build-path out (string-append (profile-name p) ".map")))
+  (run (gcc)
+       (append (map path->string objs)
+               ;; The same -m flags as for compilation, so that gcc selects
+               ;; the matching libgcc multilib (hard-float on Cortex-M4).
+               (profile-march-flags p) (list (string-append "-mcpu=" (profile-cpu p)))
+               (list "-T" (path->string (build-path repo-root (profile-linker-script p)))
+                     "-nostdlib" "-nostartfiles" "-Wl,--gc-sections"
+                     (string-append "-Wl,-Map=" (path->string map-file))
+                     "-lgcc" "-o" (path->string elf))))
+  elf)
+
+;; --------------------------------------------------------------- QEMU sessions
+
+(define (qemu-args p elf)
+  (list "-M" (profile-machine p)
+        "-kernel" (path->string elf)
+        "-nographic" "-no-reboot"))
+
+(define (qemu-run p elf)
+  (run/exit (qemu) (qemu-args p elf)))
+
+;; Boots the ELF under QEMU, streams output, and succeeds once every expected
+;; line has been seen. Fails on timeout.
+(define (qemu-expect p elf [timeout-sec 30])
+  (define args (qemu-args p elf))
+  (define-values (proc out _in _err)
+    (apply subprocess #f #f #f (qemu) args))
+  (define lines (make-channel))
+  (thread (lambda ()
+            (let loop ()
+              (define l (read-line out 'any))
+              (unless (eof-object? l)
+                (channel-put lines l)
+                (loop)))))
+  (define deadline (+ (current-inexact-milliseconds) (* 1000 timeout-sec)))
+  (define ok?
+    (let loop ([remaining (profile-qemu-expect p)])
+      (cond
+        [(null? remaining) #t]
+        [(> (current-inexact-milliseconds) deadline) #f]
+        [else
+         (define l (sync/timeout 0.5 lines))
+         (cond
+           [(not l) (loop remaining)]
+           [else
+            (displayln l)
+            (loop (filter (lambda (e) (not (string-contains? l e))) remaining))])])))
+  (subprocess-kill proc #t)
+  (subprocess-wait proc)
+  ok?)
+
+(define (test-all)
+  (define results
+    (for/list ([name (in-list '("rtos" "unix"))])
+      (define p (hash-ref profiles name))
+      (printf "== ~a: build ==\n" name)
+      (define elf (build-profile p))
+      (printf "== ~a: boot under QEMU (~a) ==\n" name (profile-machine p))
+      (define ok? (qemu-expect p elf))
+      (printf "== ~a: ~a ==\n\n" name (if ok? "PASS" "FAIL"))
+      (cons name ok?)))
+  (for ([r results])
+    (printf "~a: ~a\n" (car r) (if (cdr r) "PASS" "FAIL")))
+  (unless (andmap cdr results)
+    (exit 1)))
+
+;; -------------------------------------------------------------------- command
+
+(define (clean)
+  (when (directory-exists? build-dir)
+    (delete-directory/files build-dir)))
+
+(module+ main
+  (define prof-name #f)
+  (define action
+    (command-line
+     #:program "build"
+     #:once-each
+     [("--toolchain-bin") dir "directory containing arm-none-eabi-gcc"
+                          (gcc-path (build-path dir (exe-name "arm-none-eabi-gcc")))]
+     [("--qemu-bin") dir "directory containing qemu-system-arm"
+                     (qemu-path (build-path dir (exe-name "qemu-system-arm")))]
+     #:args (action . rest)
+     (begin
+       (when (pair? rest)
+         (set! prof-name (car rest)))
+       (string->symbol action))))
+  (case action
+    [(build) (build-profile (hash-ref profiles (or prof-name (error 'build "profile required"))))
+             (void)]
+    [(run) (qemu-run (hash-ref profiles (or prof-name (error 'run "profile required")))
+                     (build-profile (hash-ref profiles (or prof-name (error 'run "profile required")))))]
+    [(test) (test-all)]
+    [(clean) (clean)]
+    [else (error 'build "unknown action ~a" action)]))

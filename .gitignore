@@ -1,0 +1,8 @@
+build/
+compiled/
+*.o
+*.elf
+*.map
+*.list
+*.log
+*.err

@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ji Ren
+ *
+ * Hardware abstraction layer.
+ *
+ * This is the only interface the kernels use to talk to a CPU or a board.
+ * Nothing in kernel/ may include a CPU header or contain inline assembly;
+ * every architecture or board difference lives in hal/ or boards/.
+ */
+
+#pragma once
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Console ------------------------------------------------------------------ */
+
+void hal_console_putc(char c);
+
+/* Console output with a small printf subset (%c %s %d %u %x %p %%, width,
+ * zero padding). '\n' is translated to '\r\n'. Returns the number of
+ * characters written. */
+int k_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* va_list variant, used by hal_panic. */
+int kv_printf(const char *fmt, va_list ap);
+
+/* Interrupts --------------------------------------------------------------- */
+
+bool hal_irq_enabled(void);
+void hal_irq_enable(void);
+void hal_irq_disable(void);
+
+/* Nestable critical section. Returns the previous mask state; pass it back to
+ * hal_critical_exit(). */
+bool hal_critical_enter(void);
+void hal_critical_exit(bool prev);
+
+/* Request a context switch from the scheduler (pends the switch exception). */
+void hal_context_switch(void);
+
+/* Wait until the next interrupt. Safe to call from the idle task. */
+void hal_wait_for_interrupt(void);
+
+/* Time --------------------------------------------------------------------- */
+
+/* Kernel tick frequency in Hz. Fixed per board. */
+uint32_t hal_tick_hz(void);
+
+/* Milliseconds since boot (free running, wraps after ~49 days). */
+uint32_t hal_millis(void);
+
+/* Boot --------------------------------------------------------------------- */
+
+/* Configures clocks, console and the kernel tick. Called once from kmain. */
+void hal_board_init(void);
+
+/* Prints CPU and board identification to the console. */
+void hal_boot_info(void);
+
+/* Fatal -------------------------------------------------------------------- */
+
+/* Prints the message and spins forever with interrupts disabled. */
+void hal_panic(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+
+/* Freestanding libc subset ------------------------------------------------- */
+
+void *memcpy(void *dst, const void *src, size_t n);
+void *memset(void *dst, int c, size_t n);
+size_t strlen(const char *s);
+
+/* Kernel entry implemented by each profile. Called by the startup code once
+ * .data is copied and .bss is zeroed. Never returns. */
+void kmain(void) __attribute__((noreturn));
+
+/* Interrupt handlers implemented by the kernel port. Weak defaults live in
+ * hal/ so that a profile without a tick source still links. */
+void hal_tick_isr(void);
+void hal_irq_isr(void);
+/* Context switch handler (vector table entry). Implemented by the hal port
+ * (hal/arm-m/port.S on Cortex-M). */
+void hal_pendsv_isr(void);
