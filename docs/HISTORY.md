@@ -73,12 +73,29 @@ systems, the guide explains it in a "history" box.
   entry stays read-only until it writes too: finding that table would
   mean walking every process's table on every copy, for a memcpy that
   happens once per shared page. Not worth it at eight processes.
-- **Priorities, sleep and timers that wake a process.** The unix
+- **Priorities and timers that wake a process.** The unix
   scheduler (M8) is round robin with a time slice: every RUNNING process
-  gets `K_PROC_QUOTA_TICKS` ticks, a process blocks only in `wait`, and
-  nothing wakes one but a child's exit. That is enough to teach the
-  switch, which is the lesson; priorities come with something that needs
-  them (pipes, a shell) and sleep with a reason to sleep.
+  gets `K_PROC_QUOTA_TICKS` ticks, a process blocks in `wait` and in
+  `sleep`, and nothing wakes one but a child's exit or the end of its
+  sleep. That is enough to teach the switch, which is the lesson;
+  priorities come with something that needs them (a shell).
+- **A pipe that blocks.** A read on an empty pipe returns -1 and a
+  write on a full one too, where Unix would wait. Blocking needs the
+  reader to be woken by the writer, which is the same mechanism as a
+  timer (a list of processes per pipe); the lesson's pipe carries four
+  bytes between two runs of the same program, which needs no waiting.
+- **A thread that is not a process.** A thread is a process that shares
+  its creator's address space (a `k_space`: the table and a count) and
+  gets a stack mapped by the kernel. It is scheduled, reaped and
+  waited for like any process, so `pthread_join` is `waitpid`; it
+  cannot `exec`, since the image is not its own to replace.
+- **Anything between two threads.** No two threads run at once (one
+  core, no preemption inside the kernel), so a write is never seen
+  half done: there is no mutex and no thread-local storage. Both come
+  with a second core or an interrupt that runs a thread, not before.
+- **errno.** A POSIX call that fails returns -1; the kernel's result
+  says nothing more. The layer is a set of names for the system calls,
+  not a C library.
 - **A process switch inside a system call.** Preemption happens only
   when the tick interrupts user mode; a system call runs to its end.
   This is why the unix kernel needs no locks yet, and it stays until

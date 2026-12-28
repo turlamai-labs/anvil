@@ -749,6 +749,80 @@ open with the flag on @tt{/bin/none} both come back -1, and the
 report packs the three facts: the 16 bytes read back, 10 for the
 refused write and 1 for the refused create (1611). Exit 7.
 
+@subsection[#:tag "guide-unix-posix"]{Unix: the POSIX layer}
+
+A Unix program does not call @racket[hal_user_syscall]; it calls
+@tt{open}, @tt{read}, @tt{fork}. Milestone 8 (5) gives it those names:
+@filepath{compat/posix} is a set of headers (@tt{unistd.h},
+@tt{fcntl.h}, @tt{pthread.h}, @tt{sys/mman.h}) in which every function
+is a @tt{static inline} wrapper on one system call, with C types around
+it. Nothing in the kernel knows the layer exists: the kernel's ABI stays
+@racket[hal_user_syscall] and the @racket[K_SYS_*] numbers, the flags
+are the kernel's own values (@racket[O_WRONLY] is
+@racket[K_OPEN_WRONLY]), and a program that wants the raw calls keeps
+them. errno is not there: a call that fails returns -1 and says no
+more.
+
+Four of the names needed something new in the kernel, and each is one
+small file or one more case:
+
+@itemize[
+ @item{@bold{dup} (@racket[k_file_dup]): a second descriptor for the
+ same open file description, so the same position. A description
+ already counted its descriptors; dup adds one.}
+ @item{@bold{pipe} (@filepath{kernel/unix/k_pipe.c}): a ring of 64 bytes
+ with a read function and a write function, which makes it a file
+ vnode (@secref["guide-unix-ramfs"]) and nothing more: the rest of the
+ kernel has no pipe case. @tt{pipe(fds)} gets two descriptors, one
+ opened for reading, one for writing. Not yet: blocking (a read on an
+ empty pipe returns -1 where Unix would wait).}
+ @item{@bold{sleep} (@racket[K_SYS_SLEEP]): the process is BLOCKED with
+ @racket[wake_tick] set, and @racket[k_proc_tick] makes it RUNNING when
+ the tick comes round. The scheduler's loop, finding nothing to run,
+ waits for an interrupt instead of returning (and lets interrupts in:
+ a system call runs with them masked).}
+ @item{@bold{mmap} (@racket[K_SYS_MMAP]): @racket[k_proc_space_map] maps
+ zeroed pages at the address space's next free address
+ (@racket[K_PROC_MMAP_VA]); a program's heap, with no file behind it.}
+ @item{@bold{pthread} (@racket[K_SYS_THREAD]): a thread is a process
+ that runs in the caller's @deftech{address space}. The table moved out
+ of the process into a @racket[k_space] (the table, a count of the
+ processes in it, and where the next mmap and thread stack go); fork
+ allocates a space of its own and copies the mappings, a thread takes
+ one more count and the kernel maps a stack for it
+ (@racket[K_PROC_THREAD_STACK_PAGES]). The pages are given back when
+ the last process in the space exits; a thread's own stack is unmapped
+ when it is reaped. @tt{pthread_create} starts the thread at a
+ trampoline that calls the function and exits, so a function that
+ returns ends its thread; @tt{pthread_join} is @tt{waitpid}, since the
+ thread's parent is its creator.}
+]
+
+@bold{A bug the threads found.} A parent blocked in @tt{wait} is woken
+by the child's exit with the code in r0, and the lines after the
+suspension in the system call never run: @racket[hal_user_resume] does
+not return into the call that suspended. The reap of the child was
+written there, so a child waited for while it ran was never reaped
+(its slot and pages stayed taken; the fork lesson's output had no line
+@tt{proc 2 reaped}). Now the scheduler's loop reaps the child where it
+wakes the parent, and the fork lesson prints the line.
+
+The lesson's seventh run (argument 7) uses the names: @tt{dup} makes
+descriptor 1 for the console, a pipe carries @tt{ping} from one
+descriptor to the other (@tt{pipe: ping}), @tt{mmap} gives two pages
+and a word at the end of the second is written, two threads each add
+one to the program's variable (@tt{thread: 2}), and @tt{sleep(1)}
+blocks for ten ticks. The report packs the facts: 4 bytes through the
+pipe, the mmap'd word (0x5a5a), two thread writes, ten ticks asleep
+(425140). Exit 8.
+
+@margin-note{Not here: mutexes and condition variables (no two threads
+run at once, so a write is never interrupted by another thread's
+write), thread-local storage, detached threads, blocking pipes and
+end-of-file on a pipe, @tt{munmap}, @tt{exec} from a thread (refused:
+its image is not its own to replace). Each needs something the
+kernel does not have yet; see docs/HISTORY.md.}
+
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
 Milestone 2 adds the primitives every RTOS is built from. Start with
@@ -1009,10 +1083,16 @@ standard's own error for the rest.
  maps the parent's pages, read-only in both tables, and a write fault
  copies just that page (@racket[hal_user_fault],
  @racket[hal_mmu_user_protect], @racket[hal_mmu_user_page]).}
- @item{Not yet: priorities, sleep, timers that wake processes, locks
+ @item{@secref["guide-unix-posix"] gives programs the POSIX names
+ (@filepath{compat/posix}): @tt{dup}, a pipe as a vnode whose read and
+ write functions are a ring of bytes (@filepath{kernel/unix/k_pipe.c}),
+ @tt{sleep} with a tick to wake on, @tt{mmap} at the space's next free
+ address, and threads: processes that share an address space
+ (@racket[k_space]).}
+ @item{Not yet: priorities, timers that wake processes, locks
  in the kernel (not needed while a call is never interrupted by a
- switch); ".", "..", symlinks; a heap for a program (no @racket[brk] or
- @racket[mmap]); a disk.}
+ switch); ".", "..", symlinks; a heap that grows (@racket[brk]; pages
+ come from @racket[mmap]), a file behind @racket[mmap]; a disk.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -1138,6 +1218,9 @@ release of an address space do. Call again with @racket[va] plus
 @defproc[(hal_mmu_user_table_clear [table bytes?]) void?]{Empties the
 low half of a user table and gives its level-2 tables back to the pool;
 for a process that is gone, after its pages are released.}
+@defproc[(hal_mmu_user_unmap [table bytes?] [va exact-nonnegative-integer?]) void?]{Takes
+one page out of a user table (a thread's stack page, when the thread is
+reaped); the caller flushes the TLB afterwards.}
 @defproc[(hal_mmu_tlb_flush) void?]{Forgets the cached translations;
 needed after a change to a table the CPU is using.}
 
@@ -1248,17 +1331,21 @@ that waits for a child that still runs is @tt{BLOCKED} until the child
 exits; one that has run @racket[K_PROC_QUOTA_TICKS] ticks is preempted at
 the next tick (@racket[hal_user_preempt]).}
 
-@defproc[(k_proc_syscall [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [result (box/c exact-nonnegative-integer?)]) boolean?]{Kernel:
+@defproc[(k_proc_syscall [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?] [result (box/c exact-nonnegative-integer?)]) boolean?]{Kernel:
 answers the system calls above and stores the program's r0 in
 @racket[result]; false when @racket[nr] is not one of them, so the caller
 call can try its own. @tt{fork} maps the parent's pages into the
 child, read-only in both (copy on write), copies the parent's registers
-into the child (r0 = 0) and returns the child's id to the parent. @tt{yield}, and @tt{wait} for a child that still runs, do not
+into the child (r0 = 0) and returns the child's id to the parent.
+@tt{sleep} blocks the process until @racket[a0] ticks have passed;
+@tt{mmap} maps pages at the space's next free address and returns it;
+@tt{thread} starts a thread in the caller's space. @tt{yield}, and @tt{wait} for a child that still runs, do not
 return to the caller: they suspend the process (@racket[hal_user_resume])
 and the scheduler's loop goes on.}
 
 @defproc[(k_proc_tick) void?]{The kernel's tick, called from the tick
-interrupt: counts the running process's slice and the ticks since boot.}
+interrupt: counts the running process's slice and the ticks since boot,
+and makes a process whose @tt{sleep} is over RUNNING.}
 @defproc[(k_proc_ticks) uint32?]{Ticks since the kernel's first tick;
 what @racket[K_SYS_TICKS] returns.}
 
@@ -1333,6 +1420,12 @@ to a device or, through the vnode's write function, to a file; -1 on a
 bad descriptor or a read-only file system.}
 @defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
 the descriptor, the description when that was its last one.}
+@defproc[(k_file_open_vnode [pid pid?] [vnode k_vnode?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
+a vnode the kernel holds (a pipe's end) under the flags; -1 when no
+descriptor or description is free.}
+@defproc[(k_file_dup [pid pid?] [fd exact-integer?]) exact-integer?]{A
+new descriptor for the same open file description (the same position);
+-1 when nothing is free or @racket[fd] is bad.}
 @defproc[(k_file_fork [parent pid?] [child pid?]) void?]{The child's
 descriptors are the parent's, sharing the descriptions.}
 @defproc[(k_file_exit [pid pid?]) void?]{Closes every descriptor of the
@@ -1358,6 +1451,34 @@ becomes the record @tt{name} in the directory @tt{dir}.}
 made by @racket[k_file_open] with @racket[K_OPEN_CREAT], gone at reset. A
 read or write goes a page at a time; a page the file never reached
 reads as zero.}
+
+@subsection{Pipes: @filepath{kernel/unix/k_pipe.h}}
+
+@defproc[(k_pipe_create [rd (box/c k_vnode?)] [wr (box/c k_vnode?)]) boolean?]{Makes
+a pipe (a ring of @racket[K_PIPE_BYTES] bytes, at most @racket[K_PIPE_MAX]
+of them) and fills @racket[rd] and @racket[wr] with its ends as file
+vnodes: a read on the one takes bytes from the ring, -1 when it is
+empty; a write on the other puts them in, -1 when they do not fit.
+Open each with @racket[k_file_open_vnode].}
+
+@subsection{The POSIX layer: @filepath{compat/posix}}
+
+The layer is four headers of static inline functions, one system call
+each; the manual gives them here as the program sees them.
+
+@defproc[(open [path string?] [flags exact-integer?]) exact-integer?]{@tt{unistd.h};
+@tt{O_RDONLY}, @tt{O_WRONLY}, @tt{O_RDWR}, @tt{O_CREAT} are in
+@tt{fcntl.h}. The same file has @racket[read], @racket[write],
+@racket[close], @racket[dup], @racket[pipe], @racket[fork],
+@racket[waitpid], @racket[getpid], @racket[_exit] and @racket[sleep]
+(seconds, rounded to whole ticks).}
+@defproc[(pthread_create [thread (box/c pthread-t?)] [fn procedure?] [arg any/c]) exact-integer?]{@tt{pthread.h};
+starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
+the caller's address space; with @racket[pthread_join]
+(@racket[waitpid] on the thread) and @racket[pthread_exit].}
+@defproc[(mmap [addr any/c] [len exact-nonnegative-integer?]) bytes?]{@tt{sys/mman.h};
+zeroed pages for @racket[len] bytes at the address space's next free
+address (@racket[K_SYS_MMAP]); @racket[addr] is ignored.}
 
 @subsection{User memory: @filepath{kernel/unix/k_user.h}}
 

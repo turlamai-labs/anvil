@@ -37,6 +37,10 @@
 #include <kernel/unix/k_file.h>
 #include <kernel/unix/k_proc.h>
 
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #define SYS_REPORT 2u
 #define BAD_FD (-1)
 
@@ -51,6 +55,20 @@ static const char g_console[] = "/dev/console";
 static const char g_missing[] = "/dev/nothing";
 static const char g_self[] = "/bin/user_hello";
 static const char g_ram_text[] = "written to /tmp\n";
+static const char g_posix_intro[] = "posix: dup, pipe, mmap, pthread\n";
+static const char g_pipe_text[] = "ping";
+static uint32_t g_thread_hits;   /* arg 7: the threads write it, the parent reads it */
+
+/* A thread's function: runs in the creator's address space, so it
+ * writes the creator's variables. The stack it runs on is the kernel's
+ * mapping for the thread; its address is one thing two threads never
+ * share. */
+static void *thread_body(void *arg)
+{
+    (void)arg;
+    g_thread_hits = g_thread_hits + 1u;
+    return NULL;
+}
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
 static uint32_t g_zero;                   /* .bss: the kernel zeroes it */
 
@@ -66,13 +84,13 @@ static uint32_t str_len(const char *s)
 /* The program's libc: the kernel's calls with C types around them. */
 static int open_file(const char *path)
 {
-    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, 0u, 0u);
+    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, K_OPEN_RDWR, 0u);
 }
 
 /* open with O_CREAT: the file is made when it is not there. */
 static int open_create(const char *path)
 {
-    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, K_OPEN_CREAT, 0u);
+    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, K_OPEN_RDWR | K_OPEN_CREAT, 0u);
 }
 
 static uint32_t write_file(int fd, const char *s)
@@ -180,6 +198,48 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close_file(rom);
         close_file(con);
         hal_user_syscall(HAL_SYS_EXIT, 7u, 0u, 0u);
+    }
+
+    /* arg 7: the POSIX layer (compat/posix), with its names. dup makes
+     * a second descriptor for the console; a pipe carries bytes from
+     * one descriptor to another; mmap gives pages the program did not
+     * have; a thread runs in this address space and so sees this
+     * program's variables; sleep blocks for a second. The report packs
+     * the facts: the dup'd fd (1), the pipe's length, the mmap'd word,
+     * the thread's writes (2), the slept ticks. */
+    if (arg == 7u) {
+        static char buf[16];
+        int con = open(g_console, O_WRONLY);
+        int out = dup(con);
+        write(out, g_posix_intro, sizeof g_posix_intro - 1u);
+        int fds[2];
+        pipe(fds);
+        write(fds[1], g_pipe_text, 4u);
+        int got = read(fds[0], buf, sizeof buf);
+        write(out, "pipe: ", 6u);
+        write(out, buf, (size_t)got);
+        write(out, "\n", 1u);
+        volatile uint32_t *heap = mmap(NULL, 8192u);
+        heap[2047] = 0x5a5au;
+        pthread_t t1 = 0, t2 = 0;
+        pthread_create(&t1, thread_body, NULL);
+        pthread_create(&t2, thread_body, NULL);
+        pthread_join(t1, NULL);
+        pthread_join(t2, NULL);
+        uint32_t t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        sleep(1u);
+        uint32_t slept = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u) - t0;
+        write(out, "thread: ", 8u);
+        buf[0] = (char)('0' + g_thread_hits);
+        buf[1] = '\n';
+        write(out, buf, 2u);
+        hal_user_syscall(SYS_REPORT, (uint32_t)got * 100000u + heap[2047] + g_thread_hits * 1000u +
+                                        slept, 0u, 0u);
+        close(fds[0]);
+        close(fds[1]);
+        close(con);
+        close(out);
+        hal_user_syscall(HAL_SYS_EXIT, 8u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

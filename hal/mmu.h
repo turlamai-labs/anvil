@@ -106,6 +106,11 @@ void hal_mmu_tlb_flush(void);
  * released); never on the table the CPU uses. */
 void hal_mmu_user_table_clear(uint32_t *table);
 
+/* Maps nothing at `size` bytes from `va` any more (page aligned); the
+ * pages stay allocated, the caller releases them (k_page.h). The caller
+ * flushes the TLB when `table` is the one the CPU uses. */
+void hal_mmu_user_unmap(uint32_t *table, uintptr_t va, size_t size);
+
 /* Makes `table` the one the CPU uses for the low half: call before
  * entering user mode. The kernel keeps running on its own table through
  * TTBR1; nothing in the kernel changes address. */

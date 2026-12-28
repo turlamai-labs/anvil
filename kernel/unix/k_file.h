@@ -31,8 +31,12 @@
 #define K_OPEN_MAX 8u    /* open file descriptions in the kernel */
 #define K_FD_NONE (-1)
 
-/* Flags of k_file_open. */
-#define K_OPEN_CREAT 1u   /* make the file when it is not there (k_ramfs) */
+/* Flags of k_file_open, the same values as POSIX's O_*
+ * (compat/posix/fcntl.h). */
+#define K_OPEN_RDONLY 0u
+#define K_OPEN_WRONLY 1u
+#define K_OPEN_RDWR 2u
+#define K_OPEN_CREAT 4u   /* make the file when it is not there (k_ramfs) */
 
 /* Opens the path for the process and returns its descriptor (the lowest
  * free one), or K_FD_NONE when the path does not resolve, the process
@@ -41,12 +45,22 @@
  * (false from the file system when it is read-only: /bin, /dev). */
 int k_file_open(k_pid pid, const char *path, uint32_t flags);
 
+/* Opens a vnode the kernel already has (a pipe's end, k_pipe.h) under
+ * the flags; K_FD_NONE when no descriptor or description is free. */
+int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags);
+
+/* A new descriptor for the same open file description (the same
+ * position): POSIX dup. K_FD_NONE when nothing is free or fd is bad. */
+int k_file_dup(k_pid pid, int fd);
+
 /* Reads up to n bytes into the kernel buffer buf; returns the number of
- * bytes read (0 at end of file), or -1 on a bad descriptor. */
+ * bytes read (0 at end of file), or -1 on a bad descriptor or a
+ * descriptor opened for writing only. */
 int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n);
 
 /* Writes n bytes from the kernel buffer buf; returns the number written,
- * or -1 on a bad descriptor or a vnode that cannot be written. */
+ * or -1 on a bad descriptor, a descriptor opened for reading only, or a
+ * vnode that cannot be written. */
 int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n);
 
 /* Closes the descriptor (the description when that was its last one).

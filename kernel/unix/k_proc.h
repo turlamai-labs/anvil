@@ -61,11 +61,33 @@ uint32_t k_proc_ticks(void);
  * until the scheduler's next turn. */
 #define K_SYS_TICKS 14u
 #define K_SYS_YIELD 15u
-/* Files (k_file.h): a path and three descriptors' worth of operations. */
+/* Files (k_file.h): a path, flags and three descriptors' worth of
+ * operations. */
 #define K_SYS_OPEN 20u
 #define K_SYS_READ 21u
 #define K_SYS_WRITE 22u
 #define K_SYS_CLOSE 23u
+/* dup (k_file.h). */
+#define K_SYS_DUP 24u
+/* A pipe's two descriptors, written to a0 (an int[2] in the program);
+ * k_pipe.h. */
+#define K_SYS_PIPE 28u
+/* The kernel's tick is K_PROC_TICKS_PER_SECOND ticks; sleep (a0 ticks)
+ * blocks the process until the tick comes round. */
+#define K_SYS_SLEEP 25u
+/* Anonymous memory (a0 bytes) at the process's next free address, zeroed;
+ * 0 on failure. */
+#define K_SYS_MMAP 26u
+/* A thread (a process in the caller's address space) started at a0 with
+ * a1 and a2 in r0 and r1; returns its id, which wait collects. */
+#define K_SYS_THREAD 27u
+#define K_PROC_TICKS_PER_SECOND 10u
+
+/* Where a process's anonymous memory starts and where thread stacks do;
+ * each grows upward, one allocation after the other. */
+#define K_PROC_MMAP_VA 0x30000000u
+#define K_PROC_THREAD_STACK_VA 0x40000000u
+#define K_PROC_THREAD_STACK_PAGES 4u
 
 /* The one stack every process starts with: this many pages at this user
  * address (64 KB); the program runs with sp at its top. */
@@ -94,7 +116,7 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted);
  * yield and wait (for a child that still runs) do not return to the
  * caller: they suspend the process and the scheduler's loop continues
  * (hal_user_resume). */
-bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result);
+bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result);
 
 /* The running process (K_PID_NONE outside k_proc_run). */
 k_pid k_proc_current(void);

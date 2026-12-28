@@ -294,6 +294,17 @@ void hal_mmu_user_table_clear(uint32_t *table)
     l2_free_all(table);
 }
 
+void hal_mmu_user_unmap(uint32_t *table, uintptr_t va, size_t size)
+{
+    check_user_va(va);
+    for (uintptr_t off = 0; off < size; off += HAL_MMU_PAGE) {
+        int i = l2_index(table[(va + off) >> 20]);
+        if (i >= 0) {
+            s_l2[i][((va + off) >> 12) & 0xFFu] = 0u;
+        }
+    }
+}
+
 void hal_mmu_tlb_flush(void)
 {
     arm_a_tlb_flush();

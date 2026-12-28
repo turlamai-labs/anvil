@@ -82,7 +82,7 @@
              "kernel/unix/k_thread.c" "kernel/unix/k_elf.c" "kernel/unix/k_proc.c"
              "kernel/unix/k_dev.c" "kernel/unix/k_console.c" "kernel/unix/k_vfs.c"
              "kernel/unix/k_file.c" "kernel/unix/k_user.c" "kernel/unix/k_romfs.c"
-             "kernel/unix/k_page.c" "kernel/unix/k_ramfs.c"
+             "kernel/unix/k_page.c" "kernel/unix/k_ramfs.c" "kernel/unix/k_pipe.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "examples/unix/main.c"
              "boards/virt/board.c")
@@ -121,6 +121,7 @@
              "hello from the parent again"
              "hello from the child again"
              "[unix  ] proc 2 (user_hello) exited with code 7"
+             "[unix  ] proc 2 reaped"
              "hello again from the parent"
              "[unix  ] proc 1 (user_hello) exited with code 7"
              "[unix  ] proc 1 reaped"
@@ -152,6 +153,20 @@
              "[unix  ] user reports 1611"
              "[unix  ] proc 1 (user_hello) exited with code 7"
              "[unix  ] kmain: process 1 gone with code 7"
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
+             "posix: dup, pipe, mmap, pthread"
+             "pipe: ping"
+             "[unix  ] proc 1 (user_hello): thread 2 at 0x"
+             "[unix  ] proc 1 (user_hello): thread 3 at 0x"
+             "[unix  ] proc 2 (user_hello) exited with code 0"
+             "[unix  ] proc 2 reaped"
+             "[unix  ] proc 3 (user_hello) exited with code 0"
+             "[unix  ] proc 3 reaped"
+             "thread: 2"
+             "[unix  ] user reports 425140"
+             "[unix  ] proc 1 (user_hello) exited with code 8"
+             "[unix  ] proc 1 reaped"
+             "[unix  ] kmain: process 1 gone with code 8"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
@@ -243,6 +258,9 @@
     [(under "boards/") (list "boards/" "hal/" "lib/")]
     [(under "examples/") (list "examples/" "kernel/" "hal/" "boards/" "lib/" "compat/")]
     [(under "compat/freertos/") (list "compat/freertos/" "kernel/" "hal/hal.h" "lib/")]
+    ;; The POSIX layer is user code: it wraps the user-mode entry (hal/user.h)
+    ;; and the kernel's call numbers, and includes itself by its POSIX names.
+    [(under "compat/posix/") (list "compat/" "kernel/" "hal/" "lib/")]
     [(under "compat/") (list "compat/" "kernel/" "hal/hal.h" "lib/")]
     [(under "lib/") (list "lib/")]
     [else (list)]))
@@ -286,6 +304,11 @@
          (not (or (set-member? std-headers h)
                   (and (string=? h "kernel/rtos/k_wait.h")
                        (string-prefix? rel "kernel/rtos/"))
+                  ;; A POSIX header of the layer (<unistd.h>, <pthread.h>,
+                  ;; <sys/mman.h>): a program or the layer itself includes it
+                  ;; by its POSIX name, which says nothing of where it is.
+                  (and (or (string-prefix? rel "compat/posix/") (string-prefix? rel "examples/"))
+                       (file-exists? (build-path repo-root "compat/posix" h)))
                   (ormap (lambda (pre) (string-prefix? h pre)) allowed)))]
         [else #f]))
     (when bad?
@@ -325,7 +348,8 @@
   (define obj (build-path out (string-append stem ".user.o")))
   (define elf (build-path out (string-append stem ".elf")))
   (run (gcc) (append (source-flags p src)
-                     (list "-c" (path->string (build-path repo-root src))
+                     (list "-I" (path->string (build-path repo-root "compat/posix"))
+                           "-c" (path->string (build-path repo-root src))
                            "-o" (path->string obj))))
   (run (gcc)
        (append (list (path->string obj)

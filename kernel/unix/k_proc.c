@@ -19,31 +19,58 @@
 typedef enum {
     K_PROC_FREE,
     K_PROC_RUNNING,   /* may be run by the scheduler */
-    K_PROC_BLOCKED,   /* in wait for a child that has not exited */
+    K_PROC_BLOCKED,   /* in wait for a child that has not exited, or asleep */
     K_PROC_ZOMBIE,    /* exited, not reaped by its parent yet */
 } k_proc_state;
+
+/* An address space: a level-1 table and a count of the processes that
+ * run in it. A process of its own counts one; a thread (k_proc_thread)
+ * runs in its creator's space, which counts one more, so the pages are
+ * given back when the last of them exits, not before. */
+struct k_space {
+    uint32_t table[HAL_MMU_L1_ENTRIES] __attribute__((aligned(HAL_MMU_L1_ALIGN)));
+    uint32_t refs;
+    uint32_t mmap_next;   /* where the next anonymous mapping goes */
+    uint32_t stack_next;  /* where the next thread stack goes */
+};
 
 struct k_proc {
     const char *name;
     k_proc_state state;
     k_pid parent;
-    k_pid waiting;   /* the child a BLOCKED process waits for */
+    k_pid waiting;        /* the child a BLOCKED process waits for */
+    uint32_t wake_tick;   /* 0: not asleep; else the tick sleep ends at */
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
+    uint32_t thread_stack; /* a thread: where its stack pages are mapped (0 otherwise) */
+    struct k_space *space;
     /* Where the program resumes: written at spawn and exec for a program
      * that never ran, taken at fork for the child, and taken at every
      * switch since: yield, blocking wait, preemption. */
     hal_user_ctx ctx;
-    uint32_t table[HAL_MMU_L1_ENTRIES] __attribute__((aligned(HAL_MMU_L1_ALIGN)));
 };
 
 static struct k_proc s_procs[K_MAX_PROCS];
+static struct k_space s_spaces[K_MAX_PROCS];
 static k_pid s_current = K_PID_NONE;
 static k_pid s_last_run = K_PID_NONE;   /* the scheduler's round-robin mark */
 /* Ticks since the running process got the CPU, and since boot. */
 static uint32_t s_slice_ticks;
 static uint32_t s_ticks_total;
+
+static struct k_space *space_alloc(void)
+{
+    for (uint32_t i = 0; i < K_MAX_PROCS; i++) {
+        if (s_spaces[i].refs == 0u) {
+            s_spaces[i].refs = 1u;
+            s_spaces[i].mmap_next = K_PROC_MMAP_VA;
+            s_spaces[i].stack_next = K_PROC_THREAD_STACK_VA;
+            return &s_spaces[i];
+        }
+    }
+    hal_panic("k_proc: out of address spaces");
+}
 
 /* Pages --------------------------------------------------------------------
  *
@@ -112,16 +139,30 @@ static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t fi
 
 /* spawn -------------------------------------------------------------------- */
 
+/* Maps `pages` zeroed pages at the space's next free mapping address,
+ * which moves up by them; returns the first address. This is mmap with
+ * nothing mapped from a file: anonymous memory, a program's heap. */
+uint32_t k_proc_space_map(struct k_space *space, uint32_t pages)
+{
+    uint32_t va = space->mmap_next;
+    for (uint32_t i = 0; i < pages; i++) {
+        hal_mmu_user_map(space->table, va + i * K_PAGE, k_page_alloc(), K_PAGE);
+    }
+    space->mmap_next += pages * K_PAGE;
+    return va;
+}
+
 /* Loads the ELF the vnode holds into the process's fresh table, with the
  * stack pages mapped first; the entry is in *entry. */
 static bool proc_load(struct k_proc *p, const k_vnode *file, uint32_t *entry)
 {
+    uint32_t *table = p->space->table;
     for (uint32_t i = 0; i < K_PROC_STACK_PAGES; i++) {
-        hal_mmu_user_map(p->table, K_PROC_STACK_VA + i * K_PAGE, k_page_alloc(), K_PAGE);
+        hal_mmu_user_map(table, K_PROC_STACK_VA + i * K_PAGE, k_page_alloc(), K_PAGE);
     }
     k_elf_info info;
-    if (!k_elf_load(file->data, file->size, load_segment, p->table, &info)) {
-        table_release(p->table);
+    if (!k_elf_load(file->data, file->size, load_segment, table, &info)) {
+        table_release(table);
         return false;
     }
     *entry = info.entry;
@@ -140,9 +181,32 @@ static void ctx_start(hal_user_ctx *ctx, uint32_t entry, uint32_t arg)
     ctx->cpsr = 0x10u | ((entry & 1u) ? 0x20u : 0u);
 }
 
+/* The registers a thread starts with: a0 and a1 in r0 and r1, sp at the
+ * top of the stack the kernel mapped for it. */
+static void ctx_thread(hal_user_ctx *ctx, uint32_t entry, uint32_t a0, uint32_t a1, uint32_t sp)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->r0 = a0;
+    ctx->r1 = a1;
+    ctx->sp_usr = sp;
+    ctx->pc = entry & ~1u;
+    ctx->cpsr = 0x10u | ((entry & 1u) ? 0x20u : 0u);
+}
+
 static struct k_proc *proc_slot(k_pid pid)
 {
     return (pid > 0u && pid < K_MAX_PROCS) ? &s_procs[pid] : NULL;
+}
+
+/* A free process slot, or K_PID_NONE when the table is full. */
+static k_pid proc_slot_free(void)
+{
+    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+        if (s_procs[i].state == K_PROC_FREE) {
+            return i;
+        }
+    }
+    return K_PID_NONE;
 }
 
 k_pid k_proc_spawn(const char *path, uint32_t arg)
@@ -154,27 +218,24 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
         k_printf("k_proc: %s is not a program\n", path);
         return K_PID_NONE;
     }
-    k_pid pid = K_PID_NONE;
-    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
-        if (s_procs[i].state == K_PROC_FREE) {
-            pid = i;
-            break;
-        }
-    }
+    k_pid pid = proc_slot_free();
     if (pid == K_PID_NONE) {
         k_printf("k_proc: table full, %s not started\n", path);
         return K_PID_NONE;
     }
     struct k_proc *p = &s_procs[pid];
+    p->space = space_alloc();
     uint32_t entry = 0u;
     if (!proc_load(p, &file, &entry)) {
+        p->space->refs = 0u;
         return K_PID_NONE;
     }
     p->name = file.name;
     p->state = K_PROC_RUNNING;
     p->parent = K_PID_NONE;
     p->waiting = K_PID_NONE;
-    p->arg = arg;
+    p->wake_tick = 0u;
+    p->thread_stack = 0u;
     ctx_start(&p->ctx, entry, arg);
     k_printf("[unix  ] proc %" PRIu32 " (%s): %s, %" PRIu32 " bytes, entry %#" PRIx32 "\n",
              (uint32_t)pid, p->name, path, file.size, entry);
@@ -213,12 +274,28 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
     for (;;) {
         k_pid next = pick_next();
         if (next == K_PID_NONE) {
+            /* Nothing can run. A process asleep until a tick keeps the
+             * loop alive: the next tick wakes it (k_proc_tick) and it
+             * is RUNNING then. */
+            bool asleep = false;
+            for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+                asleep = asleep || (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u);
+            }
+            if (asleep) {
+                s_current = K_PID_NONE;
+                /* A system call runs with interrupts masked (the SVC
+                 * entry masked them); the tick that wakes the sleeper
+                 * must be let in, or the wait never ends. */
+                hal_irq_enable();
+                hal_wait_for_interrupt();
+                continue;
+            }
             break;
         }
         struct k_proc *p = &s_procs[next];
         s_current = next;
         s_slice_ticks = 0u;
-        hal_mmu_user_switch(p->table);
+        hal_mmu_user_switch(p->space->table);
         /* A local: the process that stops is the one that was running. */
         uint32_t code = 0;
         int rc = hal_user_enter_ctx(&p->ctx, &code);
@@ -234,12 +311,17 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
         k_file_exit(next);
         k_printf("[unix  ] proc %" PRIu32 " (%s) %s with code %" PRIu32 "\n", (uint32_t)next,
                  p->name, p->faulted ? "stopped by the kernel" : "exited", p->exit_code);
-        /* A parent blocked in wait for this one wakes with the code. */
+        /* A parent blocked in wait for this one wakes with the code. The
+         * wait does not run again (hal_user_resume does not return into
+         * the call that suspended), so the child is reaped here and now:
+         * the parent has its code, and the slot, the pages and the
+         * open files are given back while the kernel is here. */
         struct k_proc *parent = proc_slot(p->parent);
         if (parent && parent->state == K_PROC_BLOCKED && parent->waiting == next) {
             parent->ctx.r0 = code;
             parent->state = K_PROC_RUNNING;
             parent->waiting = K_PID_NONE;
+            k_proc_reap(next);
         }
         s_current = K_PID_NONE;
     }
@@ -265,12 +347,21 @@ static k_pid pick_next(void)
     return K_PID_NONE;
 }
 
-/* The kernel's tick: counts the slice of the process that runs. Called
- * from the tick interrupt, also while a program runs. */
+/* The kernel's tick: counts the slice of the process that runs, and
+ * wakes the processes whose sleep is over (K_SYS_SLEEP). Called from
+ * the tick interrupt, also while a program runs; waking is one write,
+ * the scheduler's loop does the rest. */
 void k_proc_tick(void)
 {
     s_slice_ticks++;
     s_ticks_total++;
+    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+        if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u &&
+            s_ticks_total >= s_procs[i].wake_tick) {
+            s_procs[i].wake_tick = 0u;
+            s_procs[i].state = K_PROC_RUNNING;
+        }
+    }
 }
 
 uint32_t k_proc_ticks(void)
@@ -315,7 +406,7 @@ bool hal_user_fault(uint32_t far, bool write)
     }
     uintptr_t va = far & ~(HAL_MMU_PAGE - 1u), pa;
     bool writable;
-    if (!hal_mmu_user_page(cur->table, va, &pa, &writable) || writable || !k_page_in_arena(pa)) {
+    if (!hal_mmu_user_page(cur->space->table, va, &pa, &writable) || writable || !k_page_in_arena(pa)) {
         return false;
     }
     uint32_t refs = k_page_refs(pa);
@@ -323,7 +414,7 @@ bool hal_user_fault(uint32_t far, bool write)
         /* Only this table maps the page now: the other side copied and
          * let it go, leaving this entry read-only. The page is the
          * writer's own; nothing to copy, the entry is made writable. */
-        hal_mmu_user_protect(cur->table, va, HAL_MMU_PAGE, true);
+        hal_mmu_user_protect(cur->space->table, va, HAL_MMU_PAGE, true);
         hal_mmu_tlb_flush();
         return true;
     }
@@ -335,7 +426,7 @@ bool hal_user_fault(uint32_t far, bool write)
     uint32_t own = k_page_alloc();
     memcpy(kernel_va(own), kernel_va((uint32_t)pa), K_PAGE);
     k_page_release((uint32_t)pa);
-    hal_mmu_user_map(cur->table, va, own, HAL_MMU_PAGE);
+    hal_mmu_user_map(cur->space->table, va, own, HAL_MMU_PAGE);
     hal_mmu_tlb_flush();
     k_printf("[unix  ] proc %" PRIu32 " (%s): copy on write at %#" PRIx32 "\n", (uint32_t)s_current,
              cur->name, (uint32_t)va);
@@ -344,7 +435,7 @@ bool hal_user_fault(uint32_t far, bool write)
 
 /* fork, wait, yield --------------------------------------------------------- */
 
-bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
+bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result)
 {
     struct k_proc *cur = proc_slot(s_current);
     switch (nr) {
@@ -370,7 +461,9 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         }
         if (child->state != K_PROC_ZOMBIE) {
             /* Nothing to collect yet: the parent sleeps until the child
-             * exits and the scheduler wakes it with the code in r0. */
+             * exits, and the scheduler's loop wakes it with the code in
+             * r0 and reaps the child there (k_proc_run); the lines below
+             * run only for a child that has exited already. */
             cur->waiting = pid;
             cur->state = K_PROC_BLOCKED;
             suspend_current();
@@ -379,23 +472,82 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         k_proc_reap(pid);
         return true;
     }
+    case K_SYS_SLEEP: {
+        /* Asleep for a0 ticks: BLOCKED with nothing to wait for but the
+         * tick (k_proc_tick wakes it); sleep's result is 0. */
+        if (cur && a0 != 0u) {
+            cur->waiting = K_PID_NONE;
+            cur->wake_tick = s_ticks_total + a0;
+            cur->state = K_PROC_BLOCKED;
+            suspend_current();
+        }
+        *result = 0;
+        return true;
+    }
+    case K_SYS_MMAP: {
+        /* Anonymous memory: a0 bytes, rounded up to pages, zeroed, at
+         * the space's next free address; 0 when the length is 0. */
+        uint32_t pages = (a0 + K_PAGE - 1u) / K_PAGE;
+        *result = (cur && pages != 0u) ? k_proc_space_map(cur->space, pages) : 0u;
+        return true;
+    }
+    case K_SYS_THREAD: {
+        /* A thread: a process in the caller's address space (the same
+         * table, so the same memory), with a stack of its own mapped at
+         * the space's next thread-stack address, started at a0 with a1
+         * and a2 in r0 and r1. It is scheduled like any process, its
+         * parent is the caller (wait collects it), and the pages are
+         * the space's, given back when the last process in the space
+         * exits. */
+        if (!cur) {
+            hal_panic("k_proc: thread outside k_proc_run");
+        }
+        k_pid pid = proc_slot_free();
+        if (pid == K_PID_NONE) {
+            *result = (uint32_t)-1;
+            return true;
+        }
+        struct k_proc *t = &s_procs[pid];
+        struct k_space *space = cur->space;
+        uint32_t stack = space->stack_next;
+        for (uint32_t i = 0; i < K_PROC_THREAD_STACK_PAGES; i++) {
+            hal_mmu_user_map(space->table, stack + i * K_PAGE, k_page_alloc(), K_PAGE);
+        }
+        space->stack_next += K_PROC_THREAD_STACK_PAGES * K_PAGE;
+        space->refs++;
+        t->space = space;
+        t->thread_stack = stack;
+        t->name = cur->name;
+        t->state = K_PROC_RUNNING;
+        t->parent = s_current;
+        t->waiting = K_PID_NONE;
+        t->wake_tick = 0u;
+        t->arg = a1;
+        t->exit_code = 0u;
+        t->faulted = false;
+        ctx_thread(&t->ctx, a0, a1, a2, stack + K_PROC_THREAD_STACK_PAGES * K_PAGE);
+        /* The table the CPU uses changed: the stack is mapped in it. */
+        hal_mmu_tlb_flush();
+        /* Threads share the open files, as fork does (a copy of the
+         * descriptors, each shared). */
+        k_file_fork(s_current, pid);
+        k_printf("[unix  ] proc %" PRIu32 " (%s): thread %" PRIu32 " at %#" PRIx32 "\n",
+                 (uint32_t)s_current, cur->name, (uint32_t)pid, a0);
+        *result = pid;
+        return true;
+    }
     case K_SYS_FORK: {
         if (!cur) {
             hal_panic("k_proc: fork outside k_proc_run");
         }
-        k_pid pid = K_PID_NONE;
-        for (k_pid i = 1; i < K_MAX_PROCS; i++) {
-            if (s_procs[i].state == K_PROC_FREE) {
-                pid = i;
-                break;
-            }
-        }
+        k_pid pid = proc_slot_free();
         if (pid == K_PID_NONE) {
             *result = (uint32_t)-1;
             return true;
         }
         struct k_proc *child = &s_procs[pid];
-        memset(child->table, 0, sizeof(child->table));
+        child->space = space_alloc();
+        memset(child->space->table, 0, sizeof(child->space->table));
         /* Copy on write: the child maps the parent's pages, the same
          * physical memory, and both tables mark them read-only in user
          * mode. The first write from either side faults (hal_user_fault,
@@ -403,11 +555,11 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
          * writes, is never copied at all. */
         uintptr_t va = 0u, pa;
         bool writable;
-        while (hal_mmu_user_next_page(cur->table, &va, &pa, &writable)) {
-            hal_mmu_user_map(child->table, va, pa, HAL_MMU_PAGE);
-            hal_mmu_user_protect(child->table, va, HAL_MMU_PAGE, false);
+        while (hal_mmu_user_next_page(cur->space->table, &va, &pa, &writable)) {
+            hal_mmu_user_map(child->space->table, va, pa, HAL_MMU_PAGE);
+            hal_mmu_user_protect(child->space->table, va, HAL_MMU_PAGE, false);
             if (writable) {
-                hal_mmu_user_protect(cur->table, va, HAL_MMU_PAGE, false);
+                hal_mmu_user_protect(cur->space->table, va, HAL_MMU_PAGE, false);
             }
             k_page_share((uint32_t)pa);
             va += HAL_MMU_PAGE;
@@ -453,7 +605,31 @@ void k_proc_reap(k_pid pid)
         return;
     }
     k_printf("[unix  ] proc %" PRIu32 " reaped\n", (uint32_t)pid);
-    table_release(p->table);
+    if (p->thread_stack != 0u) {
+        /* A thread: only its stack is its own. The space stays for the
+         * processes still in it. */
+        for (uint32_t i = 0; i < K_PROC_THREAD_STACK_PAGES; i++) {
+            uintptr_t va = p->thread_stack + i * K_PAGE, pa;
+            bool writable;
+            if (hal_mmu_user_page(p->space->table, va, &pa, &writable)) {
+                k_page_release((uint32_t)pa);
+            }
+            hal_mmu_user_unmap(p->space->table, va, K_PAGE);
+        }
+        /* The table may be the one the CPU uses (a sibling thread was
+         * running): forget the mapping. */
+        hal_mmu_tlb_flush();
+        p->thread_stack = 0u;
+        p->space->refs--;
+    } else if (p->space->refs > 1u) {
+        /* Others still run in the space (threads of a process that
+         * exited first): the memory is theirs. */
+        p->space->refs--;
+    } else {
+        table_release(p->space->table);
+        p->space->refs = 0u;
+    }
+    p->space = NULL;
     p->state = K_PROC_FREE;
     p->name = NULL;
 }
@@ -462,13 +638,14 @@ int k_proc_exec(const char *path, uint32_t arg)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
-    if (!cur || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE || file.data == NULL ||
-        !k_elf_check(file.data, file.size, NULL)) {
+    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE ||
+        file.data == NULL || !k_elf_check(file.data, file.size, NULL)) {
+        /* A thread does not exec: its image is not its own to replace. */
         return -1;
     }
     /* The old image is gone only once the new one is known to be an ELF:
      * a failed exec leaves the calling program running, as in Unix. */
-    table_release(cur->table);
+    table_release(cur->space->table);
     uint32_t entry = 0u;
     if (!proc_load(cur, &file, &entry)) {
         hal_panic("k_proc: exec %s: the ELF checked but did not load", path);

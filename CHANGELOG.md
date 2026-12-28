@@ -7,6 +7,17 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: the POSIX layer (compat/posix: unistd.h, fcntl.h, pthread.h,
+  sys/mman.h), static inline calls on the system calls: open, read,
+  write, close, dup, pipe, fork, waitpid, getpid, sleep, mmap,
+  pthread_create, pthread_join, pthread_exit. New in the kernel for
+  it: dup (k_file_dup), pipes as file vnodes over a ring of bytes
+  (k_pipe.c, not blocking), sleep with a tick to wake on, mmap of
+  zeroed pages at the address space's next free address, and
+  threads: processes that share one address space (k_space), each
+  with its own stack; exec is refused for a thread. The lesson's
+  seventh run uses all of them. Manual chapter "Unix: the POSIX
+  layer"; Milestone 8 (5) done.
 - Unix: a writable RAM file system (kernel/unix/k_ramfs.c, at
   /tmp): flat, eight files of up to eight pages. A file vnode now
   reads and writes through functions (k_vfs_read_fn, k_vfs_write_fn;

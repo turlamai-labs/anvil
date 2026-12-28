@@ -18,6 +18,7 @@ struct k_file {
     bool used;
     uint32_t pos;   /* files only: where the next read starts */
     uint32_t refs; /* descriptors referring to this description */
+    uint32_t flags; /* K_OPEN_*: what the descriptors may do with it */
 };
 
 static struct k_file s_open[K_OPEN_MAX];
@@ -36,12 +37,47 @@ static struct k_file *desc_get(k_pid pid, int fd)
     return s_fds[pid][fd];
 }
 
+static int fd_free(k_pid pid)
+{
+    for (int i = 0; (uint32_t)i < K_MAX_FDS; i++) {
+        if (s_fds[pid][i] == NULL) {
+            return i;
+        }
+    }
+    return K_FD_NONE;
+}
+
 static void desc_put(struct k_file *f)
 {
     f->refs--;
     if (f->refs == 0u) {
         f->used = false;
     }
+}
+
+int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags)
+{
+    if (!pid_ok(pid)) {
+        return K_FD_NONE;
+    }
+    int fd = fd_free(pid);
+    struct k_file *f = NULL;
+    for (unsigned i = 0; fd != K_FD_NONE && i < K_OPEN_MAX; i++) {
+        if (!s_open[i].used) {
+            f = &s_open[i];
+            break;
+        }
+    }
+    if (f == NULL) {
+        return K_FD_NONE;
+    }
+    f->vnode = *vnode;
+    f->used = true;
+    f->pos = 0u;
+    f->refs = 1u;
+    f->flags = flags;
+    s_fds[pid][fd] = f;
+    return fd;
 }
 
 int k_file_open(k_pid pid, const char *path, uint32_t flags)
@@ -55,35 +91,28 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
             return K_FD_NONE;
         }
     }
-    int fd = K_FD_NONE;
-    for (int i = 0; (uint32_t)i < K_MAX_FDS; i++) {
-        if (s_fds[pid][i] == NULL) {
-            fd = i;
-            break;
-        }
-    }
-    struct k_file *f = NULL;
-    for (unsigned i = 0; fd != K_FD_NONE && i < K_OPEN_MAX; i++) {
-        if (!s_open[i].used) {
-            f = &s_open[i];
-            break;
-        }
-    }
+    return k_file_open_vnode(pid, &vnode, flags);
+}
+
+int k_file_dup(k_pid pid, int fd)
+{
+    struct k_file *f = desc_get(pid, fd);
     if (f == NULL) {
         return K_FD_NONE;
     }
-    f->vnode = vnode;
-    f->used = true;
-    f->pos = 0u;
-    f->refs = 1u;
-    s_fds[pid][fd] = f;
-    return fd;
+    int copy = fd_free(pid);
+    if (copy == K_FD_NONE) {
+        return K_FD_NONE;
+    }
+    f->refs++;
+    s_fds[pid][copy] = f;
+    return copy;
 }
 
 int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
 {
     struct k_file *f = desc_get(pid, fd);
-    if (f == NULL) {
+    if (f == NULL || (f->flags & K_OPEN_WRONLY) == K_OPEN_WRONLY) {
         return -1;
     }
     if (f->vnode.kind == K_VNODE_DEV) {
@@ -120,8 +149,8 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
 int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
 {
     struct k_file *f = desc_get(pid, fd);
-    if (f == NULL) {
-        return -1;
+    if (f == NULL || (f->flags & (K_OPEN_WRONLY | K_OPEN_RDWR)) == 0u) {
+        return -1;   /* bad, or opened for reading only */
     }
     if (f->vnode.kind == K_VNODE_DEV) {
         return f->vnode.dev->write == NULL ? -1 : (int)f->vnode.dev->write(buf, n);

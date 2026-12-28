@@ -44,6 +44,7 @@
 #include <hal/mmu.h>
 #include <kernel/unix/k_console.h>
 #include <kernel/unix/k_file.h>
+#include <kernel/unix/k_pipe.h>
 #include <kernel/unix/k_proc.h>
 #include <kernel/unix/k_ramfs.h>
 #include <kernel/unix/k_romfs.h>
@@ -124,7 +125,7 @@ static uint32_t sys_read_write(uint32_t fd, uint32_t buf, uint32_t n, bool write
 uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
 {
     uint32_t result;
-    if (k_proc_syscall(nr, a0, &result)) {
+    if (k_proc_syscall(nr, a0, a1, a2, &result)) {
         return result;
     }
     switch (nr) {
@@ -141,6 +142,30 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         return sys_read_write(a0, a1, a2, true);
     case K_SYS_CLOSE:
         return (uint32_t)k_file_close(k_proc_current(), (int)a0);
+    case K_SYS_DUP:
+        return (uint32_t)k_file_dup(k_proc_current(), (int)a0);
+    case K_SYS_PIPE: {
+        /* The two ends, as two descriptors in a0 (an int[2] in the
+         * program), made from vnodes the kernel holds (k_pipe.c). */
+        k_vnode rd, wr;
+        if (!k_pipe_create(&rd, &wr)) {
+            return (uint32_t)-1;
+        }
+        int r = k_file_open_vnode(k_proc_current(), &rd, K_OPEN_RDONLY);
+        int w = k_file_open_vnode(k_proc_current(), &wr, K_OPEN_WRONLY);
+        if (r == K_FD_NONE || w == K_FD_NONE) {
+            if (r != K_FD_NONE) {
+                k_file_close(k_proc_current(), r);
+            }
+            if (w != K_FD_NONE) {
+                k_file_close(k_proc_current(), w);
+            }
+            return (uint32_t)-1;
+        }
+        int32_t fds[2] = {r, w};
+        k_user_out(a0, (const uint8_t *)fds, sizeof(fds));
+        return 0u;
+    }
     case K_SYS_EXEC: {
         static char exec_path[32];
         if (!k_user_str(exec_path, a0, sizeof(exec_path))) {
@@ -205,6 +230,14 @@ static void lesson_processes(void)
     k_proc_run(writer, &code, &faulted);
     k_proc_reap(writer);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)writer,
+             code);
+
+    /* One that uses the POSIX layer: dup, a pipe, anonymous memory, a
+     * thread in the same address space, and sleep (examples/unix, arg 7). */
+    k_pid posix = k_proc_spawn(PROGRAM, 7u);
+    k_proc_run(posix, &code, &faulted);
+    k_proc_reap(posix);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)posix,
              code);
 }
 
