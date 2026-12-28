@@ -25,3 +25,5 @@ void demo_event(void);
 void demo_pool(void);
 /* 7. the same kernel through the FreeRTOS API (compat/freertos) */
 void demo_freertos(void);
+/* 8. the same kernel through the AUTOSAR OS API (compat/autosar); starts the scheduler */
+__attribute__((noreturn)) void demo_autosar(void);

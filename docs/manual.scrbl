@@ -52,6 +52,9 @@ introduced.
  @item{@filepath{compat/freertos/}: the FreeRTOS names for everything
   above, one header and one source file each. Read it last, or first if
   you already know FreeRTOS.}
+ @item{@filepath{compat/autosar/}: the AUTOSAR OS (ISO 17356-3) names for
+  everything above, one concept per file. Read it after FreeRTOS; the
+  two together show what a legacy API costs and what it buys.}
 ]
 
 @subsection{Milestone 1: boot and the first context switch}
@@ -198,6 +201,85 @@ never run.
 @itemize[
  @item{@secref["guide-rtos-m3"] maps every FreeRTOS call to the anvil
   primitive it lands on and lists what the compat layer leaves out.}
+]
+
+@subsection[#:tag "guide-rtos-m4"]{RTOS: the same kernel through the AUTOSAR OS API}
+
+@filepath{compat/autosar/} is the second place where history is welcome,
+and it is a different kind of history. FreeRTOS is what people write;
+AUTOSAR OS (ISO 17356-3, OSEK with extensions) is what car makers
+certify. Its model is static to the point of being configured rather
+than programmed: tasks are declared, never created; a task runs once per
+activation; a basic task runs to completion, an extended task may wait
+for events; shared data is protected by resources with a priority
+ceiling; alarms on a counter activate tasks or set events. Every
+object is written the way a generator would write it, as a list
+expanded by X macros in the application's configuration.
+
+The demo @filepath{examples/rtos/demo_autosar.c} is one configuration
+block and three task bodies. It uses one-shot and periodic alarms, an
+ISR that sets an event, an extended task that waits twice, a resource
+and a spinlock. The mapping:
+
+@tabular[#:sep @hspace[2]
+         #:column-properties '(left left left)
+         #:row-properties '(((#:alignment left)))]{
+ @list[
+  @list[@elem{@bold{AUTOSAR service}} @elem{@bold{anvil call}} @elem{@bold{Where the difference lives}}]
+  @list[@elem{@racket[ActivateTask]} @elem{@racket[k_task_create]}
+        @elem{an activation is one kernel task over the declared stack; the stack is reused}]
+  @list[@elem{@racket[TerminateTask], @racket[ChainTask]} @elem{@racket[k_task_exit]}
+        @elem{the control block, not the kernel task, keeps the state}]
+  @list[@elem{@racket[WaitEvent], @racket[SetEvent]} @elem{@racket[k_event_wait], @racket[k_event_set]}
+        @elem{the bits stay set until @racket[ClearEvent]; only extended tasks may wait}]
+  @list[@elem{@racket[GetResource], @racket[ReleaseResource]} @elem{@racket[k_mutex_lock], @racket[k_mutex_unlock]}
+        @elem{priority inheritance instead of a configured ceiling; released in LIFO order}]
+  @list[@elem{@racket[SetRelAlarm], @racket[SetAbsAlarm], @racket[CancelAlarm]} @elem{a deadline walked from the tick hook}
+        @elem{expiry runs in interrupt context, as the standard puts it}]
+  @list[@elem{@racket[GetSpinlock], @racket[ReleaseSpinlock]} @elem{a short critical section}
+        @elem{one core: the spin degenerates; the deadlock checks are kept}]
+  @list[@elem{@racket[SuspendAllInterrupts], @racket[ResumeAllInterrupts]} @elem{@racket[hal_critical_enter]}
+        @elem{nesting counted by the compat layer}]
+  @list[@elem{@racket[StartOS]} @elem{@racket[k_start]} @elem{hooks, ISR table, autostarted alarms and tasks first}]
+ ]
+}
+
+What the standard specifies that this port does not reproduce, and
+why, is in @secref["guide-rtos-m4-gaps"]. The one rule a reader must
+take away is the call level: the standard sorts every service by where
+it may be called from (task, ISR level, hooks), and this port checks
+the task and ISR levels and returns @racket[E_OS_CALLLEVEL] or the
+standard's own error for the rest.
+
+@subsubsection[#:tag "guide-rtos-m4-gaps"]{What the port leaves out}
+
+@itemize[
+ @item{@bold{Schedule tables.} An alarm with a cycle covers the periodic
+  case; a schedule table is a list of such alarms on one timeline.}
+ @item{@bold{Multiple activations.} A task that is already ready, running
+  or waiting refuses a second @racket[ActivateTask] with
+  @racket[E_OS_LIMIT]. The standard allows a configured limit above one.}
+ @item{@bold{Priority ceilings.} The kernel's mutex inherits the
+  priority of its waiters, which needs no configuration and is never
+  wrong; the configured ceiling is stored and not used.}
+ @item{@bold{Category 1 interrupts and OS-application protection.} No
+  memory protection on this core, so @racket[SuspendOSInterrupts] is
+  the same as @racket[SuspendAllInterrupts].}
+ @item{@bold{Hooks that fire on every switch.} @racket[PreTaskHook] and
+  @racket[PostTaskHook] expand to nothing: the kernel has no switch
+  hook. @racket[StartupHook], @racket[ShutdownHook] and
+  @racket[ErrorHook] are weak definitions the application overrides.}
+ @item{@bold{A generated configuration.} The X-macro block stands in
+  for the generator. It is written by hand in the demo, and it is
+  short enough that a reader can see every object the OS will have.}
+]
+
+@subsection{Milestone 4: the AUTOSAR OS API on the same kernel}
+
+@itemize[
+ @item{@secref["guide-rtos-m4"] maps every AUTOSAR OS service to the
+  anvil primitive it lands on, and @secref["guide-rtos-m4-gaps"]
+  lists what the port leaves out and why.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -363,3 +445,143 @@ unlocks the mutex. From an ISR use the @racketid{FromISR} variants.}
 @defproc[(xEventGroupWaitBits [h event?] [bits exact-positive-integer?] [clear_on_exit boolean?]
 [wait_for_all boolean?] [timeout exact-nonnegative-integer?]) exact-nonnegative-integer?]{Waits
 for bits; returns the bits that satisfied the wait, 0 on timeout.}
+
+@section[#:tag "ref-autosar"]{AUTOSAR OS compatibility}
+
+The names and return codes follow ISO 17356-3; the types are the ones
+defined in @filepath{compat/autosar/Os.h} and
+@filepath{compat/autosar/Std_Types.h}. Every service returns a
+@racket[StatusType]: @racket[E_OK] or one of the standard's
+@racket[E_OS_*] codes. See @secref["guide-rtos-m4"] for the mapping.
+
+@subsection{Configuration}
+
+The configuration block is written in the application, in the order the
+generator would emit it: the object lists, then the object definitions,
+then the tables.
+
+@defform[(OS_TASK_DEF name prio extended? autostart?)]{Declares the
+control block, the stack and the body of a task. Lower @racket[prio] is
+higher priority, as in the kernel and as in the standard.}
+
+@defform[(TASK name body ...)]{Defines the body of a task declared with @racket[OS_TASK_DEF]. The body must end in
+@racket[TerminateTask] or @racket[ChainTask]; returning from it
+suspends the task.}
+
+@defform[(OS_DEFINE_TASKS list)]{Defines the task table from a list of
+task names. @racket[OS_TASK(name)] is the @racket[TaskType] of a task.}
+
+@defform[(OS_DEFINE_RESOURCES list)]{Defines the resource table from a
+list whose entries are @racket[(name ceiling)]. @racket[OS_RESOURCE(name)] is
+its @racket[ResourceType].}
+
+@defform[(OS_ALARM_ACTIVATE_TASK name task start cycle mode)]{Defines
+an alarm that activates @racket[task]. A @racket[mode] other than 0
+autostarts it in that application mode. @racket[OS_ALARM_SET_EVENT] and
+@racket[OS_ALARM_CALLBACK] define the other two kinds.}
+
+@defform[(OS_DEFINE_ALARMS list)]{Defines the alarm table.}
+
+@defform[(OS_DEFINE_SPINLOCKS list)]{Defines the spinlock table from a
+list whose entries are @racket[(name order)].}
+
+@defform[(ISR name body ...)]{Defines a category 2 interrupt handler.}
+
+@defform[(OS_DEFINE_ISRS list)]{Binds handlers to interrupt lines from
+a list whose entries are @racket[(name irq)].}
+
+@defform[(OS_TICKS ms)]{The number of ticks in @racket[ms] milliseconds;
+a constant expression.}
+
+@subsection{Tasks and events}
+
+@defproc[(ActivateTask [t task?]) status?]{Moves a suspended task to
+ready. A task that is not suspended yields @racket[E_OS_LIMIT].}
+
+@defproc[(TerminateTask) status?]{Ends the calling task's activation.}
+
+@defproc[(ChainTask [t task?]) status?]{Activates @racket[t] and
+terminates the caller.}
+
+@defproc[(Schedule) status?]{Yields the processor to a ready task of
+equal priority.}
+
+@defproc[(GetTaskID [t (or/c #f (box task?))]) status?]{Writes the
+calling task into @racket[t], or false outside any task.}
+
+@defproc[(GetTaskState [t task?] [state (box task-state?)]) status?]{Writes
+the state of @racket[t]. @racket[task-state?] is one of
+@racket[SUSPENDED], @racket[READY], @racket[RUNNING] and
+@racket[WAITING].}
+
+@defproc[(SetEvent [t task?] [mask exact-positive-integer?]) status?]{Sets
+bits in an extended task's event mask. From an ISR this is the call
+to use.}
+
+@defproc[(WaitEvent [mask exact-positive-integer?]) status?]{Blocks
+until any bit of @racket[mask] is set. The bits stay set. The caller
+must be an extended task holding no resource or spinlock.}
+
+@defproc[(GetEvent [t task?] [mask (box exact-nonnegative-integer?)]) status?]{Reads
+the event mask.}
+
+@defproc[(ClearEvent [mask exact-positive-integer?]) status?]{Clears
+bits of the caller's event mask.}
+
+@subsection{Resources, spinlocks, interrupts}
+
+@defproc[(GetResource [r resource?]) status?]{Takes a resource. The
+holder runs at the priority the kernel's inheritance gives it.}
+
+@defproc[(ReleaseResource [r resource?]) status?]{Releases the most
+recently taken resource.}
+
+@defproc[(GetSpinlock [s spinlock?]) status?]{Takes a spinlock in
+rising @racket[order].}
+
+@defproc[(TryToGetSpinlock [s spinlock?] [success (box spinlock-result?)]) status?]{Takes
+a spinlock without failing; @racket[success] says whether it was taken.}
+
+@defproc[(ReleaseSpinlock [s spinlock?]) status?]{Releases the most
+recently taken spinlock.}
+
+@defproc[(DisableAllInterrupts) void?]
+@defproc[(EnableAllInterrupts) void?]
+@defproc[(SuspendAllInterrupts) void?]
+@defproc[(ResumeAllInterrupts) void?]
+@defproc[(SuspendOSInterrupts) void?]
+@defproc[(ResumeOSInterrupts) void?]{Mask and restore. The
+@racketid{Suspend}/@racketid{Resume} pairs nest.}
+
+@subsection{Counters, alarms, start}
+
+@defproc[(SetRelAlarm [a alarm?] [increment exact-nonnegative-integer?]
+[cycle exact-nonnegative-integer?]) status?]{Arms @racket[a] to expire
+in @racket[increment] ticks and every @racket[cycle] ticks after that
+(0: once).}
+
+@defproc[(SetAbsAlarm [a alarm?] [start exact-nonnegative-integer?]
+[cycle exact-nonnegative-integer?]) status?]{Arms @racket[a] at an
+absolute tick.}
+
+@defproc[(CancelAlarm [a alarm?]) status?]{Disarms an armed alarm.}
+
+@defproc[(GetAlarm [a alarm?] [ticks (box exact-nonnegative-integer?)]) status?]{Ticks
+until the next expiry.}
+
+@defproc[(GetCounterValue [c counter?] [value (box exact-nonnegative-integer?)]) status?]{Reads
+the tick counter.}
+
+@defproc[(GetElapsedValue [c counter?] [value (box exact-nonnegative-integer?)]
+[elapsed (box exact-nonnegative-integer?)]) status?]{Ticks since
+@racket[value] was read, and reads it again.}
+
+@defproc[(StartOS [mode app-mode?]) void?]{Calls @racket[StartupHook],
+binds the ISR table, starts the autostarted alarms and tasks and
+starts the scheduler. Never returns.}
+
+@defproc[(ShutdownOS [error status?]) void?]{Calls @racket[ShutdownHook]
+and stops with interrupts masked.}
+
+@defproc[(GetActiveApplicationMode) app-mode?]{The mode passed to
+@racket[StartOS].}

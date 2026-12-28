@@ -50,12 +50,14 @@
              "examples/rtos/main.c"
              "examples/rtos/demo_sched.c" "examples/rtos/demo_isr.c" "examples/rtos/demo_mutex.c"
              "examples/rtos/demo_queue.c" "examples/rtos/demo_event.c" "examples/rtos/demo_pool.c"
-             "examples/rtos/demo_freertos.c"
+             "examples/rtos/demo_freertos.c" "examples/rtos/demo_autosar.c"
              "compat/freertos/FreeRTOS.c" "compat/freertos/task.c" "compat/freertos/queue.c"
              "compat/freertos/semphr.c" "compat/freertos/event_groups.c"
+             "compat/autosar/os_start.c" "compat/autosar/os_tasks.c" "compat/autosar/os_events.c"
+             "compat/autosar/os_resources.c" "compat/autosar/os_alarms.c"
+             "compat/autosar/os_spinlocks.c" "compat/autosar/os_interrupts.c"
              "boards/stm32f4/board.c")
            '("[fast  ] tick=" "[slow  ] iteration" "[worker] 50M iterations"
-             "starting scheduler"
              "[isr   ] semaphore from IRQ6, 0"
              "[mutex ] low holds" "[mutex ] low releases at prio=1" "[mutex ] high holds"
              "[queue ] got 10, queued=0" "[queue ] receive timed out"
@@ -64,7 +66,10 @@
              "[pool  ] allocated 4, free=0" "[pool  ] got block after wait, free=0"
              "[pool  ] freed 4, free=4"
              "[freertos] received 42 from queue" "[freertos] event bits=0x3"
-             "[freertos] mutex taken")))
+             "[freertos] mutex taken"
+             "[autosar ] init in mode 1" "[autosar ] cyclic 3"
+             "[autosar ] event 0x2 from ISR" "[autosar ] event 0x1 from cyclic task"
+             "[autosar ] resource released" "[autosar ] spinlock released")))
 
 (define unix-profile
   (profile "unix" "raspi2b" "cortex-a7"

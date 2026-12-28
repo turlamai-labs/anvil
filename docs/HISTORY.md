@@ -73,3 +73,42 @@ The FreeRTOS layer reproduces these and no others:
 
 It does not reproduce a recursive mutex: `xSemaphoreTake` on a mutex the
 caller holds panics, exactly as `k_mutex_lock` does.
+
+The AUTOSAR OS layer (`compat/autosar`) reproduces these and no others:
+
+- **Tasks that are declared, not created.** A task is a control block
+  and a stack written once in the configuration. Every activation makes
+  one kernel task run the body over that stack; the stack is reused.
+  Only one activation may be pending, where the standard allows a
+  configured limit above one.
+- **Basic and extended tasks.** Only an extended task may call
+  `WaitEvent`; a basic task that does gets `E_OS_ACCESS`, although
+  every control block here carries an event group anyway.
+- **Events that stay set.** `WaitEvent` returns when any bit of the mask
+  is set and leaves the bits alone; `ClearEvent` is a separate call,
+  and `SetEvent` to a suspended task is `E_OS_STATE`.
+- **Resources with a priority ceiling.** The ceiling is configured,
+  stored, and not used: the kernel's mutex inherits the priority of its
+  waiters, which needs no configuration. The rules that do not depend on
+  the ceiling are kept: release in reverse order, no double take, only
+  the owner releases.
+- **Alarms that expire in interrupt context.** The counter is the kernel
+  tick; the alarm list is walked from the tick hook. `IncrementCounter`
+  exists and does nothing, because the tick already counts.
+- **Spinlocks on one core.** The spin is a critical section, since a
+  spinning task would never let the holder run. The deadlock checks are
+  the point and are kept: a lock taken twice is
+  `E_OS_INTERFERENCE_DEADLOCK`, a lock taken out of order is
+  `E_OS_NESTING_DEADLOCK`.
+- **Three pairs of interrupt calls.** `SuspendOSInterrupts` is the same
+  as `SuspendAllInterrupts` here, because this port has no category 1
+  handler to leave running. The nesting of the `Suspend`/`Resume` pairs
+  is counted by the layer.
+- **Call levels.** Services that must not run at interrupt level return
+  `E_OS_CALLLEVEL`; services that must return the standard's own code
+  do, so that `ErrorHook` sees what a real OS would report.
+
+It does not implement schedule tables, OS-application protection, or
+the per-switch hooks `PreTaskHook` and `PostTaskHook` (the kernel has no
+switch hook; they expand to nothing). `StartupHook`, `ShutdownHook` and
+`ErrorHook` are weak definitions that an application overrides.

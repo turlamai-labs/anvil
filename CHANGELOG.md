@@ -7,6 +7,22 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- RTOS: `compat/autosar`, the AUTOSAR OS (ISO 17356-3) API on top of
+  the kernel: tasks declared with `OS_TASK_DEF`/`TASK` and activated,
+  terminated, chained; events for extended tasks; resources (kernel
+  priority inheritance behind the standard's ceiling); counters and
+  alarms (single-shot and periodic, expiring from the tick hook);
+  spinlocks with the standard's deadlock checks; the three
+  interrupt-control pairs; `StartOS`/`ShutdownOS` and the startup,
+  shutdown and error hooks. Configuration is an X-macro block written
+  the way a generator would emit it. No schedule tables, no multiple
+  activations, no per-switch hooks.
+- Kernel: `k_sched_set_tick_hook`, the one hook the kernel has; the
+  AUTOSAR layer runs its alarms from it.
+- Board: `BOARD_BUTTON_IRQ` (EXTI1) for a second ISR in the demos.
+- Manual: a milestone 4 chapter with the service-to-primitive mapping
+  table, the list of what the port leaves out and why, and the
+  reference for every service and configuration macro.
 - RTOS: `compat/freertos`, the FreeRTOS API on top of the kernel:
   `xTaskCreateStatic`, `vTaskDelay`, `vTaskDelete`, nested
   `taskENTER_CRITICAL`, `xQueueCreateStatic`/`xQueueSend`/`xQueueReceive`

@@ -32,7 +32,6 @@ void kmain(void)
     demo_event();
     demo_pool();
     demo_freertos();
+    demo_autosar();   /* never returns: calls StartOS, which starts the scheduler */
 
-    k_printf("starting scheduler\n");
-    k_start();
 }

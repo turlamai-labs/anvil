@@ -21,6 +21,12 @@ k_task *k_cur;
 
 static k_task *s_ready[K_PRIO_LEVELS];
 static uint32_t s_ticks;
+static void (*s_tick_hook)(void);
+
+void k_sched_set_tick_hook(void (*fn)(void))
+{
+    s_tick_hook = fn;
+}
 
 static void push_tail(k_task *t)
 {
@@ -86,6 +92,10 @@ void k_sched_tick(void)
         } else if (t->state == K_BLOCKED && t->wait_timed) {
             k_wait_timeout(t);
         }
+    }
+
+    if (s_tick_hook != NULL) {
+        s_tick_hook();
     }
 
     /* Time slicing: rotate the running task to the tail of its level. */

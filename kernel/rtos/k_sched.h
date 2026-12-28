@@ -37,6 +37,12 @@ void k_wait_timeout(k_task *t);
  * hal_tick_isr(), so interrupts are already masked. */
 void k_sched_tick(void);
 
+/* Registers a function the tick calls with interrupts masked, after the
+ * deadline pass and before time slicing. A compatibility layer uses it to
+ * run its own timer objects (alarms) in interrupt context. NULL removes
+ * the hook. */
+void k_sched_set_tick_hook(void (*fn)(void));
+
 /* Port callback from the context switch handler (PendSV on Cortex-M).
  * Receives the task being switched out (NULL on the first switch) and
  * returns the task to switch in. */

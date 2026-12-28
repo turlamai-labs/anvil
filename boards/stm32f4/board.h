@@ -75,3 +75,6 @@ typedef struct {
 
 /* NVIC line the demo uses for a software-pended interrupt (EXTI0). */
 #define BOARD_DEMO_IRQ 6
+/* A second line for the AUTOSAR demo's ISR (EXTI1), so that attaching
+ * it does not replace the handler of lesson 2. */
+#define BOARD_BUTTON_IRQ 7
