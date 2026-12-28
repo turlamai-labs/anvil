@@ -8,6 +8,7 @@
 #include <inttypes.h>
 
 #include <hal/arm-a/arm-a.h>
+#include <hal/gicv2.h>
 #include <hal/hal.h>
 
 bool hal_irq_enabled(void)
@@ -45,34 +46,55 @@ void hal_context_switch(void)
      * kernel threads). Nothing to request. */
 }
 
-bool hal_in_isr(void)
+static bool s_in_isr;
+
+/* Generic timer line: keeps the period, then hands the tick to the kernel. */
+static void timer_isr(void)
 {
-    /* Interrupt masking is the only mode the unix profile knows until the
-     * GIC driver arrives (M2); report thread mode. */
-    return false;
+    arm_a_timer_rearm(hal_tick_hz());
+    hal_tick_isr();
 }
 
-/* No interrupt controller driver yet; the GICv2 driver in M2 replaces these. */
+bool hal_in_isr(void)
+{
+    return s_in_isr;
+}
+
+/* External interrupt lines ----------------------------------------------- */
+
+/* On a Cortex-A the interrupt controller is a board device: the board says
+ * which one it has and where (hal_board_irq_init), and this file talks to
+ * it through the GIC driver. */
+
 void hal_irq_init(void)
 {
+    hal_board_irq_init();
+    /* The board started the generic timer in hal_board_init; its line is
+     * owned by the time base, exactly as SysTick is on Cortex-M. */
+    hal_gic_attach(ARM_A_TIMER_IRQ, timer_isr);
 }
 
 void hal_irq_attach(unsigned irq, void (*handler)(void))
 {
-    (void)irq;
-    (void)handler;
-    hal_panic("hal_irq_attach: no interrupt controller driver yet");
+    hal_gic_attach(irq, handler);
 }
 
 void hal_irq_pend(unsigned irq)
 {
-    (void)irq;
-    hal_panic("hal_irq_pend: no interrupt controller driver yet");
+    hal_gic_pend(irq);
 }
 
 void hal_wait_for_interrupt(void)
 {
     arm_a_wfi();
+}
+
+/* The IRQ vector lands here with the CPU's IRQ line masked. */
+void hal_irq_isr(void)
+{
+    s_in_isr = true;
+    hal_gic_dispatch();
+    s_in_isr = false;
 }
 
 static void fault(const char *kind, uint32_t lr, uint32_t spsr)
@@ -95,12 +117,7 @@ void hal_exc_dabt(uint32_t lr, uint32_t spsr)
     fault("data abort", lr, spsr);
 }
 
-/* The vectors pass (lr, spsr) in r0/r1; the HAL contract is void(void), the
- * board's interrupt controller driver may read them through its own asm. */
-__attribute__((weak)) void hal_irq_isr(void)
-{
-}
-
+/* The vectors pass (lr, spsr) in r0/r1; the HAL contract is void(void). */
 __attribute__((weak)) void hal_svc_isr(void)
 {
 }

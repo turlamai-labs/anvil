@@ -38,7 +38,13 @@ systems, the guide explains it in a "history" box.
   compatibility layer adds the twin names because its readers expect them.
 - **One vector per interrupt line.** On Cortex-M every external line enters
   the same C function and dispatches through a registered handler, so a
-  port needs no generated vector table.
+  port needs no generated vector table. On Cortex-A the GIC's acknowledge
+  register names the line, and a handler table dispatches on it.
+- **Board-private interrupt controllers.** The Cortex-A port speaks GICv2
+  only. A controller designed for one board (the BCM2836 of the Raspberry
+  Pi) would be a driver with nothing to carry over to the next board.
+- **Board-specific tick constants.** The Cortex-A tick is derived from
+  CNTFRQ at boot, not from a frequency compiled into the board file.
 
 ## Build system
 

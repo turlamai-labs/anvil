@@ -47,8 +47,14 @@ bool hal_in_isr(void);
 
 /* External interrupt lines ----------------------------------------------- */
 
-/* CPU-level priority of the switch and tick exceptions. Called once from
- * the board before any line is enabled. */
+/* Board: brings the interrupt controller up before any line is attached.
+ * On Cortex-A the controller is a board device (a GICv2 on the boards this
+ * kernel targets) and this tells the HAL where it is; hal_irq_init calls
+ * it. On Cortex-M the controller is the CPU's own and the port needs
+ * nothing from the board, so no Cortex-M board defines this. */
+void hal_board_irq_init(void);
+
+/* Initializes the interrupt controller through the board above. */
 void hal_irq_init(void);
 
 /* Routes an interrupt line to a handler and enables the line. The handler

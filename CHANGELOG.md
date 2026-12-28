@@ -7,6 +7,32 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: the Cortex-A interrupt path. `hal/gicv2.h` and
+  `hal/arm-a/gicv2.c` bring up a GICv2 (distributor and CPU interface),
+  route every line to core 0, keep one handler per INTID and pend
+  software-generated interrupts in software; `hal/arm-a/gtimer.c` drives
+  the tick from the ARM generic timer; `hal_irq_attach`, `hal_irq_pend`
+  and `hal_in_isr` now work on this profile through the same HAL
+  contract as on Cortex-M.
+- HAL: `hal_board_irq_init`, the board's hook for its interrupt
+  controller; `hal_irq_init` calls it on Cortex-A.
+- Unix: lesson 2, `examples/unix/main.c`: ticks from the generic timer
+  and an SGI pended from thread mode.
+- Manual: a milestone 2 chapter for the unix profile (what a GIC is,
+  the three files, the HAL contract, what the port leaves out) and the
+  reference entries for the new and changed HAL calls.
+
+### Changed
+
+- Unix: the QEMU machine is `virt` (`-cpu cortex-a7`), replacing
+  `raspi2b`; `boards/raspi2` is removed and `boards/virt` added (ADR
+  0002, amended).
+
+### Fixed
+
+- Cortex-A: the exception vector table was not 32-byte aligned, so VBAR
+  ignored its low bits and every exception entered the prefetch-abort
+  handler. Milestone 1 never took an exception and did not notice.
 - RTOS: `compat/autosar`, the AUTOSAR OS (ISO 17356-3) API on top of
   the kernel: tasks declared with `OS_TASK_DEF`/`TASK` and activated,
   terminated, chained; events for extended tasks; resources (kernel

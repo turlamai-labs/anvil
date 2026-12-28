@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * Linker script for the BCM2836 (QEMU raspi2b). QEMU loads the ELF at its
- * physical addresses and jumps to its entry point; RAM starts at 0x0 and the
- * kernel is placed at 0x8000, above the firmware's usual reserved area.
+ * Linker script for QEMU's `virt` machine (32-bit). RAM starts at
+ * 0x40000000; QEMU loads the ELF at its physical addresses and starts
+ * core 0 at the entry point, so the kernel sits at 0x40080000, where the
+ * device tree is not.
  */
 
 ENTRY(_start)
@@ -16,7 +17,7 @@ PHDRS
 
 SECTIONS
 {
-    . = 0x8000;
+    . = 0x40080000;
 
     .text : {
         KEEP(*(.text.boot))

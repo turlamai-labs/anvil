@@ -69,3 +69,51 @@ static inline void arm_a_sctlr_set(uint32_t v)
     __asm volatile("mcr p15, 0, %0, c1, c0, 0" ::"r"(v) : "memory");
     arm_a_isb();
 }
+
+/* Generic timer -------------------------------------------------------------
+ *
+ * Every ARMv7-A core has a free-running 64-bit counter driven by a fixed
+ * frequency (CNTFRQ) and a comparator: the timer interrupt fires when
+ * the counter minus the comparator reaches the value last written to
+ * TVAL. The virtual timer is used here, the one a hypervisor would also
+ * expose, because it is the one Linux uses on these boards. */
+
+/* PPI number of the virtual timer in the GIC. */
+#define ARM_A_TIMER_IRQ 27u
+
+/* Counter frequency in Hz, fixed by the board. */
+static inline uint32_t arm_a_cntfrq(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(r));
+    return r;
+}
+
+/* The 64-bit counter, as a 64-bit value. */
+static inline uint64_t arm_a_cntvct(void)
+{
+    uint32_t lo, hi;
+    __asm volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+/* Arms the virtual timer to fire `ticks` counter increments from now.
+ * The timer is periodic only because the handler calls this again.
+ * Register encodings (ARMv7-A, B4.1): CNTV_CTL is c14, c3, 1 and
+ * CNTV_TVAL is c14, c3, 0; the opc2 bit is the other way round from
+ * what one would guess. */
+static inline void arm_a_timer_arm(uint32_t ticks)
+{
+    __asm volatile("mcr p15, 0, %0, c14, c3, 0" ::"r"(ticks) : "memory");
+}
+
+static inline void arm_a_timer_enable(bool on)
+{
+    __asm volatile("mcr p15, 0, %0, c14, c3, 1" ::"r"(on ? 1u : 0u) : "memory");
+    arm_a_isb();
+}
+
+/* In hal/arm-a/gtimer.c: starts the periodic tick at `hz` and re-arms it
+ * from the handler. */
+void arm_a_timer_start(unsigned hz);
+void arm_a_timer_rearm(unsigned hz);

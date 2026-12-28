@@ -30,12 +30,12 @@ racket tools/build.rkt test
 | Profile | CPU | QEMU 机型 | 真实开发板 |
 |---|---|---|---|
 | `rtos` | Cortex-M4 | `netduinoplus2` | STM32F4 |
-| `unix` | Cortex-A7 | `raspi2b` | i.MX6ULL |
+| `unix` | Cortex-A7 | `virt`（GICv2、通用定时器） | i.MX6ULL |
 
 ```
 hal/         HAL：控制台、中断、时间、panic、上下文切换
 hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
-hal/arm-a/   Cortex-A 启动、异常桩
+hal/arm-a/   Cortex-A 启动、异常桩、GICv2、通用定时器
 boards/      板级驱动与链接脚本
 kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
 kernel/unix  后续里程碑：MMU、ELF、系统调用、VFS
@@ -59,7 +59,8 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | rtos 同步 | 信号量、优先级继承互斥、队列、事件组、内存池、tick 超时、ISR 安全的 give、中断注册 | 尚无软件定时器（M5） |
 | rtos compat | `compat/freertos`：任务、队列、信号量、互斥、事件组，仅静态分配 | 无软件定时器、流缓冲；无递归互斥（有意为之） |
 | rtos compat | `compat/autosar`：声明式任务、事件、资源、闹钟、自旋锁、中断控制、钩子，X-macro 配置 | 无调度表、无多重激活、无任务切换钩子 |
-| unix 启动 | QEMU raspi2b，PL011 控制台、系统定时器 | MMU 关闭，无中断，无进程（M2 起） |
+| unix 启动 | QEMU virt，PL011 控制台，通用计数器作时基 | MMU 关闭，无进程（M3 起） |
+| unix 中断 | GICv2 distributor 与 CPU interface、通用定时器 tick、软件触发中断、handler 注册 | handler 不嵌套；尚无线程可唤醒 |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |
 

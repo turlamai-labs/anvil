@@ -63,7 +63,7 @@ introduced.
  @item{@secref["guide-rtos-m1"] runs a fixed-priority pre-emptive scheduler on
   a Cortex-M4 under QEMU.}
  @item{@secref["guide-unix-m1"] boots a Cortex-A7 and reports uptime from
-  the system timer.}
+  the generic counter.}
 ]
 
 @subsection{Milestone 2: waiting and interrupt handlers}
@@ -72,6 +72,9 @@ introduced.
  @item{@secref["guide-rtos-m2"] adds semaphores, priority-inheriting
   mutexes, queues, event groups, memory pools and interrupt registration
   to the RTOS profile.}
+ @item{@secref["guide-unix-m2"] gives the same Cortex-A7 its interrupt
+  path: a GICv2, the generic timer as the tick and a software-generated
+  interrupt, under the HAL contract the RTOS profile already keeps.}
 ]
 
 @subsection[#:tag "guide-rtos-m1"]{RTOS: boot and scheduler}
@@ -97,11 +100,61 @@ Sources to read, in order:
 
 @itemize[
  @item{@filepath{hal/arm-a/startup.S}: core parking, per-mode stacks, VBAR,
-  exception vectors.}
+  exception vectors. The vector table is 32-byte aligned because VBAR keeps
+  only bits [31:5]; the shared entry stays in the mode the exception was
+  taken in and returns with @tt{movs pc, lr}, which reloads CPSR from that
+  mode's SPSR.}
  @item{@filepath{hal/arm-a/arm-a.c}: HAL for ARMv7-A and fault reporting.}
- @item{@filepath{boards/raspi2/board.c}: PL011 console and the 1 MHz system
-  timer.}
+ @item{@filepath{boards/virt/board.c}: PL011 console, the GIC's base
+  addresses and the generic counter as the time base.}
 ]
+
+@subsection[#:tag "guide-unix-m2"]{Unix: the interrupt path}
+
+The unix profile runs on QEMU's @tt{virt} machine, not on the
+@tt{raspi2b} of milestone 1: the BCM2836 interrupt controller is a
+Raspberry Pi design and teaches nothing that transfers, while
+@tt{virt} has a GICv2, the ARM generic timer and a PL011, which is the
+same set an i.MX6ULL has (its GIC is a GIC-400). The drivers below are
+written for the i.MX6ULL and happen to run here first.
+
+Three files, one idea each:
+
+@itemize[
+ @item{@filepath{hal/gicv2.h}: what a GIC is. SGIs (0 to 15), PPIs (16
+  to 31) and SPIs (32 and up); the distributor, which every core shares
+  and which routes a line to a core; the CPU interface, which a core
+  talks to: acknowledge (IAR), then end of interrupt (EOIR).}
+ @item{@filepath{hal/arm-a/gicv2.c}: the register map. Everything is
+  routed to core 0 at one of two priorities, every line has a handler in
+  a table, and @racket[hal_gic_pend] turns an SGI into a register write
+  and an SPI into a pending bit.}
+ @item{@filepath{hal/arm-a/gtimer.c}: the ARM generic timer. A 64-bit
+  counter at a fixed frequency (CNTFRQ, 62.5 MHz here) and a comparator
+  written with a relative value; the handler re-arms it, so the period
+  is the same every time.}
+]
+
+The contract is the one the RTOS profile already keeps on Cortex-M:
+the board starts the tick source in @racket[hal_board_init],
+@racket[hal_irq_init] binds the tick line to the HAL's time base, and
+the kernel implements @racket[hal_tick_isr]. On Cortex-M the line is
+SysTick and the controller is the CPU; on Cortex-A the line is PPI 27
+and the controller is a board device, which is why
+@racket[hal_board_irq_init] exists only on this side.
+
+@filepath{examples/unix/main.c} is the whole demo: count ticks in
+@racket[hal_tick_isr], attach a handler to SGI 0, sleep in
+@racket[hal_wait_for_interrupt] and pend the SGI from thread mode.
+The SGI path is the one a core uses to poke another core; with one core
+running, it pokes itself.
+
+Two things this port does not do, both deliberate. Handlers run in IRQ
+mode on the IRQ stack, with the CPU's IRQ line masked for the whole
+handler: no nested interrupts, so no priority pre-emption of handlers
+either. And the GIC's own state is never saved across a context switch,
+because there are no kernel threads to switch to yet; milestone 4 adds
+them, and with them the question of what a handler may block on.
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -300,14 +353,26 @@ mask saved by @racket[hal_critical_enter].}
 @defproc[(hal_in_isr) boolean?]{True inside an interrupt handler. Blocking
 calls check this and panic.}
 
-@defproc[(hal_irq_init) void?]{Sets the priority of the switch and tick
-exceptions. Call once before attaching any line.}
+@defproc[(hal_irq_init) void?]{Brings the interrupt controller up and
+binds the tick line. On Cortex-M it sets the priority of the switch and
+tick exceptions; on Cortex-A it asks the board for its controller
+(@racket[hal_board_irq_init]) and attaches the generic timer's line.
+Call once before attaching any line.}
+
+@defproc[(hal_board_irq_init) void?]{Board: initialises the interrupt
+controller. Defined by every Cortex-A board (a GICv2 on the boards this
+kernel targets); no Cortex-M board defines it. Called from
+@racket[hal_irq_init].}
 
 @defproc[(hal_irq_attach [irq exact-nonnegative-integer?] [handler procedure?]) void?]{Routes
-an interrupt line to a handler and enables the line.}
+an interrupt line to a handler and enables the line. On Cortex-M
+@racket[irq] is the NVIC line number; on Cortex-A it is the GIC INTID:
+0 to 15 for an SGI, 16 to 31 for a PPI, 32 and up for a shared
+peripheral interrupt.}
 
 @defproc[(hal_irq_pend [irq exact-nonnegative-integer?]) void?]{Forces an
-interrupt line pending, as a peripheral assertion would.}
+interrupt line pending, as a peripheral assertion would. For an SGI
+this writes the GIC's software interrupt register.}
 
 @defproc[(hal_millis) uint32?]{Milliseconds since boot.}
 

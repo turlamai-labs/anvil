@@ -34,12 +34,12 @@ checks that each profile prints what it should.
 | Profile | CPU | QEMU machine | Real board |
 |---|---|---|---|
 | `rtos` | Cortex-M4 | `netduinoplus2` | STM32F4 |
-| `unix` | Cortex-A7 | `raspi2b` | i.MX6ULL |
+| `unix` | Cortex-A7 | `virt` (GICv2, generic timer) | i.MX6ULL |
 
 ```
 hal/         HAL: console, interrupts, time, panic, context switch
 hal/arm-m/   Cortex-M startup, SysTick, PendSV port
-hal/arm-a/   Cortex-A startup, exception stubs
+hal/arm-a/   Cortex-A startup, exception stubs, GICv2, generic timer
 boards/      board drivers and linker scripts
 kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
 kernel/unix  MMU, ELF, syscalls, VFS (later milestones)
@@ -65,7 +65,8 @@ enforces this; `test` runs it before compiling.
 | rtos sync | Semaphores, priority-inheriting mutexes, queues, event groups, memory pools, tick timeouts, ISR-safe gives, interrupt registration | No software timers yet (M5) |
 | rtos compat | `compat/freertos`: tasks, queues, semaphores, mutexes, event groups, static allocation only | No software timers, no stream buffers, no recursive mutex (by design) |
 | rtos compat | `compat/autosar`: declared tasks, events, resources, alarms, spinlocks, interrupt control, hooks, X-macro configuration | No schedule tables, no multiple activations, no per-switch hooks |
-| unix boot | QEMU raspi2b, PL011 console, system timer | MMU off, no interrupts, no processes (M2+) |
+| unix boot | QEMU virt, PL011 console, generic counter as time base | MMU off, no processes (M3+) |
+| unix interrupts | GICv2 distributor and CPU interface, generic timer tick, software-generated interrupts, handler registration | Handlers do not nest; no threads to wake yet |
 | Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
 | Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |
 

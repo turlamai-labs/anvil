@@ -20,8 +20,8 @@ milestones additionally require a run on the real board.
 | Milestone | Scope | Status |
 |---|---|---|
 | M1 | Boot on Cortex-A7, per-mode stacks, VBAR vectors, exception stubs, PL011 console, system timer | done |
-| M2 | GICv2 driver, generic timer IRQ, IRQ registration API | next |
-| M3 | Page tables (short-descriptor LPAE-free), identity map, kernel/user split, MMU on, caches on | planned |
+| M2 | GICv2 driver, generic timer IRQ, IRQ registration API; QEMU machine moved to `virt` | done |
+| M3 | Page tables (short-descriptor LPAE-free), identity map, kernel/user split, MMU on, caches on | next |
 | M4 | Kernel threads, user mode, system call entry/exit | planned |
 | M5 | Processes, ELF loader, fork/exec/exit/wait | planned |
 | M6 | VFS, a read-only ROM filesystem, a character device driver model (Linux `file_operations` style) | planned |
@@ -36,4 +36,4 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | RTOS M1 to M4 done; Unix pending |
+| Guide chapters per milestone | RTOS M1 to M4 done; Unix M1 and M2 done |

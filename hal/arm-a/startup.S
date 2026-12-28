@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * ARMv7-A startup for the Cortex-A7 port (QEMU raspi2, i.MX6ULL later).
+ * ARMv7-A startup for the Cortex-A7 port (QEMU virt, i.MX6ULL later).
  *
  * Boots core 0, parks the other cores, sets per-mode stacks, installs the
  * vector table, leaves MMU and caches off (the kernel enables them once the
@@ -62,8 +62,11 @@ _start:
     bl kmain
     b .
 
-    /* Exception vectors, 4 bytes apart. ---------------------------------- */
+    /* Exception vectors, 4 bytes apart. VBAR keeps only bits [31:5], so the
+     * table must be 32-byte aligned or every exception lands in the wrong
+     * entry; the linker places .text.boot first, which is no guarantee. */
     .section .text.boot
+    .balign 32
     .global g_vectors
 g_vectors:
     b .                            @ reset: not reached through VBAR
@@ -75,17 +78,21 @@ g_vectors:
     b vector_irq
     b vector_fiq
 
-    /* Shared entry: push a return frame on the SVC stack, call C with
-     * (lr, spsr) in r0/r1, then restore and return. */
+    /* Shared entry. Each exception mode has its own stack and its own
+     * SPSR, so the whole entry stays in the mode it was taken in: save
+     * the caller-saved registers and the return address on the mode's
+     * stack, call C with (pc, spsr) in r0/r1, restore, and return with
+     * `movs pc, lr`: the address in lr is already the exact return
+     * address (adjusted above), and the S bit reloads CPSR from the
+     * SPSR of the mode. This is why the per-mode stacks below exist. */
     .macro vec_entry, link_adjust, c_handler
     sub lr, lr, #\link_adjust
-    srsdb sp!, #0x13
     push {r0-r3, r12, lr}
-    mov r0, lr
     mrs r1, spsr
+    mov r0, lr
     bl \c_handler
     pop {r0-r3, r12, lr}
-    rfeia sp!
+    movs pc, lr
     .endm
 
 vector_undef:

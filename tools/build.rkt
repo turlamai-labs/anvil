@@ -72,14 +72,17 @@
              "[autosar ] resource released" "[autosar ] spinlock released")))
 
 (define unix-profile
-  (profile "unix" "raspi2b" "cortex-a7"
+  (profile "unix" "virt" "cortex-a7"
            '("-marm")
-           "boards/raspi2/raspi2.ld"
+           "boards/virt/virt.ld"
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
+             "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
              "examples/unix/main.c"
-             "boards/raspi2/board.c")
-           '("=== anvil / unix profile ===" "[unix  ] uptime 1 s" "[unix  ] uptime 2 s")))
+             "boards/virt/board.c")
+           '("=== anvil / unix profile ==="
+             "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
+             "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
@@ -264,9 +267,10 @@
 ;; --------------------------------------------------------------- QEMU sessions
 
 (define (qemu-args p elf)
-  (list "-M" (profile-machine p)
-        "-kernel" (path->string elf)
-        "-nographic" "-no-reboot"))
+  (append (list "-M" (profile-machine p)
+                "-cpu" (profile-cpu p)
+                "-kernel" (path->string elf)
+                "-nographic" "-no-reboot")))
 
 (define (qemu-run p elf)
   (run/exit (qemu) (qemu-args p elf)))
