@@ -21,8 +21,9 @@
  *
  * Granularity is one 1 MB section, which is what the short-descriptor
  * format of ARMv7-A offers at level 1. Finer mappings (4 KB pages) arrive
- * with user programs loaded from files (M5); a user program linked at a
- * section boundary, as the lesson in examples/unix is, needs none.
+ * with per-process tables (M6); a program linked at a section boundary,
+ * as the programs in examples/unix are, needs none, so the ELF loader of
+ * M6 maps one section per segment.
  */
 
 #pragma once

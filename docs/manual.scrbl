@@ -340,6 +340,35 @@ system call enters the kernel in SVC mode on that stack, and returns to
 the same thread. After the last thread exits, @racket[k_thread_start]
 returns to its caller, which is thread 0 and never switched.
 
+@subsection[#:tag "guide-unix-m6"]{Unix: loading an ELF}
+
+From here on a program is a file. @filepath{examples/unix/user_hello.c}
+is no longer linked into the kernel image: the build tool compiles it on
+its own and links it with @filepath{boards/virt/user.ld}, which places
+text, rodata, data and bss at the user address the program expects. The
+kernel cannot read a disk yet, so the build tool hands the ELF to the
+kernel as a C byte array (@tt{g_user_hello}) that it compiles against:
+the kernel knows the program only as bytes, which is exactly what a file
+system will hand it later.
+
+@filepath{kernel/unix/k_elf.c} reads those bytes. It defines the two
+structures it needs from the ELF format (the file header and one program
+header, 32-bit little-endian), checks that the file says of itself what
+the kernel relies on (an executable for ARM, every segment inside the
+file), and hands each loadable segment to a callback. The loader does
+not know about page tables; the caller in @filepath{examples/unix/main.c}
+maps one 1 MB section per segment from a simple arena, copies the file
+bytes through the kernel's mapping of those pages, and zeroes the rest
+of the segment, which is the program's @tt{.bss}.
+
+Three numbers on the line the lesson prints tell the story: one segment,
+148 bytes of file, entry @racket[0x100000]. Everything the program has
+is in those bytes; its stack is a section the kernel maps and never
+writes; the rest of its section is zero. The program runs twice from two
+separate loads, so its @tt{.data} starts fresh each time: both runs
+report 4662, where the linked-in copy of milestone 4 reported 4661 and
+then 4662 on a variable it had already incremented.
+
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
 Milestone 2 adds the primitives every RTOS is built from. Start with
@@ -544,6 +573,16 @@ standard's own error for the rest.
  a stack swap written in assembly (@racket[hal_ctx_switch]).}
 ]
 
+@subsection{Milestone 6 (unix): processes, in progress}
+
+@itemize[
+ @item{@secref["guide-unix-m6"] loads a program from an ELF file
+ (@racket[k_elf_load]): the program is built apart from the kernel and
+ mapped, copied and run from its file bytes.}
+ @item{Not yet: fork, exec, wait, and per-process tables with second-level
+ pages.}
+]
+
 @section[#:tag "reference"]{Reference}
 
 @section[#:tag "ref-hal"]{HAL}
@@ -631,6 +670,21 @@ thread 0 cannot exit.}
 @defproc[(k_thread_name [t thread?]) string?]{The name given at creation.}
 @defproc[(k_thread_count) exact-nonnegative-integer?]{Threads created so
 far, not counting thread 0.}
+
+@section[#:tag "ref-elf"]{ELF loader (unix)}
+
+Defined in @filepath{kernel/unix/k_elf.h}.
+
+@defproc[(k_elf_load [image bytes?] [size exact-nonnegative-integer?] [segment procedure?] [ctx any/c] [info (box/c k_elf-info?)]) boolean?]{Checks
+that @racket[image] is a 32-bit little-endian ARM executable whose
+segments lie inside the file, then calls
+@racket[(segment ctx vaddr src filesz memsz)] once per loadable segment
+in file order; @racket[src] points into the file and the segment occupies
+@racket[memsz] bytes at @racket[vaddr] at run time (the part beyond
+@racket[filesz] is zeroed by the caller). Fills @racket[info] with the
+entry address, the number of segments and the bytes copied. Prints why
+and returns false on a bad image, or when a segment callback returns
+false.}
 
 @defproc[(hal_user_syscall_handler [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [a1 exact-nonnegative-integer?] [a2 exact-nonnegative-integer?]) exact-nonnegative-integer?]{Kernel:
 answers a system call the program made with @racket[hal_user_syscall].

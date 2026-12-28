@@ -7,6 +7,15 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: ELF loader. `kernel/unix/k_elf.{h,c}` reads a 32-bit ARM
+  executable and hands each loadable segment to a callback; the caller
+  maps one 1 MB section per segment from a simple arena, copies the file
+  bytes and zeroes `.bss`. User programs are no longer part of the
+  kernel image: `tools/build.rkt` compiles each program in a profile's
+  `user-programs` on its own, links it with `boards/virt/user.ld` and
+  carries the ELF into the kernel as a byte array. `boards/virt/virt.ld`
+  loses its user sections. Manual: "Unix: loading an ELF" chapter, ELF
+  reference.
 - Unix: kernel threads. `kernel/unix/k_thread.{h,c}` is a cooperative
   round-robin scheduler over a static array of up to eight threads with
   caller-provided stacks; `k_thread_start` runs them until every one has
