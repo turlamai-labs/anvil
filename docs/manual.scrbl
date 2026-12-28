@@ -1,7 +1,7 @@
 #lang scribble/manual
 @(require scribble/example)
 
-@title{turlamai-os}
+@title{anvil}
 @author{Ji Ren}
 
 A two-profile teaching operating system that runs on real hardware: an RTOS

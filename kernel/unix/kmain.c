@@ -14,7 +14,7 @@ void kmain(void)
 {
     hal_irq_disable();
     hal_board_init();
-    k_printf("\n=== turlamai-os / unix profile ===\n");
+    k_printf("\n=== anvil / unix profile ===\n");
     hal_boot_info();
     uint32_t sctlr = 0;
     __asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));

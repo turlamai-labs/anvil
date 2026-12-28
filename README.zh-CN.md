@@ -1,0 +1,70 @@
+# Anvil
+
+**[English](README.md)** · 简体中文
+
+一个能在真实硬件上运行的双 profile 教学操作系统：面向 Cortex-M4 开发板的 RTOS，
+以及面向 Cortex-A7 开发板的 Unix 风格内核。两者来自同一棵源码树，共用一套硬件
+抽象层。
+
+**状态：里程碑 M1。** 两个 profile 均以 `-std=c2x -Wall -Wextra -Werror`
+编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式调度器，上下文切换保存 FPU 帧。
+尚未在任何开发板上验证；首批目标是 STM32F4（rtos）和 i.MX6ULL（unix）。
+
+## 第一次启动
+
+依赖：Racket、Arm GNU Toolchain（`arm-none-eabi-gcc`）、`qemu-system-arm`。
+
+```
+racket tools/build.rkt build rtos
+racket tools/build.rkt run   rtos
+racket tools/build.rkt test
+```
+
+`tools/build.rkt` 是唯一的构建入口。它在 `PATH` 或 Windows 安装器默认位置查找
+工具链，然后编译、链接、启动 QEMU，并检查每个 profile 是否输出了预期内容。
+
+## 两个内核，一套 HAL
+
+| Profile | CPU | QEMU 机型 | 真实开发板 |
+|---|---|---|---|
+| `rtos` | Cortex-M4 | `netduinoplus2` | STM32F4 |
+| `unix` | Cortex-A7 | `raspi2b` | i.MX6ULL |
+
+```
+hal/         HAL：控制台、中断、时间、panic、上下文切换
+hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
+hal/arm-a/   Cortex-A 启动、异常桩
+boards/      板级驱动与链接脚本
+kernel/rtos  任务、调度器、tick（不含任何 CPU 相关代码）
+kernel/unix  内核入口，后续是 MMU、ELF、系统调用、VFS
+compat/      FreeRTOS 与 POSIX 兼容层（规划中）
+tools/       Racket 构建工具
+docs/        路线图、ADR、HISTORY、Scribble 手册
+```
+
+## 范围与边界
+
+| 领域 | 当前证据 | 边界 |
+|---|---|---|
+| rtos 启动 | QEMU netduinoplus2，USART1 控制台 | 未配置时钟树（PLL），仅使用 HSI |
+| rtos 调度器 | 固定优先级、时间片轮转、`k_sleep`、保存 FPU 帧的 PendSV 切换 | 尚无互斥、队列、信号量（M2） |
+| unix 启动 | QEMU raspi2b，PL011 控制台、系统定时器 | MMU 关闭，无中断，无进程（M2 起） |
+| 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
+| 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |
+
+## 方向
+
+内核不背历史包袱：现代 C、只做静态分配、`hal/` 与 `boards/` 之外不出现 CPU 相关
+代码、不使用 make 或 shell 脚本。历史遗留的 API 形态只存在于 `compat/`，每一处
+都注明它为什么长成这样。见[路线图](docs/ROADMAP.md)、
+[设计决策](docs/adr/0001-two-kernel-profiles.md)和[刻意不做的事](docs/HISTORY.md)。
+
+[Kiln](https://github.com/turlamai-labs/kiln) 是 Racket 到 Cortex-M4 的编译器，
+属于独立项目；后续里程碑可以让它以 anvil RTOS 为目标。
+
+## 参与
+
+请使用 [Issues](https://github.com/turlamai-labs/anvil/issues)，并阅读
+[CONTRIBUTING](CONTRIBUTING.md) 与 [SECURITY](SECURITY.md)。
+
+[MIT](LICENSE)。

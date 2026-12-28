@@ -54,7 +54,7 @@ void kmain(void)
 {
     hal_irq_disable();
     hal_board_init();
-    k_printf("\n=== turlamai-os / rtos profile ===\n");
+    k_printf("\n=== anvil / rtos profile ===\n");
     hal_boot_info();
     k_printf("tick=%" PRIu32 " Hz  priorities=%u  quantum=%u ticks\n", hal_tick_hz(),
              K_PRIO_LEVELS, K_SLICE_TICKS);

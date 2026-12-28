@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: MIT
 ;; Copyright (c) 2026 Ji Ren
 ;;
-;; turlamai-os build tool. One Racket program replaces make, cmake and every
+;; anvil build tool. One Racket program replaces make, cmake and every
 ;; shell script: it drives the Arm cross-compiler, links each profile and runs
 ;; the QEMU smoke tests.
 ;;
@@ -55,7 +55,7 @@
              "hal/console.c" "hal/panic.c" "lib/string.c"
              "kernel/unix/kmain.c"
              "boards/raspi2/board.c")
-           '("=== turlamai-os / unix profile ===" "[unix  ] uptime 1 s" "[unix  ] uptime 2 s")))
+           '("=== anvil / unix profile ===" "[unix  ] uptime 1 s" "[unix  ] uptime 2 s")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 

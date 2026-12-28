@@ -1,57 +1,74 @@
-# turlamai-os (working name)
+# Anvil
 
-A two-profile teaching operating system that runs on real hardware.
+**English** · [简体中文](README.zh-CN.md)
 
-- **`rtos` profile** — a fixed-priority pre-emptive real-time kernel for Cortex-M.
-  Target: STM32F4 (Cortex-M4). QEMU: `netduinoplus2`.
-- **`unix` profile** — a paged, multi-process Unix-style kernel for Cortex-A.
-  Target: i.MX6ULL (Cortex-A7). QEMU: `raspi2b` (same CPU core).
+A two-profile teaching operating system that runs on real hardware: an RTOS
+for Cortex-M4 boards and a Unix-style kernel for Cortex-A7 boards, built from
+one tree with one hardware abstraction layer.
 
-Both kernels share one hardware abstraction layer and one build system. The goal is
-that finishing the guides teaches the *mechanics* of both an RTOS and Linux, and the
-compatibility layers (`compat/freertos`, `compat/posix`) map those mechanics onto the
-APIs used in industry.
+**Status: milestone M1.** Both profiles build with `-std=c2x -Wall -Wextra
+-Werror` and boot under QEMU. The RTOS runs a fixed-priority pre-emptive
+scheduler with FPU-aware context switches. No board is qualified yet; the
+first targets are STM32F4 (rtos) and i.MX6ULL (unix).
 
-## Layout
-
-```
-hal/        hardware abstraction: console, interrupts, time, panic
-hal/arm-m/  Cortex-M startup, SysTick, ARMv7-M primitives
-hal/arm-a/  Cortex-A startup, ARMv7-A primitives
-boards/     board drivers + linker scripts (stm32f4, raspi2, imx6ull)
-kernel/rtos   task, scheduler, tick, PendSV context switch
-kernel/unix   kernel main, (later) page tables, processes, ELF, syscalls, VFS
-compat/     FreeRTOS and POSIX compatibility layers
-lib/        freestanding libc subset
-tools/      Racket build / run / test (replaces make + shell scripts)
-docs/       roadmap, ADRs, Scribble manuals
-```
-
-## Build and run
+## First boot
 
 Requirements: Racket, Arm GNU Toolchain (`arm-none-eabi-gcc`), `qemu-system-arm`.
 
 ```
 racket tools/build.rkt build rtos
 racket tools/build.rkt run   rtos
-racket tools/build.rkt build unix
-racket tools/build.rkt run   unix
-racket tools/build.rkt test          # boot both profiles under QEMU, check output
+racket tools/build.rkt test
 ```
 
-`tools/build.rkt` discovers `arm-none-eabi-gcc` and `qemu-system-arm` on `PATH`,
-and also in the default winget install locations on Windows. Override with
-`--toolchain-bin <dir>` or `--qemu-bin <dir>`.
+`tools/build.rkt` is the only build entry point. It finds the toolchain on
+`PATH` or in the Windows installer locations, compiles, links, runs QEMU and
+checks that each profile prints what it should.
 
-## Status
+## Two kernels, one HAL
 
-See `docs/ROADMAP.md`. Milestone M1 is complete: both profiles build with
-`-std=c2x -Wall -Wextra -Werror` and boot under QEMU. The RTOS runs a
-fixed-priority pre-emptive scheduler with FPU-aware context switches; the
-Unix profile boots a Cortex-A7 and reports uptime.
+| Profile | CPU | QEMU machine | Real board |
+|---|---|---|---|
+| `rtos` | Cortex-M4 | `netduinoplus2` | STM32F4 |
+| `unix` | Cortex-A7 | `raspi2b` | i.MX6ULL |
 
-Design decisions: `docs/adr/`. Deliberate omissions: `docs/HISTORY.md`.
+```
+hal/         HAL: console, interrupts, time, panic, context switch
+hal/arm-m/   Cortex-M startup, SysTick, PendSV port
+hal/arm-a/   Cortex-A startup, exception stubs
+boards/      board drivers and linker scripts
+kernel/rtos  task, scheduler, tick          (no CPU code)
+kernel/unix  kernel main, later MMU, ELF, syscalls, VFS
+compat/      FreeRTOS and POSIX compatibility layers (planned)
+tools/       Racket build tool
+docs/        roadmap, ADRs, HISTORY, Scribble manual
+```
 
-## License
+## Scope and limits
 
-MIT. See `LICENSE`.
+| Area | Current evidence | Boundary |
+|---|---|---|
+| rtos boot | QEMU netduinoplus2, USART1 console | Clock tree (PLL) not configured; HSI only |
+| rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | No mutex, queue or semaphore yet (M2) |
+| unix boot | QEMU raspi2b, PL011 console, system timer | MMU off, no interrupts, no processes (M2+) |
+| Build | `tools/build.rkt build/run/test` on Windows | CI runs the same test on Linux |
+| Hardware | None | Bring-up planned for STM32F4 and i.MX6ULL |
+
+## Direction
+
+The kernels carry no legacy: modern C, static allocation only, no CPU code
+outside `hal/` and `boards/`, no make or shell scripts. Historical API shapes
+live only in `compat/`, each with a note on why it looks that way. See
+[roadmap](docs/ROADMAP.md), [design decisions](docs/adr/0001-two-kernel-profiles.md)
+and [what was left out](docs/HISTORY.md).
+
+[Kiln](https://github.com/turlamai-labs/kiln), the Racket-to-Cortex-M4
+compiler, is a separate project; a later milestone may let it target the anvil
+RTOS.
+
+## Contribute
+
+Use [Issues](https://github.com/turlamai-labs/anvil/issues) and see
+[CONTRIBUTING](CONTRIBUTING.md) and [SECURITY](SECURITY.md).
+
+[MIT](LICENSE).
