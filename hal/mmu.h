@@ -66,6 +66,24 @@ unsigned hal_mmu_sections(void);
  * `va` must be below 0x80000000 and 1 MB aligned. */
 void hal_mmu_user_map(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size);
 
+/* Changes the access permission of `size` bytes already mapped in
+ * `table`: writable false makes them read-only in user mode (the kernel
+ * still writes), which is how copy-on-write marks a shared section.
+ * Entries that map nothing are left alone. The caller flushes the TLB
+ * (hal_mmu_tlb_flush) when `table` is the one the CPU uses. */
+void hal_mmu_user_protect(uint32_t *table, uintptr_t va, size_t size, bool writable);
+
+/* Entry `index` of the low half of `table` (0 to HAL_MMU_L1_ENTRIES / 2
+ * - 1): the user address, the physical base and the write permission of
+ * the section it maps; false when it maps nothing. This is what a fault
+ * handler and fork walk a table with, instead of reading descriptors. */
+bool hal_mmu_user_entry(const uint32_t *table, unsigned index, uintptr_t *va, uintptr_t *pa,
+                        bool *writable);
+
+/* Makes the CPU forget the translations it cached: needed after a change
+ * to a table the CPU is using (hal_mmu_user_switch does it for a switch). */
+void hal_mmu_tlb_flush(void);
+
 /* Makes `table` the one the CPU uses for the low half: call before
  * entering user mode. The kernel keeps running on its own table through
  * TTBR1; nothing in the kernel changes address. */

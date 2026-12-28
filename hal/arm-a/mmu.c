@@ -27,6 +27,7 @@
 #define L1_DOMAIN0 (0u << 5)  /* bits [8:5]: domain 0 */
 #define L1_AP_PRIV (1u << 10) /* bits [11:10]: privileged read/write only */
 #define L1_AP_FULL (3u << 10) /* bits [11:10]: read/write, any privilege */
+#define L1_APX (1u << 15)     /* with AP full: user read-only, privileged write */
 #define L1_SHAREABLE (1u << 16)
 #define L1_B (1u << 2)
 #define L1_C (1u << 3)
@@ -126,6 +127,43 @@ void hal_mmu_user_map(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size)
     for (uintptr_t a = pa, v = va; a < end; a += SECTION_SIZE, v += SECTION_SIZE) {
         set_entry(table, v >> 20, a, RAM_ATTRS | L1_AP_FULL);
     }
+}
+
+void hal_mmu_user_protect(uint32_t *table, uintptr_t va, size_t size, bool writable)
+{
+    if (va >= KVA_OFFSET) {
+        hal_panic("mmu: user address %#" PRIxPTR " is not in the low half", va);
+    }
+    uintptr_t end = va + ((size + SECTION_SIZE - 1u) & ~(size_t)(SECTION_SIZE - 1u));
+    for (uintptr_t v = va; v < end; v += SECTION_SIZE) {
+        uint32_t *e = &table[v >> 20];
+        if ((*e & 0x3u) != L1_SECTION) {
+            continue;   /* maps nothing: not ours to change */
+        }
+        /* AP = full with APX set is user read-only, privileged write. */
+        *e = (*e & ~((3u << 10) | L1_APX)) | L1_AP_FULL | (writable ? 0u : L1_APX);
+    }
+}
+
+bool hal_mmu_user_entry(const uint32_t *table, unsigned index, uintptr_t *va, uintptr_t *pa,
+                        bool *writable)
+{
+    if (index >= HAL_MMU_L1_ENTRIES / 2u) {
+        return false;
+    }
+    uint32_t d = table[index];
+    if ((d & 0x3u) != L1_SECTION) {
+        return false;
+    }
+    *va = (uintptr_t)index << 20;
+    *pa = d & 0xFFF00000u;
+    *writable = (d & L1_APX) == 0u && (d & (3u << 10)) == L1_AP_FULL;
+    return true;
+}
+
+void hal_mmu_tlb_flush(void)
+{
+    arm_a_tlb_flush();
 }
 
 /* The base registers hold physical addresses; tables live in RAM, so the

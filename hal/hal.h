@@ -145,6 +145,14 @@ int hal_user_enter_ctx(const hal_user_ctx *ctx, uint32_t *exit_code);
  * it. Called from the interrupt handler, interrupts masked. */
 bool hal_user_preempt(const hal_user_ctx *saved);
 
+/* The kernel's answer to a data abort in user mode at address `far`
+ * (Cortex-A; called from the abort handler). The kernel returns true
+ * when it has changed the process's table so that the instruction can
+ * be retried (copy-on-write: the section was shared and read-only, and
+ * is now the process's own), and the faulting instruction is retried.
+ * False: the program is at fault and is stopped. */
+bool hal_user_fault(uint32_t far, bool write);
+
 /* Cortex-A: ends the running program's turn from inside a system call
  * handler: the program does not return there. `outcome` is what the
  * hal_user_enter_ctx call that ran it returns (HAL_USER_SUSPENDED to

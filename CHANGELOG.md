@@ -5,6 +5,21 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Unix: copy-on-write fork. fork maps the parent's sections into the
+  child at the same physical addresses and marks them read-only in both
+  tables (`hal_mmu_user_protect`, AP full with APX); a byte per arena
+  section counts the tables mapping it. A write fault in user mode asks
+  the kernel first (`hal_user_fault`): a shared section is copied for
+  the writer, and the faulting store is retried; when the writer is the
+  last table, the entry is made writable with no copy. Exit and exec
+  give sections back through the count. The HAL gains
+  `hal_mmu_user_entry` to read a user table without descriptors and
+  `hal_mmu_tlb_flush`. The lesson's fork shows both paths in the
+  kernel's lines (`copy on write at ...`). Manual chapter "Unix: copy
+  on write"; Milestone 8 (3) done.
+
 ### Added
 
 - Unix: directories. A path below the mount point is resolved one

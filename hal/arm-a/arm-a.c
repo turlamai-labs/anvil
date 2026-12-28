@@ -162,6 +162,12 @@ static void abort_fault(const char *kind, uint32_t lr, uint32_t spsr, uint32_t f
                        uint32_t fsr, bool write)
 {
     if (from_user(spsr)) {
+        /* The kernel may answer a fault on a program's own memory by
+         * changing the table (copy-on-write): the instruction is then
+         * retried, nothing else having changed. */
+        if (hal_user_fault(far, write)) {
+            return;
+        }
         k_printf("user fault: %s: pc=%#" PRIx32 " far=%#" PRIx32 " %s%s\n", kind, lr, far,
                  fsr_kind(fsr, write), write ? " on write" : "");
         hal_user_resume(HAL_USER_FAULTED, 0);

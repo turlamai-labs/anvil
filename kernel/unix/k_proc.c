@@ -46,26 +46,43 @@ static uint32_t s_ticks_total;
 /* One bit per section of the arena, set while allocated. 32 MB of 1 MB
  * sections is exactly one word, which is all the allocator is. */
 static uint32_t s_arena_bits;
+/* How many tables map each section: 1 for a private section, more after
+ * a fork (copy-on-write), until the last table lets it go. */
+static uint8_t s_section_refs[32u];
 
 /* The arena ---------------------------------------------------------------- */
+
+static uint32_t section_index(uint32_t pa)
+{
+    return (pa - K_PROC_ARENA_PA) / K_PROC_SECTION;
+}
 
 uint32_t k_proc_section_alloc(void)
 {
     for (uint32_t i = 0; i < 32u; i++) {
         if ((s_arena_bits & (1u << i)) == 0u) {
             s_arena_bits |= 1u << i;
+            s_section_refs[i] = 1u;
             return K_PROC_ARENA_PA + i * K_PROC_SECTION;
         }
     }
     hal_panic("k_proc: arena full");
 }
 
+/* One table stops mapping `pa` (exit, exec): the section is given back
+ * only when no other table maps it. */
 void k_proc_section_free(uint32_t pa)
 {
     if (pa < K_PROC_ARENA_PA || pa >= K_PROC_ARENA_END) {
         return;
     }
-    s_arena_bits &= ~(1u << ((pa - K_PROC_ARENA_PA) / K_PROC_SECTION));
+    uint32_t i = section_index(pa);
+    if (s_section_refs[i] > 1u) {
+        s_section_refs[i]--;
+        return;
+    }
+    s_section_refs[i] = 0u;
+    s_arena_bits &= ~(1u << i);
 }
 
 /* Gives back every section the table maps, then empties the table: what
@@ -73,8 +90,10 @@ void k_proc_section_free(uint32_t pa)
 static void table_release(uint32_t *table)
 {
     for (uint32_t i = 0; i < HAL_MMU_L1_ENTRIES / 2u; i++) {
-        if (table[i] != 0u) {
-            k_proc_section_free(table[i] & 0xFFF00000u);
+        uintptr_t va, pa;
+        bool writable;
+        if (hal_mmu_user_entry(table, (unsigned)i, &va, &pa, &writable)) {
+            k_proc_section_free((uint32_t)pa);
             table[i] = 0u;
         }
     }
@@ -307,6 +326,47 @@ static void suspend_current(void)
     hal_user_resume(HAL_USER_SUSPENDED, 0);
 }
 
+/* Copy on write (see fork): a write to a section the process maps
+ * read-only. More than one table maps it: a new section holds the copy
+ * for the writer, the shared one loses a table. One table left (the
+ * other side copied first): the section is the writer's own, made
+ * writable where it is. Either way the instruction is retried. */
+bool hal_user_fault(uint32_t far, bool write)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (!cur || !write || far >= 0x80000000u) {
+        return false;
+    }
+    uintptr_t va, pa;
+    bool writable;
+    if (!hal_mmu_user_entry(cur->table, far >> 20, &va, &pa, &writable) || writable ||
+        pa < K_PROC_ARENA_PA || pa >= K_PROC_ARENA_END) {
+        return false;
+    }
+    uint32_t i = section_index((uint32_t)pa);
+    if (s_section_refs[i] == 1u) {
+        /* Only this table maps the section now: the other side copied
+         * and let it go, leaving this entry read-only. The section is
+         * the writer's own; nothing to copy, the entry is made writable. */
+        hal_mmu_user_protect(cur->table, va, K_PROC_SECTION, true);
+        hal_mmu_tlb_flush();
+        return true;
+    }
+    if (s_section_refs[i] == 0u) {
+        return false;
+    }
+    /* Two tables or more: the writer gets a section of its own with the
+     * bytes, and the shared section loses this table. */
+    uint32_t own = k_proc_section_alloc();
+    memcpy(kernel_va(own), kernel_va((uint32_t)pa), K_PROC_SECTION);
+    s_section_refs[i]--;
+    hal_mmu_user_map(cur->table, va, own, K_PROC_SECTION);
+    hal_mmu_tlb_flush();
+    k_printf("[unix  ] proc %" PRIu32 " (%s): copy on write at %#" PRIx32 "\n", (uint32_t)s_current,
+             cur->name, (uint32_t)va);
+    return true;
+}
+
 /* fork, wait, yield --------------------------------------------------------- */
 
 bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
@@ -361,17 +421,26 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         }
         struct k_proc *child = &s_procs[pid];
         memset(child->table, 0, sizeof(child->table));
-        /* Copy every section of the parent's low half into one of the
-         * child's own: the descriptor holds the physical base address. */
+        /* Copy on write: the child maps the parent's sections, the same
+         * physical memory, and both tables mark them read-only in user
+         * mode. The first write from either side faults (hal_user_fault,
+         * below) and only that section is copied. The text, which nobody
+         * writes, is never copied at all. */
         for (uint32_t i = 0; i < HAL_MMU_L1_ENTRIES / 2u; i++) {
-            uint32_t desc = cur->table[i];
-            if (desc == 0u) {
+            uintptr_t va, pa;
+            bool writable;
+            if (!hal_mmu_user_entry(cur->table, (unsigned)i, &va, &pa, &writable)) {
                 continue;
             }
-            uint32_t pa = k_proc_section_alloc();
-            memcpy(kernel_va(pa), kernel_va(desc & 0xFFF00000u), K_PROC_SECTION);
-            hal_mmu_user_map(child->table, i << 20, pa, K_PROC_SECTION);
+            hal_mmu_user_map(child->table, va, pa, K_PROC_SECTION);
+            hal_mmu_user_protect(child->table, va, K_PROC_SECTION, false);
+            if (writable) {
+                hal_mmu_user_protect(cur->table, va, K_PROC_SECTION, false);
+                s_section_refs[section_index((uint32_t)pa)]++;
+            }
         }
+        /* The parent's table is the one the CPU uses: it changed. */
+        hal_mmu_tlb_flush();
         child->name = cur->name;
         child->state = K_PROC_RUNNING;
         child->parent = s_current;

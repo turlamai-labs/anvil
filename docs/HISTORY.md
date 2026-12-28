@@ -61,12 +61,16 @@ systems, the guide explains it in a "history" box.
   the kernel, bounded to a length the kernel decides, before it uses
   it; the user's table is active during the call and nothing in it is
   assumed to be what the program says.
-- **Copy-on-write fork.** Fork copies every section of the parent into
-  one of the child's own (M6). A page copied is a page the child may
-  never write, but copy-on-write needs second-level pages and a fault
-  path that can write a mapping, both of which belong with mmap (M8);
-  until then the cost is one memcpy per section and the semantics are
-  Unix's.
+- **Copy-on-write finer than a section.** Fork shares sections, read
+  -only in both tables, and the first write copies one 1 MB section
+  (M8). A 4-byte store then copies a megabyte; the obvious fix is
+  second-level tables (4 KB pages), and that is a lesson of its own
+- **Making the last owner writable.** When the second side of a fork
+  writes a section the first side already copied, its entry is made
+  writable where it is. When the first side copies, the second side's
+  entry stays read-only until it writes too: finding that table would
+  mean walking every process's table on every copy, for a memcpy that
+  happens once per shared section. Not worth it at eight processes.
 - **Priorities, sleep and timers that wake a process.** The unix
   scheduler (M8) is round robin with a time slice: every RUNNING process
   gets `K_PROC_QUOTA_TICKS` ticks, a process blocks only in `wait`, and

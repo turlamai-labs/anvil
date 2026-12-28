@@ -18,9 +18,11 @@
  * never runs while the kernel is in a system call for another one, so
  * kernel data needs no locks here yet.
  *
- * The address space is copied, not shared (no copy-on-write yet): every
- * section the parent has is copied into a section of the child's own,
- * which is what makes the child's writes invisible to the parent.
+ * After a fork the parent's and the child's sections are the same
+ * physical memory, mapped read-only in both tables (copy on write,
+ * M8): the first write from either side faults, and the kernel copies
+ * just that section for the writer (hal_user_fault). The child's writes
+ * are invisible to the parent; the text is never copied.
  */
 
 #pragma once
@@ -80,7 +82,8 @@ uint32_t k_proc_ticks(void);
 /* The next free 1 MB section of the arena; hal_panic when full. */
 uint32_t k_proc_section_alloc(void);
 
-/* Gives a section back. */
+/* Gives a section back: the section is free when no other table maps it
+ * (after a fork, a section is mapped by more than one table). */
 void k_proc_section_free(uint32_t pa);
 
 /* Loads the file at `path` (k_vfs.h) as a new process named after the
@@ -98,8 +101,9 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted);
 
 /* Kernel side of the system calls above: answers `nr` (arguments a0, a1)
  * and stores the program's r0 in *result. Returns false when `nr` is not
- * one of this file's numbers, so the caller can try its own. fork makes
- * the child RUNNING with a copy of the parent's registers (r0 = 0) and
+ * one of this file's numbers, so the caller can try its own. fork maps
+ * the parent's sections into the child, read-only in both (copy on
+ * write), copies the parent's registers into the child (r0 = 0) and
  * returns the child's id to the parent; the child runs at its turn.
  * yield and wait (for a child that still runs) do not return to the
  * caller: they suspend the process and the scheduler's loop continues
