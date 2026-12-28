@@ -11,13 +11,16 @@
  * path lookup (k_vfs.c), open files (k_file.c) and a ROM file system
  * (k_romfs.c) that exec loads programs from.
  *
- * The program runs three times, each time as a new process from the
+ * The program runs four times, each time as a new process from the
  * same file. With arg 0 it reads the kernel's text; the read faults, the
  * HAL reports the address and stops the process, and the kernel
  * continues, which is the whole point of the two halves. With arg 1 it
- * forks: the child runs first (cooperative), the parent waits for its
- * code. With arg 2 it execs itself with arg 3 and ends as that image,
- * writing through the descriptor the previous image left open.
+ * forks: parent and child take turns (the scheduler, k_proc.c), each
+ * yields once, and the parent's wait blocks it until the child exits.
+ * With arg 2 it execs itself with arg 3 and ends as that image, writing
+ * through the descriptor the previous image left open. With arg 4 it
+ * never yields, and the timer's interrupt takes the CPU away from it
+ * every two ticks.
  *
  * Lines the smoke test asserts (the full list is profile unix in
  * tools/build.rkt):
@@ -27,6 +30,7 @@
  *   user fault: data abort: pc=... far=0xc0081000 section permission fault
  *   [unix  ] proc 1 (user_hello): exec ... bytes from /bin/user_hello
  *   hello from the exec'd image
+ *   [unix  ] proc 1 (user_hello) preempted at tick ...
  *   [unix  ] threads: all exited, back in kmain
  */
 
@@ -74,6 +78,7 @@ static volatile uint32_t s_sgis;
 void hal_tick_isr(void)
 {
     s_ticks++;
+    k_proc_tick();
 }
 
 static void sgi_isr(void)
@@ -172,6 +177,13 @@ static void lesson_processes(void)
     k_proc_run(execed, &code, &faulted);
     k_proc_reap(execed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)execed,
+             code);
+
+    /* One that never yields: the timer takes the CPU away from it. */
+    k_pid spinner = k_proc_spawn(PROGRAM, 4u);
+    k_proc_run(spinner, &code, &faulted);
+    k_proc_reap(spinner);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)spinner,
              code);
 }
 

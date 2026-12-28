@@ -86,11 +86,21 @@ void hal_boot_info(void);
 
 /* User mode (unix profile) -------------------------------------------------- */
 
+/* How a program stopped when hal_user_enter or hal_user_enter_ctx
+ * returns. EXITED: the exit system call, with its code in *exit_code.
+ * FAULTED: the program faulted; the HAL printed the fault and the code
+ * is 0. SUSPENDED: the kernel took the CPU away (a switch inside a
+ * system call, or an interrupt the kernel turned into a preemption);
+ * the program's registers were handed to the kernel and it is to be
+ * resumed with hal_user_ctx_load or hal_user_enter_ctx. */
+#define HAL_USER_EXITED 0
+#define HAL_USER_FAULTED (-1)
+#define HAL_USER_SUSPENDED 1
+
 /* Runs the user program at `entry` (a user address) on the user stack
  * ending at `sp`, with `arg` in r0, and returns when the program stops:
- * 0 when it called the exit system call (the code is in *exit_code), -1
- * when it faulted (the fault was printed). On Cortex-M this does not
- * exist. The page table for the low half must already be the program's
+ * HAL_USER_EXITED, HAL_USER_FAULTED or HAL_USER_SUSPENDED (see above).
+ * On Cortex-M this does not exist. The page table for the low half must already be the program's
  * (hal/mmu.h). Interrupts stay enabled in user mode.
  *
  * The program may clobber every register: the callee-saved ones are
@@ -124,8 +134,24 @@ void hal_user_ctx_load(const hal_user_ctx *ctx) __attribute__((noreturn));
  * context instead of starting at its entry (a parent after its child
  * exited). Returns the same way as hal_user_enter. Call this rather than
  * hal_user_ctx_load when the kernel is not inside a system call: the
- * program's next exit lands in this call's frame. */
+ * program's next stop lands in this call's frame. */
 int hal_user_enter_ctx(const hal_user_ctx *ctx, uint32_t *exit_code);
+
+/* Kernel: an interrupt hit a program, and `saved` holds the registers
+ * it had. Returns true to take the CPU away from it: the kernel keeps
+ * the context (copies it where it resumes the program from) and the
+ * HAL then suspends the program, so the kernel's loop can run another
+ * one; false to let the program continue from where the interrupt hit
+ * it. Called from the interrupt handler, interrupts masked. */
+bool hal_user_preempt(const hal_user_ctx *saved);
+
+/* Cortex-A: ends the running program's turn from inside a system call
+ * handler: the program does not return there. `outcome` is what the
+ * hal_user_enter_ctx call that ran it returns (HAL_USER_SUSPENDED to
+ * have the kernel's loop run something else, the program's registers
+ * having been saved by the kernel first). Never returns. Interrupts
+ * must be masked before the call when the handler did not mask them. */
+void hal_user_resume(int outcome, uint32_t code) __attribute__((noreturn));
 
 /* Kernel: handles the system call `nr` made from user mode with arguments
    a0 to a2 (in r0 to r3 of the trap); the return value is the user's r0

@@ -107,6 +107,16 @@ typedef struct {
     uint32_t r0, r1, r2, r3, r12, lr;
 } arm_a_frame_t;
 
+/* The full frame, as vector_svc and vector_irq push it: r0-r3, r4-r11,
+ * r12, lr. */
+typedef struct {
+    uint32_t r0, r1, r2, r3;
+    uint32_t r4, r5, r6, r7, r8, r9, r10, r11;
+    uint32_t r12, lr;
+} arm_a_svc_frame_t;
+
+static void hal_user_ctx_save_frame(const arm_a_svc_frame_t *f, uint32_t spsr, hal_user_ctx *c);
+
 /* The vector table calls these with (pc, spsr, frame); see startup.S. */
 void hal_exc_undef(uint32_t lr, uint32_t spsr, uint32_t *frame);
 void hal_exc_pabt(uint32_t lr, uint32_t spsr, uint32_t *frame);
@@ -125,7 +135,7 @@ static void fault(const char *kind, uint32_t lr, uint32_t spsr)
 {
     if (from_user(spsr)) {
         k_printf("user fault: %s at pc=%#" PRIx32 "\n", kind, lr);
-        hal_user_resume(1, 0);
+        hal_user_resume(HAL_USER_FAULTED, 0);
     }
     hal_panic("%s: lr=%#" PRIx32 " spsr=%#" PRIx32, kind, lr, spsr);
 }
@@ -154,7 +164,7 @@ static void abort_fault(const char *kind, uint32_t lr, uint32_t spsr, uint32_t f
     if (from_user(spsr)) {
         k_printf("user fault: %s: pc=%#" PRIx32 " far=%#" PRIx32 " %s%s\n", kind, lr, far,
                  fsr_kind(fsr, write), write ? " on write" : "");
-        hal_user_resume(1, 0);
+        hal_user_resume(HAL_USER_FAULTED, 0);
     }
     hal_panic("%s: pc=%#" PRIx32 " far=%#" PRIx32 " %s%s", kind, lr, far,
               fsr_kind(fsr, write), write ? " on write" : "");
@@ -179,13 +189,23 @@ void hal_exc_dabt(uint32_t lr, uint32_t spsr, uint32_t *frame)
     abort_fault("data abort", lr, spsr, arm_a_dfar(), fsr, (fsr & (1u << 11)) != 0u);
 }
 
-/* The IRQ vector lands here with the CPU's IRQ line masked. */
+/* The IRQ vector lands here with the CPU's IRQ line masked, the frame
+ * holding every register (vector_irq uses the full entry). The device
+ * is dealt with first; then, if the interrupt hit a program, the
+ * kernel may take the CPU away from it: it keeps the program's
+ * registers from the frame and says so, and the program is suspended
+ * exactly where it was, to be run again from the kernel's loop. */
 void hal_irq_entry(uint32_t lr, uint32_t spsr, uint32_t *frame)
 {
     (void)lr;
-    (void)spsr;
-    (void)frame;
     hal_irq_isr();
+    if (from_user(spsr)) {
+        hal_user_ctx saved;
+        hal_user_ctx_save_frame((const arm_a_svc_frame_t *)frame, spsr, &saved);
+        if (hal_user_preempt(&saved)) {
+            hal_user_resume(HAL_USER_SUSPENDED, 0);
+        }
+    }
 }
 
 /* The FIQ vector: the kernel uses none, so a FIQ is a configuration error. */
@@ -201,12 +221,6 @@ void hal_fiq_entry(uint32_t lr, uint32_t spsr, uint32_t *frame)
  * and the kernel running on its own stack and its own table. Number 0
  * ends the program; anything else belongs to the kernel, and whatever
  * the kernel returns is the user's r0 after the trap. */
-/* The SVC frame, as vector_svc pushes it: r0-r3, r4-r11, r12, lr. */
-typedef struct {
-    uint32_t r0, r1, r2, r3;
-    uint32_t r4, r5, r6, r7, r8, r9, r10, r11;
-    uint32_t r12, lr;
-} arm_a_svc_frame_t;
 
 /* The trap the kernel is answering: kept so hal_user_ctx_save can copy
  * the user's registers out of it. */
@@ -227,7 +241,7 @@ void hal_svc_entry(uint32_t lr, uint32_t spsr, uint32_t *frame)
     s_svc_frame = f;
     s_svc_spsr = spsr;
     if (f->r0 == HAL_SYS_EXIT) {
-        hal_user_resume(0, f->r1);
+        hal_user_resume(HAL_USER_EXITED, f->r1);
     }
     f->r0 = hal_user_syscall_handler(f->r0, f->r1, f->r2, f->r3);
 }
@@ -240,7 +254,7 @@ static uint32_t s_resume_sp;
 static uint32_t s_resume_pc;
 static uint32_t s_resume_cpsr;
 static uint32_t s_exit_code;
-static int s_faulted;
+static int s_outcome;   /* HAL_USER_EXITED, HAL_USER_FAULTED or HAL_USER_SUSPENDED */
 
 /* Both entry points save where the kernel resumes when the program stops
  * (the instruction after the jump, this stack) and come back through the
@@ -248,7 +262,7 @@ static int s_faulted;
  * entered it, so a resumed program needs a fresh frame of its own. */
 static void user_prologue(void)
 {
-    s_faulted = 0;
+    s_outcome = HAL_USER_EXITED;
     s_exit_code = 0;
     s_resume_cpsr = arm_a_cpsr();
     arm_a_irq_disable();
@@ -260,7 +274,7 @@ static int user_epilogue(uint32_t *exit_code)
 {
     hal_mmu_user_clear();
     *exit_code = s_exit_code;
-    return s_faulted ? -1 : 0;
+    return s_outcome;
 }
 
 int hal_user_enter(uintptr_t entry, uintptr_t sp, uint32_t arg, uint32_t *exit_code)
@@ -326,10 +340,10 @@ resumed:
  * from an abort handler (fault). In both cases the exception is not
  * returned from, so the mode stays what the handler runs in (SVC or ABT)
  * and is set back to SVC here. Never returns. */
-void hal_user_resume(int faulted, uint32_t code)
+void hal_user_resume(int outcome, uint32_t code)
 {
     hal_mmu_user_clear();
-    s_faulted = faulted;
+    s_outcome = outcome;
     s_exit_code = code;
     register uint32_t in_sp __asm__("r4") = s_resume_sp;
     register uint32_t in_cpsr __asm__("r5") = s_resume_cpsr & 0xFFu;
@@ -374,27 +388,32 @@ static void user_sp_lr(uint32_t *sp, uint32_t *lr)
         : "r2", "r3", "memory");
 }
 
+static void hal_user_ctx_save_frame(const arm_a_svc_frame_t *f, uint32_t spsr, hal_user_ctx *c)
+{
+    c->r0 = f->r0;
+    c->r1 = f->r1;
+    c->r2 = f->r2;
+    c->r3 = f->r3;
+    c->r4 = f->r4;
+    c->r5 = f->r5;
+    c->r6 = f->r6;
+    c->r7 = f->r7;
+    c->r8 = f->r8;
+    c->r9 = f->r9;
+    c->r10 = f->r10;
+    c->r11 = f->r11;
+    c->r12 = f->r12;
+    user_sp_lr(&c->sp_usr, &c->lr_usr);
+    c->pc = f->lr;
+    c->cpsr = spsr;
+}
+
 void hal_user_ctx_save(hal_user_ctx *c)
 {
     if (!s_svc_frame) {
         hal_panic("hal_user_ctx_save outside a system call");
     }
-    c->r0 = s_svc_frame->r0;
-    c->r1 = s_svc_frame->r1;
-    c->r2 = s_svc_frame->r2;
-    c->r3 = s_svc_frame->r3;
-    c->r4 = s_svc_frame->r4;
-    c->r5 = s_svc_frame->r5;
-    c->r6 = s_svc_frame->r6;
-    c->r7 = s_svc_frame->r7;
-    c->r8 = s_svc_frame->r8;
-    c->r9 = s_svc_frame->r9;
-    c->r10 = s_svc_frame->r10;
-    c->r11 = s_svc_frame->r11;
-    c->r12 = s_svc_frame->r12;
-    user_sp_lr(&c->sp_usr, &c->lr_usr);
-    c->pc = s_svc_frame->lr;
-    c->cpsr = s_svc_spsr;
+    hal_user_ctx_save_frame(s_svc_frame, s_svc_spsr, c);
 }
 
 void hal_user_ctx_load(const hal_user_ctx *to)

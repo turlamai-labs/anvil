@@ -329,9 +329,10 @@ thread function that @emph{return}s is a bug, and @racket[hal_ctx_returned]
 says so: a thread must end with @racket[k_thread_exit], which marks it
 unrunnable and switches away for good.
 
-@margin-note{The RTOS profile pre-empts; this one does not yet. Pre-emption
-adds a timer-driven yield and per-thread interrupt masks; it changes who
-calls @racket[k_thread_yield], not the swap.}
+@margin-note{The RTOS profile pre-empts, and the unix profile's processes
+do since milestone 8 (@secref["guide-unix-m8"]); kernel threads do not.
+Pre-emption adds a timer-driven yield and per-thread interrupt masks; it
+changes who calls @racket[k_thread_yield], not the swap.}
 
 @filepath{examples/unix/main.c} creates four threads: three that print a
 round number and yield, and one that runs the user program of the
@@ -374,10 +375,11 @@ incremented.
 
 A process is a program plus an address space of its own.
 @filepath{kernel/unix/k_proc.c} keeps at most eight of them in a static
-array: a name, a state (@tt{FREE}, @tt{RUNNING} or @tt{ZOMBIE}), the
-parent's id, the entry and stack the program starts with, the exit code,
-a saved user context and a level-1 page table of 16 KB. The sections
-that back the table come from a fixed arena of physical memory
+array: a name, a state (@tt{FREE}, @tt{RUNNING}, @tt{BLOCKED} or
+@tt{ZOMBIE}), the parent's id, the child a blocked process waits for,
+the entry and stack the program starts with, the exit code, a saved
+user context and a level-1 page table of 16 KB. The sections that back
+the table come from a fixed arena of physical memory
 (@racket[0x41000000] to @racket[0x43000000]); one bit per section is
 the allocator.
 
@@ -389,25 +391,20 @@ process rather than a program is what happens on the way out:
 @itemize[
  @item{@bold{exit} is the HAL's @racket[HAL_SYS_EXIT] system call: the
  SVC handler abandons the program and the kernel resumes where
- @racket[hal_user_enter] left off, with the code. The process becomes a
+ @racket[hal_user_enter_ctx] left off, with the code. The process becomes a
  zombie until its parent waits for it.}
  @item{@bold{fork} is the kernel's system call @racket[K_SYS_FORK]. The
  kernel copies every section of the parent's table into a section of the
- child's own, copies the parent's saved registers into the child, sets
- the child's r0 to 0 and continues the @italic{child} at once, on its
- own table, from the instruction after the @tt{svc}. When the child
- exits, the kernel resumes the @italic{parent} from its saved
- registers with the child's id in r0: that is fork's return value there.}
+ child's own, copies the parent's saved registers into the child and sets
+ the child's r0 to 0; the child is @tt{RUNNING} and runs at its turn.
+ The parent's fork returns the child's id at once.}
  @item{@bold{wait} is @racket[K_SYS_WAIT]: the parent asks for a child's
- exit code, which the kernel hands over once the child is a zombie,
- freeing its slot.}
+ exit code. A child that has already exited is a zombie, and the code is
+ handed over at once, the slot freed; a child that still runs makes the
+ parent @tt{BLOCKED} until the child's exit wakes it.}
 ]
 
-The scheduling is cooperative and nested: nothing pre-empts a process,
-and fork runs the child to its exit before the parent's fork returns.
-That keeps every piece small and the order of the lesson's lines is the
-order of the calls, but it is not how a Unix feels: timer-driven
-preemption belongs with the hardware milestone (docs/ROADMAP.md).
+Who runs when is @secref["guide-unix-m8"].
 
 The user context is the one new HAL idea. @racket[hal_user_ctx_save]
 copies the registers the SVC entry pushed (all of them, r0 to r12 and
@@ -420,14 +417,15 @@ has had every register, so the kernel code at the resume point tells
 the compiler so (an empty @tt{asm} with every register clobbered): the
 faults this avoids are subtle, see docs/HISTORY.md.
 
-The lesson runs @filepath{examples/unix/user_hello.c} twice. The first
-process (argument 0) reads a kernel address and is stopped by the
-kernel: a fault in one process ends that process and nothing else. The
-second forks. The child writes, adds 100 to the program's variable
-(4761) and exits with 7; the parent, back from fork, still sees its own
-copy (4661), waits for the child and exits with its code. The two
-numbers, 4661 and 4761, are the address space copy: the child's write
-went to its own section.
+The lesson runs @filepath{examples/unix/user_hello.c} four times
+(@secref["guide-unix-m8"] has the last two). The first process
+(argument 0) reads a kernel address and is stopped by the kernel: a
+fault in one process ends that process and nothing else. The second
+forks. The child writes, adds 100 to the program's variable (4761) and
+exits with 7; the parent, back from fork, still sees its own copy
+(4661), waits for the child and exits with its code. The two numbers,
+4661 and 4761, are the address space copy: the child's write went to
+its own section.
 
 @subsection[#:tag "guide-unix-m7"]{Unix: files}
 
@@ -469,7 +467,9 @@ checks the new file (@racket[k_elf_check]) before it gives up the old
 image, so a failed exec returns -1 and the program goes on; a
 successful one releases the old sections, maps the new image, writes
 the registers a fresh program starts with (the same @racket[ctx_start]
-spawn uses), and continues the process through @racket[hal_user_ctx_load].
+spawn uses), and hands the process back to the scheduler
+(@racket[hal_user_resume] with @racket[HAL_USER_SUSPENDED]), which runs
+the new program at the process's next turn.
 Its open files stay open: that is why the exec'd image in the lesson
 writes through descriptor 0, which the previous image opened.
 
@@ -487,6 +487,99 @@ and ends as that image: it writes @tt{hello from the exec'd image},
 reports 4242 and exits with 5. The process id never changed, and the
 kernel's line says so: @tt{proc 1 (user_hello): exec ... from
 /bin/user_hello}.
+
+@subsection[#:tag "guide-unix-m8"]{Unix: scheduling}
+
+Until milestone 8 a process ran until it called the kernel, fork ran
+the child to its exit inside the parent's fork, and a program that never
+called the kernel ran forever. Milestone 8 gives the unix profile the
+one thing that makes it feel like a Unix: the kernel decides who runs.
+Everything is in @filepath{kernel/unix/k_proc.c}, in three parts.
+
+@bold{The loop.} @racket[k_proc_run] is the scheduler. It picks the next
+@tt{RUNNING} process after the one that ran last, round robin over the
+table (@racket[pick_next]; the one that ran last is the last candidate,
+so a single process always runs), switches to its table, and enters it
+with @racket[hal_user_enter_ctx]. That call returns when the process
+that ran stops being the one that runs, and the value says why:
+
+@itemize[
+ @item{@racket[HAL_USER_EXITED]: the program called exit. The process is a
+ zombie, its files are closed, and a parent blocked in @tt{wait} for it
+ becomes @tt{RUNNING} with the exit code already in its saved r0, which
+ is what @tt{wait} returns there.}
+ @item{@racket[HAL_USER_FAULTED]: the same, with the fault flag.}
+ @item{@racket[HAL_USER_SUSPENDED]: the program did not end; the kernel
+ took the CPU away and has the program's registers in the process's
+ context. The loop just picks the next process.}
+]
+
+The loop returns when no process is @tt{RUNNING}: every one has exited,
+or blocks for a child that will never exit (a deadlock, which the kernel
+does not detect; the lesson has none). A parent that exits before its
+children does not stop them: @racket[k_proc_run] runs the whole family.
+
+@bold{Giving up the CPU.} Two system calls end a process's turn without
+ending the process, both through the same @racket[suspend_current]:
+save the registers from the SVC frame into the process's context and
+call @racket[hal_user_resume] with @racket[HAL_USER_SUSPENDED], which
+goes back to the @racket[hal_user_enter_ctx] call that entered the
+program, as if the program had exited, but with the outcome saying
+``not finished''.
+
+@itemize[
+ @item{@racket[K_SYS_YIELD] (15): the program says ``my turn is over''.
+ The process stays @tt{RUNNING} and gets the CPU again when its turn
+ comes round.}
+ @item{@racket[K_SYS_WAIT] for a child that is still @tt{RUNNING}: the
+ process is @tt{BLOCKED} and @racket[waiting] names the child. Only the
+ child's exit wakes it (see the loop above); a @tt{wait} for a child
+ that has exited returns at once.}
+]
+
+@bold{Taking the CPU away.} The tick interrupt calls
+@racket[k_proc_tick], which counts the running process's slice and the
+ticks since boot (@racket[k_proc_ticks], also a system call,
+@racket[K_SYS_TICKS] (14), so a program can measure time). The IRQ
+entry (@racket[hal_irq_entry]) keeps the full frame of the interrupted
+program, and when the interrupt hit user mode it hands the frame to the
+kernel: @racket[hal_user_preempt] says yes when the process is
+@tt{RUNNING} and has run for @racket[K_PROC_QUOTA_TICKS] ticks (two,
+200 ms), keeps the registers in the process's context, and the HAL
+returns from the interrupt the way it returns from a system call that
+suspended the program: @racket[hal_user_resume] with
+@racket[HAL_USER_SUSPENDED], which lands in the scheduler's loop, which
+picks another process. The kernel's line @tt{proc N (name) preempted at
+tick T} is written there.
+
+Two things keep this simple, and both are deliberate. A preemption
+happens only when the interrupt hits @italic{user mode}: in a system
+call the CPU is already in the kernel, and the kernel does not switch
+processes in the middle of a call, so kernel data needs no locks yet
+(@racket[hal_user_preempt] is never asked then). And the quota is two
+ticks: one tick is 100 ms, and the lesson's programs are faster than
+that except the one that spins on purpose.
+
+The lesson's third and fourth runs show both halves. The third
+(argument 1, the fork) now interleaves: the parent writes
+@tt{hello from the parent} and yields, the child writes @tt{hello from
+the child} and yields, the parent writes again and calls @tt{wait} for
+a child that still runs, so it blocks; the child, the only
+@tt{RUNNING} process, writes @tt{hello from the child again} and exits
+with 7; the parent wakes, its @tt{wait} returns 7, it writes
+@tt{hello again from the parent} and exits with 7. The fourth
+(argument 4) never calls @tt{yield}: it asks for the tick count and
+spins for ten ticks, and the kernel's @tt{preempted at tick} lines
+appear every two ticks until it reports 4444 and exits. Between the
+preemptions there is nothing else to run, so the loop picks the same
+process again at once; the lines show the kernel taking the CPU and
+giving it back, which is what a scheduler does when it is the only
+candidate.
+
+@margin-note{The RTOS profile has had a priority pre-emptive scheduler
+since milestone 1; the unix profile now has round-robin with time
+slices, the way a time-sharing system does. Priorities, sleep and
+timers that wake processes are not here yet: docs/ROADMAP.md.}
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -701,7 +794,7 @@ standard's own error for the rest.
  @item{@secref["guide-unix-proc"] gives each run an address space of
  its own (@racket[k_proc_spawn], @racket[k_proc_run]) and the three
  system calls a Unix is built on: fork, wait and exit.}
- @item{Not yet: preemption, copy-on-write, second-level pages.}
+ @item{Not yet: copy-on-write, second-level pages.}
 ]
 
 @subsection{Milestone 7 (unix): files}
@@ -713,6 +806,21 @@ standard's own error for the rest.
  (@racket[k_file_open]), a ROM file system (@racket[k_romfs_mount]) and
  exec (@racket[k_proc_exec]).}
  @item{Not yet: directories, dup, pipes, a writable file system.}
+]
+
+@subsection{Milestone 8 (unix): scheduling}
+
+@itemize[
+ @item{@secref["guide-unix-m8"] gives the unix profile its scheduler: a
+ round-robin loop over the @tt{RUNNING} processes (@racket[k_proc_run],
+ @racket[pick_next]), processes that give up the CPU (@racket[K_SYS_YIELD])
+ or block for a child (@racket[K_SYS_WAIT], state @tt{BLOCKED}), and
+ preemption at the tick interrupt after a time slice
+ (@racket[hal_user_preempt], @racket[K_PROC_QUOTA_TICKS]), with the tick
+ count as a system call (@racket[K_SYS_TICKS]).}
+ @item{Not yet: priorities, sleep, timers that wake processes, locks
+ in the kernel (not needed while a call is never interrupted by a
+ switch).}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -774,14 +882,35 @@ fills @racket[ctx] from the system call frame the program's latest
 @tt{svc} left. Only valid inside a system call.}
 
 @defproc[(hal_user_ctx_load [ctx hal_user_ctx?]) void?]{Cortex-A:
-restores @racket[ctx] and returns to the program: the way back from
-fork. Never returns; the program's table must be in TTBR0.}
+restores @racket[ctx] and returns to the program: the way the scheduler
+resumes a saved process. Never returns; the program's table must be in TTBR0.}
 
 @defproc[(hal_user_enter_ctx [ctx hal_user_ctx?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Cortex-A:
 like @racket[hal_user_enter], for a program saved with
-@racket[hal_user_ctx_save] instead of one that never ran. Returns 0 with
-the exit code in @racket[exit-code] when the program exits, -1 after a
-fault.}
+@racket[hal_user_ctx_save] instead of one that never ran. Returns
+@racket[HAL_USER_EXITED] (0) with the exit code in @racket[exit-code]
+when the program exits, @racket[HAL_USER_FAULTED] (-1) after a fault,
+and @racket[HAL_USER_SUSPENDED] (1) when the kernel took the CPU away
+from the program (@racket[hal_user_resume] from a system call, or
+@racket[hal_user_preempt] from the tick interrupt) and its registers are
+in the process's context.}
+
+@defproc[(hal_user_resume [outcome exact-integer?] [code exact-nonnegative-integer?]) void?]{Cortex-A:
+ends the running program's turn from inside a system call handler or an
+interrupt handler: the program does not return there. The kernel
+resumes where the @racket[hal_user_enter_ctx] that entered the program
+was called, and that call returns @racket[outcome] (@racket[HAL_USER_SUSPENDED]
+after the kernel saved the registers, @racket[HAL_USER_EXITED] for exit,
+@racket[HAL_USER_FAULTED] for a fault). Never returns.}
+
+@defproc[(hal_user_preempt [saved hal_user_ctx?]) boolean?]{Cortex-A,
+called by the HAL from the interrupt entry when the interrupt hit a
+program: @racket[saved] holds the program's registers. The kernel
+returns true when it keeps them (the process has used its time slice) and
+the HAL then returns from the interrupt as from a suspended system call;
+false when the program is to go on. Defined in
+@filepath{kernel/unix/k_proc.c}; never asked while the kernel is in a
+system call, since a call is never interrupted by a switch.}
 
 @defproc[(hal_ctx_make [stack-top exact-nonnegative-integer?] [entry procedure?] [arg any/c]) exact-nonnegative-integer?]{Cortex-A:
 writes the stack frame a never-run kernel thread starts from, nine words
@@ -847,7 +976,10 @@ false.}
 
 Defined in @filepath{kernel/unix/k_proc.h}. System calls:
 @racket[K_SYS_FORK] (10), @racket[K_SYS_WAIT] (11), @racket[K_SYS_GETPID]
-(12), @racket[K_SYS_EXEC] (13); exit stays the HAL's @racket[HAL_SYS_EXIT].
+(12), @racket[K_SYS_EXEC] (13), @racket[K_SYS_TICKS] (14),
+@racket[K_SYS_YIELD] (15); exit stays the HAL's @racket[HAL_SYS_EXIT].
+@defthing[K_PROC_QUOTA_TICKS uint32?]{Ticks a process may run before the
+scheduler takes the CPU away at the next tick; 2.}
 
 @defproc[(k_proc_spawn [path string?] [arg exact-nonnegative-integer?]) pid?]{Loads
 the ELF file at @racket[path] (through @racket[k_vfs_lookup]) as a new
@@ -858,21 +990,31 @@ loadable ELF. The process runs at @racket[k_proc_run].}
 @defproc[(k_proc_exec [path string?] [arg exact-nonnegative-integer?]) exact-integer?]{Replaces
 the running process's program with the file at @racket[path], which
 starts with @racket[arg] in r0, after @racket[k_elf_check] has accepted
-it, and continues the process at that program's first instruction with
-its open files kept; never returns then. Returns -1, the program going
-on, when the path is not a loadable ELF.}
+it, and suspends the process; the scheduler runs the new program at the
+process's next turn, with its open files kept; never returns then.
+Returns -1, the program going on, when the path is not a loadable ELF.}
 
-@defproc[(k_proc_run [pid pid?] [exit-code (box/c exact-nonnegative-integer?)] [faulted (box/c boolean?)]) exact-integer?]{Runs
-@racket[pid] and every process it forks until @racket[pid] exits, then
-returns its exit code and whether it faulted. A forked child runs inside
-its parent's fork; the parent continues when the child has exited.}
+@defproc[(k_proc_run [pid pid?] [exit-code (box/c exact-nonnegative-integer?)] [faulted (box/c boolean?)]) exact-integer?]{The
+scheduler: runs @racket[pid] and every process it forks, round robin,
+until no process is @tt{RUNNING}, then returns @racket[pid]'s exit code
+and whether it faulted. A process that yields stays @tt{RUNNING}; one
+that waits for a child that still runs is @tt{BLOCKED} until the child
+exits; one that has run @racket[K_PROC_QUOTA_TICKS] ticks is preempted at
+the next tick (@racket[hal_user_preempt]).}
 
 @defproc[(k_proc_syscall [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [result (box/c exact-nonnegative-integer?)]) boolean?]{Kernel:
 answers the system calls above and stores the program's r0 in
 @racket[result]; false when @racket[nr] is not one of them, so the caller
-can try its own. @tt{fork} does not return to the caller: it continues as
-the child and comes back through @racket[k_proc_run] when the child
-exits.}
+can try its own. @tt{fork} makes the child @tt{RUNNING} with a copy of
+the parent's registers (r0 = 0) and returns the child's id to the
+parent. @tt{yield}, and @tt{wait} for a child that still runs, do not
+return to the caller: they suspend the process (@racket[hal_user_resume])
+and the scheduler's loop goes on.}
+
+@defproc[(k_proc_tick) void?]{The kernel's tick, called from the tick
+interrupt: counts the running process's slice and the ticks since boot.}
+@defproc[(k_proc_ticks) uint32?]{Ticks since the kernel's first tick;
+what @racket[K_SYS_TICKS] returns.}
 
 @defproc[(k_proc_current) pid?]{The running process; 0 outside
 @racket[k_proc_run].}

@@ -5,6 +5,24 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Unix: scheduling. `k_proc_run` is now a round-robin scheduler over the
+  RUNNING processes: fork makes the child RUNNING and returns its id to
+  the parent at once; `K_SYS_YIELD` (new) gives up the CPU; `K_SYS_WAIT`
+  blocks the parent (state BLOCKED) while the child still runs and wakes
+  it with the exit code; the tick interrupt calls `k_proc_tick` and, when
+  the interrupt hit user mode, `hal_user_preempt` takes the CPU away
+  after `K_PROC_QUOTA_TICKS` (2) ticks; `K_SYS_TICKS` (new) returns the
+  tick count. `hal_user_enter`/`hal_user_enter_ctx` return
+  `HAL_USER_EXITED`/`HAL_USER_FAULTED`/`HAL_USER_SUSPENDED`; the new
+  `hal_user_resume` ends a program's turn from a system call or interrupt
+  handler; the IRQ entry saves the full frame like SVC. The lesson's fork
+  now interleaves (parent, child, parent blocks, child exits, parent
+  resumes) and a fourth run spins for ten ticks and is preempted five
+  times. Manual: "Unix: scheduling" chapter, scheduling reference,
+  Milestone 8 (1) done.
+
 ### Added
 
 - Unix: files. `kernel/unix/k_dev.{h,c}` is the character device model

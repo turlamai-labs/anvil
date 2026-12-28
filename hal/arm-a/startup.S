@@ -171,12 +171,17 @@ g_vectors:
     movs pc, lr
     .endm
 
-    /* The SVC entry saves the callee-saved registers as well, in the frame
-     * after r0-r3: the kernel may keep a copy of the whole user context
-     * (hal_user_ctx_save) and resume another process from its own copy
-     * (hal_user_ctx_load), which needs the user's r4-r11, not the
-     * kernel's. The frame is r0-r3, r4-r11, r12, lr in that order. */
-    .macro vec_entry_full, c_handler
+    /* The SVC and IRQ entries save the callee-saved registers as well, in
+     * the frame after r0-r3: the kernel may keep a copy of the whole user
+     * context (hal_user_ctx_save) and resume another process from its
+     * own copy (hal_user_ctx_load), which needs the user's r4-r11, not
+     * the kernel's. The frame is r0-r3, r4-r11, r12, lr in that order.
+     * link_adjust is 0 for SVC (lr is the return address already) and 4
+     * for IRQ. */
+    .macro vec_entry_full, link_adjust, c_handler
+    .if \link_adjust != 0
+    sub lr, lr, #\link_adjust
+    .endif
     push {r0-r3, r4-r11, r12, lr}
     mrs r1, spsr
     mov r0, lr
@@ -193,9 +198,11 @@ vector_pabt:
 vector_dabt:
     vec_entry 8, hal_exc_dabt
 vector_irq:
-    vec_entry 4, hal_irq_entry
+    /* The full frame: an interrupt that hits a program may switch to
+     * another one, which needs every register the program had. */
+    vec_entry_full 4, hal_irq_entry
 vector_svc:
-    vec_entry_full hal_svc_entry
+    vec_entry_full 0, hal_svc_entry
 vector_fiq:
     vec_entry 4, hal_fiq_entry
 

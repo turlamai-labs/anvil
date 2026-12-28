@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ji Ren
  *
  * Processes (see k_proc.h). Read it in this order: the arena, the
- * loader's callback, spawn, the run loop, then fork.
+ * loader's callback, spawn, the scheduler, then the system calls.
  */
 
 #include <inttypes.h>
@@ -17,25 +17,32 @@
 
 typedef enum {
     K_PROC_FREE,
-    K_PROC_RUNNING,
-    K_PROC_ZOMBIE,
+    K_PROC_RUNNING,   /* may be run by the scheduler */
+    K_PROC_BLOCKED,   /* in wait for a child that has not exited */
+    K_PROC_ZOMBIE,    /* exited, not reaped by its parent yet */
 } k_proc_state;
 
 struct k_proc {
     const char *name;
     k_proc_state state;
     k_pid parent;
+    k_pid waiting;   /* the child a BLOCKED process waits for */
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
     /* Where the program resumes: written at spawn and exec for a program
-     * that never ran, saved at fork, loaded when it is run again. */
+     * that never ran, taken at fork for the child, and taken at every
+     * switch since: yield, blocking wait, preemption. */
     hal_user_ctx ctx;
     uint32_t table[HAL_MMU_L1_ENTRIES] __attribute__((aligned(HAL_MMU_L1_ALIGN)));
 };
 
 static struct k_proc s_procs[K_MAX_PROCS];
 static k_pid s_current = K_PID_NONE;
+static k_pid s_last_run = K_PID_NONE;   /* the scheduler's round-robin mark */
+/* Ticks since the running process got the CPU, and since boot. */
+static uint32_t s_slice_ticks;
+static uint32_t s_ticks_total;
 /* One bit per section of the arena, set while allocated. 32 MB of 1 MB
  * sections is exactly one word, which is all the allocator is. */
 static uint32_t s_arena_bits;
@@ -171,6 +178,7 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->name = file.name;
     p->state = K_PROC_RUNNING;
     p->parent = K_PID_NONE;
+    p->waiting = K_PID_NONE;
     p->arg = arg;
     ctx_start(&p->ctx, entry, arg);
     k_printf("[unix  ] proc %" PRIu32 " (%s): %s, %" PRIu32 " bytes, entry %#" PRIx32 "\n",
@@ -178,66 +186,128 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     return pid;
 }
 
-/* The run loop -------------------------------------------------------------
+/* The scheduler ------------------------------------------------------------
  *
  * A process runs from its saved context: the one ctx_start wrote for a
- * process that never ran, or the one fork saved. hal_user_enter_ctx
- * returns when the process that was running exits (or faults). Which
- * one that is, is s_current: fork or exec may have changed it. The
- * process that exited is a zombie until its parent waits for it or
- * k_proc_run returns; then the parent continues with the child's id in
- * its r0 (that is fork's return value in the parent).
+ * program that never ran, or the one taken at its last system call or
+ * preemption. hal_user_enter_ctx returns when the process that was
+ * running stops: it exited, it faulted, or the kernel took the CPU away
+ * (HAL_USER_SUSPENDED: a yield, a wait with nothing to collect yet, or
+ * a timer preemption). The loop then takes the next process in
+ * round-robin order that is RUNNING, and runs it; it returns when no
+ * process is RUNNING any more, which is when the family k_proc_run
+ * started has all exited (a parent that exits before its children does
+ * not stop them).
+ *
+ * A program reaches the kernel through a system call, a fault or an
+ * interrupt; the first two come back through hal_user_enter_ctx's
+ * return value, the third through hal_user_preempt (below) when the
+ * slice is up, and that too comes back as HAL_USER_SUSPENDED. So there
+ * is exactly one place a process is suspended (its context) and one
+ * place it is resumed: here.
  */
+static k_pid pick_next(void);
+
 int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
 {
     struct k_proc *first = proc_slot(pid);
     if (!first || first->state != K_PROC_RUNNING) {
         return -2;
     }
-    s_current = pid;
-    struct k_proc *p = &s_procs[s_current];
-    hal_mmu_user_switch(p->table);
-    /* A local: the process that exits may be a forked child, and
-     * hal_user_enter_ctx writes the code through the pointer it was
-     * given. */
-    uint32_t code = 0;
-    int rc = hal_user_enter_ctx(&p->ctx, &code);
+    s_current = K_PID_NONE;
     for (;;) {
-        /* The one that exited is the one that was running, which fork
-         * may have changed since hal_user_enter was called. */
-        p = &s_procs[s_current];
-        p->faulted = (rc != 0);
+        k_pid next = pick_next();
+        if (next == K_PID_NONE) {
+            break;
+        }
+        struct k_proc *p = &s_procs[next];
+        s_current = next;
+        s_slice_ticks = 0u;
+        hal_mmu_user_switch(p->table);
+        /* A local: the process that stops is the one that was running. */
+        uint32_t code = 0;
+        int rc = hal_user_enter_ctx(&p->ctx, &code);
+        if (rc == HAL_USER_SUSPENDED) {
+            /* Its state says what it is waiting for; the registers are
+             * where the kernel put them at the switch. */
+            s_current = K_PID_NONE;
+            continue;
+        }
+        p->faulted = (rc == HAL_USER_FAULTED);
         p->state = K_PROC_ZOMBIE;
         p->exit_code = code;
-        k_file_exit(s_current);
-        k_printf("[unix  ] proc %" PRIu32 " (%s) %s with code %" PRIu32 "\n", (uint32_t)s_current,
+        k_file_exit(next);
+        k_printf("[unix  ] proc %" PRIu32 " (%s) %s with code %" PRIu32 "\n", (uint32_t)next,
                  p->name, p->faulted ? "stopped by the kernel" : "exited", p->exit_code);
-        if (s_current == pid) {
-            *exit_code = p->exit_code;
-            *faulted = p->faulted;
-            s_current = K_PID_NONE;
-            /* The caller's table is back; a child that is still a zombie
-             * is reaped when the caller waits for it or never. */
-            return rc;
+        /* A parent blocked in wait for this one wakes with the code. */
+        struct k_proc *parent = proc_slot(p->parent);
+        if (parent && parent->state == K_PROC_BLOCKED && parent->waiting == next) {
+            parent->ctx.r0 = code;
+            parent->state = K_PROC_RUNNING;
+            parent->waiting = K_PID_NONE;
         }
-        /* A forked child exited: continue its parent where its fork was,
-         * with the child's id as fork's result there. */
-        k_pid child = s_current;
-        k_pid parent_id = p->parent;
-        struct k_proc *parent = proc_slot(parent_id);
-        if (!parent) {
-            hal_panic("k_proc: zombie %" PRIu32 " has no parent", (uint32_t)child);
-        }
-        s_current = parent_id;
-        parent->ctx.r0 = child;
-        hal_mmu_user_switch(parent->table);
-        /* A frame of its own for the parent's next exit: the one the
-         * first entry made is gone (this loop ran on top of it). */
-        rc = hal_user_enter_ctx(&parent->ctx, &code);
+        s_current = K_PID_NONE;
     }
+    struct k_proc *done = proc_slot(pid);
+    *exit_code = done->exit_code;
+    *faulted = done->faulted;
+    return done->faulted ? -1 : 0;
 }
 
-/* fork and wait ------------------------------------------------------------ */
+/* The next process to run: the first RUNNING one after the one that
+ * ran last, wrapping around, with the one that ran last last of all (it
+ * is the only candidate when nothing else can run); the table is small
+ * enough to scan. */
+static k_pid pick_next(void)
+{
+    for (unsigned n = 1u; n <= K_MAX_PROCS; n++) {
+        k_pid i = (k_pid)((s_last_run + n) % K_MAX_PROCS);
+        if (i != K_PID_NONE && s_procs[i].state == K_PROC_RUNNING) {
+            s_last_run = i;
+            return i;
+        }
+    }
+    return K_PID_NONE;
+}
+
+/* The kernel's tick: counts the slice of the process that runs. Called
+ * from the tick interrupt, also while a program runs. */
+void k_proc_tick(void)
+{
+    s_slice_ticks++;
+    s_ticks_total++;
+}
+
+uint32_t k_proc_ticks(void)
+{
+    return s_ticks_total;
+}
+
+/* The HAL hands over the registers of the program an interrupt hit;
+ * when its slice is up, the kernel keeps them and takes the CPU away. */
+bool hal_user_preempt(const hal_user_ctx *saved)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (!cur || cur->state != K_PROC_RUNNING || s_slice_ticks < K_PROC_QUOTA_TICKS) {
+        return false;
+    }
+    cur->ctx = *saved;
+    s_slice_ticks = 0u;
+    k_printf("[unix  ] proc %" PRIu32 " (%s) preempted at tick %" PRIu32 "\n", (uint32_t)s_current,
+             cur->name, s_ticks_total);
+    return true;
+}
+
+/* Suspend the calling process: its registers are in its context and
+ * the kernel's loop takes it from there. Never returns. */
+static void suspend_current(void)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    hal_user_ctx_save(&cur->ctx);
+    hal_user_resume(HAL_USER_SUSPENDED, 0);
+}
+
+/* fork, wait, yield --------------------------------------------------------- */
 
 bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
 {
@@ -246,12 +316,29 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
     case K_SYS_GETPID:
         *result = s_current;
         return true;
+    case K_SYS_TICKS:
+        *result = s_ticks_total;
+        return true;
+    case K_SYS_YIELD:
+        (void)a0;
+        if (cur) {
+            suspend_current();
+        }
+        *result = 0;
+        return true;
     case K_SYS_WAIT: {
         k_pid pid = a0;
         struct k_proc *child = proc_slot(pid);
-        if (!child || child->parent != s_current || child->state != K_PROC_ZOMBIE) {
+        if (!child || child->parent != s_current) {
             *result = (uint32_t)-1;
             return true;
+        }
+        if (child->state != K_PROC_ZOMBIE) {
+            /* Nothing to collect yet: the parent sleeps until the child
+             * exits and the scheduler wakes it with the code in r0. */
+            cur->waiting = pid;
+            cur->state = K_PROC_BLOCKED;
+            suspend_current();
         }
         *result = child->exit_code;
         k_proc_reap(pid);
@@ -288,23 +375,23 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         child->name = cur->name;
         child->state = K_PROC_RUNNING;
         child->parent = s_current;
+        child->waiting = K_PID_NONE;
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;
         /* The child starts where its parent called fork: the same
-         * registers (its own copy of the stack they point at), r0 = 0. */
-        hal_user_ctx_save(&cur->ctx);
-        child->ctx = cur->ctx;
+         * registers (its own copy of the stack they point at), r0 = 0,
+         * which is fork's result there. The parent's fork returns the
+         * child's id, and the scheduler runs the child at the next
+         * switch: a yield, a blocking wait or the end of a slice. */
+        hal_user_ctx_save(&child->ctx);
         child->ctx.r0 = 0;
         /* Open files are inherited: the same descriptions, shared. */
         k_file_fork(s_current, pid);
         k_printf("[unix  ] proc %" PRIu32 " forked: proc %" PRIu32 "\n", (uint32_t)s_current,
                  (uint32_t)pid);
-        /* The child runs first, on its own table. */
-        s_current = pid;
-        hal_mmu_user_switch(child->table);
-        hal_user_ctx_load(&child->ctx);
-        __builtin_unreachable();
+        *result = pid;
+        return true;
     }
     default:
         (void)a0;
@@ -349,9 +436,9 @@ int k_proc_exec(const char *path, uint32_t arg)
     ctx_start(&cur->ctx, entry, arg);
     k_printf("[unix  ] proc %" PRIu32 " (%s): exec %" PRIu32 " bytes from %s\n",
              (uint32_t)s_current, cur->name, file.size, path);
-    /* The same process, a new program: run it from its first
-     * instruction, on the table just written. */
-    hal_mmu_user_switch(cur->table);
-    hal_user_ctx_load(&cur->ctx);
+    /* The same process, a new program: back to the scheduler's loop,
+     * which runs it on the table just written, from its first
+     * instruction. */
+    hal_user_resume(HAL_USER_SUSPENDED, 0);
     __builtin_unreachable();
 }

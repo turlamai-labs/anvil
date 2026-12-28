@@ -26,7 +26,7 @@ milestones additionally require a run on the real board.
 | M5 | Kernel threads: cooperative round-robin scheduler over a static array (`kernel/unix/k_thread.c`), stack swap in assembly (`hal_ctx_switch`), user programs run from a thread | done |
 | M6 | Processes: ELF loader (`kernel/unix/k_elf.c`, programs built as files with `boards/virt/user.ld`), per-process TTBR0 tables, fork/exit/wait (`kernel/unix/k_proc.c`), user context save/load in the HAL | done |
 | M7 | Files: character devices (`kernel/unix/k_dev.c`, console driver), VFS lookup through a mount table (`k_vfs.c`), open file descriptions and per-process descriptors (`k_file.c`), a ROM file system built by the build tool (`k_romfs.c`), exec with a section bitmap (`k_proc.c`) | done |
-| M8 | Directories and a writable file system; `compat/posix`: pthread subset, epoll, mmap, dup, pipes; timer preemption, copy-on-write fork, second-level pages; guide chapter mapping each to Linux | planned |
+| M8 | (1) Scheduling: round-robin scheduler loop (`k_proc_run`), blocking `wait`, `yield`, tick preemption through `hal_user_preempt` with `K_PROC_QUOTA_TICKS`, `K_SYS_TICKS`. (2) Directories and a writable file system. (3) `compat/posix`: pthread subset, epoll, mmap, dup, pipes. (4) Copy-on-write fork, second-level pages; guide chapter mapping each to Linux | (1) done, rest planned |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared

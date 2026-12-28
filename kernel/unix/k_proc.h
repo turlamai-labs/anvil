@@ -5,13 +5,18 @@
  * address space of its own: one level-1 table (hal/mmu.h), sections
  * handed out from a fixed arena, an entry point and a stack. The kernel
  * runs one process at a time; a system call is the only way a process
- * reaches the kernel, and fork, wait and exit are system calls.
+ * reaches the kernel, and fork, wait, yield and exit are system calls.
  *
- * Scheduling is cooperative and nested: fork runs the child at once, to
- * its exit, and only then does the parent's fork return with the child's
- * id. Nothing pre-empts a process (the RTOS profile does; see
- * docs/HISTORY.md), so the order of the lesson's lines is the order of
- * the calls.
+ * Scheduling (k_proc.c) is round robin over the RUNNING processes, in
+ * one loop (k_proc_run): the loop picks the next one, switches to its
+ * table and enters it (hal_user_enter_ctx); when the program comes back
+ * to the kernel the loop looks at why. A process that gives up the CPU
+ * (yield, wait for a child that still runs) is BLOCKED until what it
+ * waits for happens; a process that runs for K_PROC_QUOTA_TICKS ticks
+ * is preempted at the next tick interrupt (hal_user_preempt), which is
+ * what the lines "preempted at tick" in the lesson show. A process
+ * never runs while the kernel is in a system call for another one, so
+ * kernel data needs no locks here yet.
  *
  * The address space is copied, not shared (no copy-on-write yet): every
  * section the parent has is copied into a section of the child's own,
@@ -30,6 +35,16 @@ typedef unsigned k_pid;
 #define K_PID_NONE 0u
 /* Process ids run from 1; 0 is "no process". The table is static. */
 #define K_MAX_PROCS 8u
+/* A process runs for this many ticks before the scheduler takes the CPU
+ * away from it at the next tick interrupt. */
+#define K_PROC_QUOTA_TICKS 2u
+
+/* The kernel's tick (call from the tick interrupt): counts the running
+ * process's slice and the ticks since boot. */
+void k_proc_tick(void);
+
+/* Ticks since the kernel's first tick. */
+uint32_t k_proc_ticks(void);
 
 /* System call numbers of this file, for the kernel's side of the trap
  * (k_proc_syscall) and for the programs (examples/unix). HAL_SYS_EXIT
@@ -40,6 +55,10 @@ typedef unsigned k_pid;
 /* exec: replaces the calling process with the file at the path (a0),
  * which starts with a1 in r0. Never returns to the caller on success. */
 #define K_SYS_EXEC 13u
+/* The scheduler (k_proc.c): ticks since boot, and giving up the CPU
+ * until the scheduler's next turn. */
+#define K_SYS_TICKS 14u
+#define K_SYS_YIELD 15u
 /* Files (k_file.h): a path and three descriptors' worth of operations. */
 #define K_SYS_OPEN 20u
 #define K_SYS_READ 21u
@@ -70,26 +89,31 @@ void k_proc_section_free(uint32_t pa);
  * until k_proc_run(). */
 k_pid k_proc_spawn(const char *path, uint32_t arg);
 
-/* Runs `pid` and every process it forks, until `pid` exits; returns
- * its exit code (the fault flag says whether it faulted). A child is
- * run inside its parent's fork and is gone (reaped or zombie) by the
- * time the parent continues. */
+/* Runs `pid` and every process it forks, round robin, until no process
+ * can run (every one of them has exited or blocks for a child that no
+ * longer runs); returns `pid`'s exit code (the fault flag says whether
+ * it faulted). Children that exit are zombies until the parent waits
+ * for them or k_proc_reap() frees them. */
 int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted);
 
 /* Kernel side of the system calls above: answers `nr` (arguments a0, a1)
  * and stores the program's r0 in *result. Returns false when `nr` is not
- * one of this file's numbers, so the caller can try its own. fork never
- * returns to the caller: it continues as the child (hal_user_ctx_load)
- * and comes back through k_proc_run when the child exits. */
+ * one of this file's numbers, so the caller can try its own. fork makes
+ * the child RUNNING with a copy of the parent's registers (r0 = 0) and
+ * returns the child's id to the parent; the child runs at its turn.
+ * yield and wait (for a child that still runs) do not return to the
+ * caller: they suspend the process and the scheduler's loop continues
+ * (hal_user_resume). */
 bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result);
 
 /* The running process (K_PID_NONE outside k_proc_run). */
 k_pid k_proc_current(void);
 
 /* exec: replaces the running process's program with the file at `path`,
- * which starts with `arg` in r0, and continues it (never returns) at
- * that program's first instruction. Returns -1, leaving the program
- * running, when the path is not a loadable ELF. */
+ * which starts with `arg` in r0, and suspends the process so that the
+ * scheduler's loop runs it at its turn (never returns to the caller).
+ * Returns -1, leaving the program running, when the path is not a
+ * loadable ELF. */
 int k_proc_exec(const char *path, uint32_t arg);
 
 /* Marks a zombie's slot free and gives its sections back. */

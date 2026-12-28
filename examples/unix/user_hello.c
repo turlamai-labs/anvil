@@ -20,8 +20,13 @@
  * With arg == 0 it also tries to read the kernel, which is what the
  * lesson is about: the read faults, and the kernel gets a precise report
  * with the address instead of a corrupted kernel. With arg == 1 it
- * forks: the child inherits the open console, changes its copy of the
- * data and exits with 7; the parent waits for that code and exits with it.
+ * forks: the child inherits the open console and its own copy of the
+ * data; both write, both yield, and the kernel's lines show whose turn
+ * it is. The child exits with 7; the parent waits for that code (which
+ * blocks it, since the child still runs when it asks) and exits with it.
+ * With arg == 4 the program never yields: it spins for ten ticks (the
+ * tick count is a system call), and only the kernel's preemption gives
+ * anything else a turn.
  */
 
 #include <stddef.h>
@@ -36,6 +41,9 @@
 static const char g_greeting[] = "hello from user mode\n";
 static const char g_child[] = "hello from the child\n";
 static const char g_parent[] = "hello again from the parent\n";
+static const char g_parent_first[] = "hello from the parent\n";
+static const char g_child_again[] = "hello from the child again\n";
+static const char g_parent_again[] = "hello from the parent again\n";
 static const char g_execed[] = "hello from the exec'd image\n";
 static const char g_console[] = "/dev/console";
 static const char g_missing[] = "/dev/nothing";
@@ -86,6 +94,18 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 5u, 0u, 0u);
     }
 
+    /* arg 4: a program that never yields. It asks for the tick count
+     * (a system call) and spins for ten ticks otherwise; only the
+     * kernel's preemption gives anything else a turn, and the kernel's
+     * own lines show it happening. */
+    if (arg == 4u) {
+        uint32_t start = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        while (hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u) - start < 10u) {
+        }
+        hal_user_syscall(SYS_REPORT, 4444u, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 5u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);
@@ -110,16 +130,23 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
     }
     uint32_t pid = hal_user_syscall(K_SYS_FORK, 0u, 0u, 0u);
     if (pid == 0u) {
-        /* The child: its own copy of the data, on its own pages, and the
-         * same open console. */
+        /* The child: its own copy of the data, on its own pages. It
+         * writes, gives up the CPU, and writes again: the scheduler
+         * runs its parent in between, because both are RUNNING. */
         write_file(con, g_child);
         g_own = g_own + 100u;
         hal_user_syscall(SYS_REPORT, g_own, 0u, 0u);
+        hal_user_syscall(K_SYS_YIELD, 0u, 0u, 0u);
+        write_file(con, g_child_again);
         hal_user_syscall(HAL_SYS_EXIT, 7u, 0u, 0u);
     }
-    /* The parent: its copy is unchanged; it waits for the child's code,
-     * writes once more through the descriptor it opened, and closes it. */
+    /* The parent: its copy is unchanged. It writes, yields (the child's
+     * turn), writes again, then waits: the child is still RUNNING, so
+     * the wait blocks the parent until the child has exited. */
+    write_file(con, g_parent_first);
     hal_user_syscall(SYS_REPORT, g_own, 0u, 0u);
+    hal_user_syscall(K_SYS_YIELD, 0u, 0u, 0u);
+    write_file(con, g_parent_again);
     uint32_t code = hal_user_syscall(K_SYS_WAIT, pid, 0u, 0u);
     write_file(con, g_parent);
     close_file(con);

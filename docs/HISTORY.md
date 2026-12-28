@@ -67,11 +67,17 @@ systems, the guide explains it in a "history" box.
   path that can write a mapping, both of which belong with mmap (M8);
   until then the cost is one memcpy per section and the semantics are
   Unix's.
-- **A scheduler that pre-empts a process.** Fork runs the child at
-  once, to its exit, and only then does the parent's fork return. That
-  is cooperative and nested, and it keeps `k_proc_run` a loop with one
-  saved context per process; timer pre-emption comes with the same
-  `hal_user_ctx_save` once a process can be interrupted anywhere.
+- **Priorities, sleep and timers that wake a process.** The unix
+  scheduler (M8) is round robin with a time slice: every RUNNING process
+  gets `K_PROC_QUOTA_TICKS` ticks, a process blocks only in `wait`, and
+  nothing wakes one but a child's exit. That is enough to teach the
+  switch, which is the lesson; priorities come with something that needs
+  them (pipes, a shell) and sleep with a reason to sleep.
+- **A process switch inside a system call.** Preemption happens only
+  when the tick interrupts user mode; a system call runs to its end.
+  This is why the unix kernel needs no locks yet, and it stays until
+  something runs long inside the kernel; kernel preemption belongs with
+  a second core.
 - **A general kernel allocator.** Sections of the process arena are
   one bit each in a 32-bit word (M7). It is not a page allocator and
   not a malloc, and it does not pretend to be: when the kernel needs a
