@@ -445,12 +445,14 @@ the files depend on each other in one direction:
  without knowing of each other.}
  @item{@filepath{kernel/unix/k_vfs.c}: the @bold{virtual file system}
  turns a path into a vnode, one of a few kinds of thing (a device, a
- file), through a mount table keyed by the first component of the path.
+ file, a directory), through a mount table keyed by the first component
+ of the path; the rest of the path belongs to the file system, which
+ resolves it one component at a time (@secref["guide-unix-dir"]).
  @tt{/dev} is the device table; @tt{/bin} is a ROM file system.}
  @item{@filepath{kernel/unix/k_romfs.c}: the @bold{ROM file system} reads
  an image the build tool made: each program's ELF as a record of name
- and bytes. The image is what a disk will hold; the kernel reads it in
- place.}
+ and bytes, and a directory as a record whose bytes are records. The
+ image is what a disk will hold; the kernel reads it in place.}
  @item{@filepath{kernel/unix/k_file.c}: an @bold{open file} is a vnode
  and a position, shared by every descriptor that refers to it. Each
  process has four descriptors; fork copies the table, so parent and
@@ -580,6 +582,62 @@ candidate.
 since milestone 1; the unix profile now has round-robin with time
 slices, the way a time-sharing system does. Priorities, sleep and
 timers that wake processes are not here yet: docs/ROADMAP.md.}
+
+@subsection[#:tag "guide-unix-dir"]{Unix: directories}
+
+A path with two components (@tt{/bin/user_hello}) had one component too
+many in it for a Unix: the mount point was the file system, and the
+name the entry. Milestone 8 (2) makes the rest of the path the file
+system's business, and a directory a thing a program can read.
+
+@bold{A directory is a list of names.} In the ROM image
+(@filepath{kernel/unix/k_romfs.h}) a record is now a file (@tt{'R'}) or
+a directory (@tt{'D'}); a directory's bytes are a record stream of its
+own, its entries, ending with the zero record like the image itself.
+So @tt{/bin} is the image, @tt{/bin/etc} is the record @tt{etc} whose
+bytes are a stream, and @tt{/bin/etc/motd} is the record @tt{motd} in
+that stream. Nothing new was needed to hold a directory: it is a file
+whose bytes happen to be more records, which is nearly what a Unix
+directory is (there, entries are name and inode number; here, the
+entry is the file).
+
+@bold{Resolving a path is a walk.} @racket[k_vfs_lookup] still takes the
+first component to find the mount (@racket[k_vfs_mount]) and hands the
+rest to the file system; now the rest may have slashes in it, and
+@racket[components_ok] checks the grammar first: every component 1 to
+@racket[K_VFS_NAME_MAX] characters, no empty component, and @tt{"."} and
+@tt{".."} are not names (there is no parent pointer to follow; they
+come with a writable file system). The ROM file system's lookup
+(@racket[romfs_lookup]) then walks: the entry for the first component
+in the image's stream, then the entry for the next component in that
+entry's stream if it is a directory (a file in the middle of a path is
+``no such file''), and so on to the last component, which is the answer.
+The device table's lookup (@racket[dev_lookup]) is the same walk with one
+step: @tt{/dev} is a directory whose entries are the devices in
+registration order (@racket[k_dev_name]), and a name below it is a
+device.
+
+@bold{Reading a directory.} A directory vnode (@racket[K_VNODE_DIR])
+carries the function that lists it (@racket[readdir] in the vnode,
+@racket[k_vfs_readdir] for the caller), because the file system that
+answered the vnode is the one that knows its order. A @tt{read} on a
+directory (@racket[k_file_read]) returns one name per call, NUL-terminated,
+and 0 at the end of the list; the open file's position is the index of
+the next entry. A @tt{write} to a directory is -1 like a write to a
+file.
+
+The lesson's fifth run (argument 5) lists @tt{/bin} and @tt{/dev}, one
+line per name, and reads @tt{/bin/etc/motd}, a file below a directory:
+@tt{dir /bin:}, @tt{user_hello}, @tt{etc}, @tt{dir /dev:},
+@tt{console}, @tt{motd: hello from a file}, then the read's length
+(18) and exit 6. The image was built by the build tool
+(@racket[build-romfs]) from a file list in which @tt{etc/motd} names a
+file in a directory; the directory record is made from the names.
+
+@margin-note{Not yet: "." and ".." (they need a parent in the vnode, and
+a way back up the walk), symlinks, a root directory above the mount
+points, and anything that writes. Each is a lesson of its own; see
+docs/HISTORY.md.}
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -818,9 +876,15 @@ standard's own error for the rest.
  preemption at the tick interrupt after a time slice
  (@racket[hal_user_preempt], @racket[K_PROC_QUOTA_TICKS]), with the tick
  count as a system call (@racket[K_SYS_TICKS]).}
+ @item{@secref["guide-unix-dir"] gives the kernel directories: a path
+ is resolved one component at a time by the file system that owns it
+ (@racket[k_vfs_lookup], @racket[components_ok]), a directory vnode
+ lists its entries (@racket[k_vfs_readdir]) and a read on it returns
+ them one per call; the ROM image holds directories as records of
+ records.}
  @item{Not yet: priorities, sleep, timers that wake processes, locks
  in the kernel (not needed while a call is never interrupted by a
- switch).}
+ switch); ".", "..", symlinks.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -1047,12 +1111,19 @@ that name.}
 @subsection{Paths: @filepath{kernel/unix/k_vfs.h}}
 
 @defproc[(k_vfs_mount [prefix string?] [lookup procedure?]) boolean?]{Mounts
-a file system at @tt{/<prefix>}: @racket[(lookup name out)] answers for
-every path under it.}
+a file system at @tt{/<prefix>}: @racket[(lookup path out)] answers for
+the rest of the path below the mount point, components separated by
+slashes, @racket[""] for the mount point itself.}
 @defproc[(k_vfs_lookup [path string?] [out (box/c k_vnode?)]) boolean?]{Resolves
-a path of two components (@tt{/bin/user_hello}) to a @deftech{k_vnode}:
-a device (@racket[K_VNODE_DEV]) or a file (@racket[K_VNODE_FILE], with
-its bytes and size).}
+a path (@tt{/bin/user_hello}, @tt{/bin/etc/motd}, @tt{/dev}) to a
+@deftech{k_vnode}: a device (@racket[K_VNODE_DEV]), a file
+(@racket[K_VNODE_FILE], with its bytes and size) or a directory
+(@racket[K_VNODE_DIR], with its listing function). False for a
+malformed path (empty component, @tt{"."}, @tt{".."}, a component over
+@racket[K_VFS_NAME_MAX]) and for a file in the middle of a path.}
+@defproc[(k_vfs_readdir [dir k_vnode?] [index exact-nonnegative-integer?] [name (box/c string?)]) boolean?]{The
+entry of the directory at @racket[index], in the file system's order;
+false past the last one and for a vnode that is not a directory.}
 
 @subsection{Open files: @filepath{kernel/unix/k_file.h}}
 
@@ -1062,7 +1133,9 @@ position) and the process's lowest free descriptor. -1 when the path
 does not resolve or a table is full.}
 @defproc[(k_file_read [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Reads
 up to @racket[n] bytes into the kernel buffer; 0 at end of file, -1 on
-a bad descriptor.}
+a bad descriptor. On a directory, one name per call, NUL-terminated
+(when @racket[n] is at least the name's length plus one), 0 at the end
+of the list.}
 @defproc[(k_file_write [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Writes
 to a device; -1 on a bad descriptor or a file (read-only).}
 @defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
@@ -1076,10 +1149,13 @@ process.}
 
 @defproc[(k_romfs_mount [image bytes?] [size exact-nonnegative-integer?]) boolean?]{Mounts
 the image at @tt{/bin}. The format is a sequence of 4-byte aligned
-records: @tt{"KR"}, the name length (2 bytes), the size (4 bytes), the
-NUL-terminated name, the bytes; a record with an empty name ends the
-image. The build tool writes it (@racket[build-romfs] in
-@filepath{tools/build.rkt}).}
+records: @tt{'K'} and a kind byte (@tt{R} a file, @tt{D} a
+directory), the name length (2 bytes), the size (4 bytes), the
+NUL-terminated name, the data; a record of eight zero bytes ends every
+stream. A file's data is its bytes; a directory's data is a stream of
+its entries. The build tool writes it (@racket[build-romfs] in
+@filepath{tools/build.rkt}); a file named @tt{dir/name} in its file list
+becomes the record @tt{name} in the directory @tt{dir}.}
 
 @subsection{User memory: @filepath{kernel/unix/k_user.h}}
 

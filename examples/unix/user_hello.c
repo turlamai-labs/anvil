@@ -24,9 +24,10 @@
  * data; both write, both yield, and the kernel's lines show whose turn
  * it is. The child exits with 7; the parent waits for that code (which
  * blocks it, since the child still runs when it asks) and exits with it.
- * With arg == 4 the program never yields: it spins for ten ticks (the
- * tick count is a system call), and only the kernel's preemption gives
- * anything else a turn.
+ * never calls yield: it asks for the tick count and spins for ten ticks,
+ * and only the kernel's preemption gives anything else a turn. With
+ * arg == 5 it lists the directories "/bin" and "/dev" (one name per
+ * read) and reads "/bin/etc/motd", a file below a directory.
  */
 
 #include <stddef.h>
@@ -81,6 +82,26 @@ static int exec_file(const char *path, uint32_t arg)
     return (int)hal_user_syscall(K_SYS_EXEC, (uint32_t)path, arg, 0u);
 }
 
+static int read_file(int fd, char *buf, uint32_t n)
+{
+    return (int)hal_user_syscall(K_SYS_READ, (uint32_t)fd, (uint32_t)buf, n);
+}
+
+/* Lists a directory: each read returns one name, 0 ends the list. */
+static void list_dir(int con, const char *title, const char *path)
+{
+    static char buf[64];
+    write_file(con, title);
+    int dir = open_file(path);
+    int n;
+    while ((n = read_file(dir, buf, sizeof buf)) > 0) {
+        write_file(con, "  ");
+        write_file(con, buf);
+        write_file(con, "\n");
+    }
+    close_file(dir);
+}
+
 /* Entry: r0 = arg, from the kernel: spawn's argument, or exec's. */
 __attribute__((noreturn)) void user_main(uint32_t arg)
 {
@@ -104,6 +125,25 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         }
         hal_user_syscall(SYS_REPORT, 4444u, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 5u, 0u, 0u);
+    }
+
+    /* arg 5: directories. "/bin" and "/dev" are directories: reading one
+     * returns a name per call and 0 at the end. A file below a directory
+     * is a path with more than one component, which the kernel resolves
+     * one component at a time. */
+    if (arg == 5u) {
+        static char buf[64];
+        int con = open_file(g_console);
+        list_dir(con, "dir /bin:\n", "/bin");
+        list_dir(con, "dir /dev:\n", "/dev");
+        int motd = open_file("/bin/etc/motd");
+        int n = read_file(motd, buf, sizeof buf);
+        write_file(con, "motd: ");
+        write_file(con, buf);
+        close_file(motd);
+        hal_user_syscall(SYS_REPORT, (uint32_t)n, 0u, 0u);
+        close_file(con);
+        hal_user_syscall(HAL_SYS_EXIT, 6u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

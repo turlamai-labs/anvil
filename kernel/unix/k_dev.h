@@ -35,3 +35,7 @@ bool k_dev_register(const struct k_dev *dev);
 
 /* The device with that name, or NULL. */
 const struct k_dev *k_dev_find(const char *name);
+
+/* The name of the index-th device, in registration order; NULL past the
+ * last one. What listing "/dev" reads (k_vfs.c). */
+const char *k_dev_name(unsigned index);

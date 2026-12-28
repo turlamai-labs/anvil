@@ -36,3 +36,11 @@ const struct k_dev *k_dev_find(const char *name)
     }
     return NULL;
 }
+
+const char *k_dev_name(unsigned index)
+{
+    if (index >= K_MAX_DEVS || s_devs[index] == NULL) {
+        return NULL;
+    }
+    return s_devs[index]->name;
+}

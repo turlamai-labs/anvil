@@ -134,6 +134,16 @@
              "[unix  ] user reports 4444"
              "[unix  ] proc 1 (user_hello) exited with code 5"
              "[unix  ] kmain: process 1 gone with code 5"
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
+             "dir /bin:"
+             "  user_hello"
+             "  etc"
+             "dir /dev:"
+             "  console"
+             "motd: hello from a file"
+             "[unix  ] user reports 18"
+             "[unix  ] proc 1 (user_hello) exited with code 6"
+             "[unix  ] kmain: process 1 gone with code 6"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
@@ -324,27 +334,47 @@
   (cons stem (file->bytes elf)))
 
 ;; The ROM file system image (the format is in kernel/unix/k_romfs.h):
-;; "KR", the NUL-terminated name length and the file size as a header,
-;; then the name and the bytes, each padded to 4; an empty header ends it.
-;; Written as one C array, g_romfs, that the kernel mounts at /bin.
-(define (build-romfs out programs)
+;; "K" and a kind byte ('R' file, 'D' directory), the NUL-terminated name
+;; length and the data size as a header, then the name and the data, each
+;; padded to 4; a zero header ends every stream. A directory's data is a
+;; stream of its own. A name with a "/" in it puts the file in a directory
+;; of the same name (one level, which is what the lesson needs). Written
+;; as one C array, g_romfs, that the kernel mounts at /bin.
+(define (build-romfs out files)
   (define (pad4 n) (* 4 (ceiling (/ n 4))))
-  (define (record name bytes)
+  (define end (make-bytes 8 0))
+  (define (stream records)
+    (apply bytes-append (append records (list end))))
+  (define (record kind name data)
     (define nb (string->bytes/utf-8 (string-append name "\0")))
-    (define size (bytes-length bytes))
+    (define size (bytes-length data))
     (define total (+ 8 (pad4 (bytes-length nb)) (pad4 size)))
     (define rec (make-bytes total 0))
-    (bytes-copy! rec 0 #"KR")
+    (bytes-copy! rec 0 (bytes (char->integer #\K) (bytes-ref kind 0)))
     (define nl (bytes-length nb))
     (bytes-set! rec 2 (bitwise-and nl #xff))
     (bytes-set! rec 3 (arithmetic-shift nl -8))
     (bytes-copy! rec 4 (integer->integer-bytes size 4 #f))
     (bytes-copy! rec 8 nb)
-    (bytes-copy! rec (+ 8 (pad4 (bytes-length nb))) bytes)
+    (bytes-copy! rec (+ 8 (pad4 (bytes-length nb))) data)
     rec)
-  (define image
-    (apply bytes-append (append (map (lambda (p) (record (car p) (cdr p))) programs)
-                                (list (make-bytes 8 0)))))
+  ;; A file named "dir/name" lives in the directory "dir"; a name without
+  ;; "/" is at the top. One level is what the lesson needs.
+  (define (parts f) (string-split (car f) "/"))
+  (define (in-dir? d f)
+    (and (= 2 (length (parts f))) (string=? d (car (parts f)))))
+  (define (file-record f) (record #"R" (last (parts f)) (cdr f)))
+  (define top
+    (for/list ([f (in-list files)] #:unless (= 2 (length (parts f))))
+      (file-record f)))
+  (define dir-names
+    (remove-duplicates
+     (for/list ([f (in-list files)] #:when (= 2 (length (parts f))))
+       (car (parts f)))))
+  (define dirs
+    (for/list ([d (in-list dir-names)])
+      (record #"D" d (stream (map file-record (filter (lambda (f) (in-dir? d f)) files))))))
+  (define image (stream (append top dirs)))
   (define blob (build-path out "romfs_blob.c"))
   (with-output-to-file blob
     #:exists 'replace
@@ -370,7 +400,12 @@
   (define programs
     (for/list ([prog (in-list (profile-user-programs p))])
       (build-user-program p out (car prog) (cdr prog))))
-  (define romfs (if (null? programs) '() (list (build-romfs out programs))))
+  ;; The lesson's directory: /bin/etc/motd, a file below a directory,
+  ;; which the program lists and reads (examples/unix/user_hello.c, arg 5).
+  (define lesson-files (list (cons "etc/motd" #"hello from a file\n")))
+  (define romfs (if (null? programs)
+                    '()
+                    (list (build-romfs out (append programs lesson-files)))))
   (define objs
     (for/list ([src (in-list (append (profile-sources p) romfs))])
       (define obj (build-path out (string-append (path->string (file-name-from-path src)) ".o")))

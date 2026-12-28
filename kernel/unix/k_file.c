@@ -91,6 +91,21 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
         f->pos += take;
         return (int)take;
     }
+    if (f->vnode.kind == K_VNODE_DIR) {
+        /* One read, one entry: the next name, NUL-terminated; 0 at the
+         * end of the directory. The position is the entry's index. */
+        const char *name;
+        if (!k_vfs_readdir(&f->vnode, f->pos, &name)) {
+            return 0;
+        }
+        uint32_t len = (uint32_t)strlen(name) + 1u;
+        if (n < len) {
+            return -1;
+        }
+        memcpy(buf, name, len);
+        f->pos++;
+        return (int)len;
+    }
     return -1;
 }
 

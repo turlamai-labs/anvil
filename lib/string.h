@@ -14,3 +14,5 @@ void *memset(void *dst, int c, size_t n);
 size_t strlen(const char *s);
 /* 0 when equal, negative when s1 sorts first, positive otherwise. */
 int strcmp(const char *s1, const char *s2);
+/* The length of the start of s that has no character of reject. */
+size_t strcspn(const char *s, const char *reject);

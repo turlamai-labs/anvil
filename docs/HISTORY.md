@@ -83,11 +83,14 @@ systems, the guide explains it in a "history" box.
   not a malloc, and it does not pretend to be: when the kernel needs a
   heap, that is a module of its own with a lesson, not a bitmap that
   grew.
-- **Directories, symlinks and "." and "..".** A path is two
-  components, the mount point and a name. The ROM file system is flat
-  because a flat one teaches the vnode, the mount table and the open
-  file description without a namei walk; the walk comes with a
-  writable file system.
+- **Symlinks and "." and "..".** Directories came in M8 (2) once the
+  vnode, the mount table and the open file description were each one
+  lesson: a path is walked one component at a time by the file system
+  that owns it, and a directory is a list of names that a read returns.
+  What is still left out is the way back up: "." and ".." need a parent
+  (a second name for the same vnode, or a walk that remembers where it
+  came from), and symlinks need a loop limit. Both come with a writable
+  file system, which needs a parent to create in.
 - **A separate `init`.** The kernel spawns `/bin/user_hello` from its
   own code. An init process, started by exec from the file system, is
   a lesson of M8 once there is a writable root to run it from.

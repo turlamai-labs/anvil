@@ -5,6 +5,20 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Unix: directories. A path below the mount point is resolved one
+  component at a time by the file system that owns it (`k_vfs_lookup`
+  hands it the rest; `.` and `..` are rejected); a directory is a vnode
+  kind (`K_VNODE_DIR`) that lists its entries through `k_vfs_readdir`,
+  and a read on it returns one name per call and 0 at the end. The ROM
+  image has file (`'R'`) and directory (`'D'`) records, a directory's
+  data being a record stream of its own; the build tool puts a file
+  named `dir/name` into that directory. `/dev` is a directory of the
+  device table (`k_dev_name`). `lib/string` gains `strcspn`. The
+  lesson's fifth run lists `/bin` and `/dev` and reads `/bin/etc/motd`.
+  Manual: "Unix: directories" chapter, reference; Milestone 8 (2) done.
+
 ### Changed
 
 - Unix: scheduling. `k_proc_run` is now a round-robin scheduler over the

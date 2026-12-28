@@ -43,3 +43,17 @@ int strcmp(const char *s1, const char *s2)
     }
     return (int)(unsigned char)*s1 - (int)(unsigned char)*s2;
 }
+
+size_t strcspn(const char *s, const char *reject)
+{
+    const char *p = s;
+    while (*p != '\0') {
+        for (const char *r = reject; *r != '\0'; r++) {
+            if (*p == *r) {
+                return (size_t)(p - s);
+            }
+        }
+        p++;
+    }
+    return (size_t)(p - s);
+}

@@ -20,7 +20,9 @@
  * With arg 2 it execs itself with arg 3 and ends as that image, writing
  * through the descriptor the previous image left open. With arg 4 it
  * never yields, and the timer's interrupt takes the CPU away from it
- * every two ticks.
+ * every two ticks. With arg 5 it lists the directories /bin and /dev
+ * (a read on a directory is one name) and reads /bin/etc/motd, a file
+ * below a directory.
  *
  * Lines the smoke test asserts (the full list is profile unix in
  * tools/build.rkt):
@@ -31,6 +33,8 @@
  *   [unix  ] proc 1 (user_hello): exec ... bytes from /bin/user_hello
  *   hello from the exec'd image
  *   [unix  ] proc 1 (user_hello) preempted at tick ...
+ *   dir /bin:                        (written by the program itself)
+ *   motd: hello from a file
  *   [unix  ] threads: all exited, back in kmain
  */
 
@@ -184,6 +188,13 @@ static void lesson_processes(void)
     k_proc_run(spinner, &code, &faulted);
     k_proc_reap(spinner);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)spinner,
+             code);
+
+    /* One that lists the directories and reads a file below one. */
+    k_pid listed = k_proc_spawn(PROGRAM, 5u);
+    k_proc_run(listed, &code, &faulted);
+    k_proc_reap(listed);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)listed,
              code);
 }
 
