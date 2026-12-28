@@ -5,6 +5,19 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Unix: a writable RAM file system (kernel/unix/k_ramfs.c, at
+  /tmp): flat, eight files of up to eight pages. A file vnode now
+  reads and writes through functions (k_vfs_read_fn, k_vfs_write_fn;
+  the ROM image reads from its bytes in place and has no write), a
+  file system that can create files gives k_vfs_mount a create
+  function (k_vfs_create), and k_file_open takes flags:
+  K_OPEN_CREAT makes a missing file. A file whose bytes are not in
+  place is not a program (exec refuses it). The lesson's sixth run
+  writes /tmp/hello, reads it back and is refused on /bin. Manual
+  chapter "Unix: a writable file system"; Milestone 8 (4) done.
+
 ### Changed
 
 - Unix: second-level pages. A user table maps 4 KB pages: each level-1

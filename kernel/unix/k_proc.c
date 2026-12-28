@@ -148,8 +148,10 @@ static struct k_proc *proc_slot(k_pid pid)
 k_pid k_proc_spawn(const char *path, uint32_t arg)
 {
     k_vnode file;
-    if (!k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE) {
-        k_printf("k_proc: %s is not a file\n", path);
+    if (!k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE || file.data == NULL) {
+        /* data NULL: a file whose bytes are not in place (k_ramfs.c) is
+         * data, not a program. */
+        k_printf("k_proc: %s is not a program\n", path);
         return K_PID_NONE;
     }
     k_pid pid = K_PID_NONE;
@@ -460,7 +462,7 @@ int k_proc_exec(const char *path, uint32_t arg)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
-    if (!cur || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE ||
+    if (!cur || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE || file.data == NULL ||
         !k_elf_check(file.data, file.size, NULL)) {
         return -1;
     }

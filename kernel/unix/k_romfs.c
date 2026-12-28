@@ -28,6 +28,16 @@ static uint32_t align4(uint32_t n)
 
 static bool romfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
 
+/* A file's bytes are in the image, in one array: a read is a copy out of
+ * it, bounded by the size the record gave. */
+static int romfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n)
+{
+    uint32_t left = file->size - pos;
+    uint32_t take = n < left ? n : left;
+    memcpy(buf, file->data + pos, take);
+    return (int)take;
+}
+
 /* The header of the record at `off` in the stream, or false at the end
  * of the stream (the zero record) or on a length past the stream. */
 static bool record_at(const uint8_t *img, uint32_t size, uint32_t off, uint8_t *kind,
@@ -83,11 +93,14 @@ static bool stream_find(const uint8_t *img, uint32_t size, const char *name, uin
             out->data = img + data_off;
             out->size = data_size;
             out->readdir = NULL;
+            out->read = NULL;
+            out->write = NULL;
             if (kind == K_ROMFS_DIR) {
                 out->kind = K_VNODE_DIR;
                 out->readdir = romfs_readdir;
             } else {
                 out->kind = K_VNODE_FILE;
+                out->read = romfs_read;
             }
             return true;
         }
@@ -157,5 +170,5 @@ bool k_romfs_mount(const uint8_t *image, uint32_t size)
     }
     s_image = image;
     s_size = size;
-    return k_vfs_mount(K_ROMFS_MOUNT, romfs_lookup);
+    return k_vfs_mount(K_ROMFS_MOUNT, romfs_lookup, NULL);
 }

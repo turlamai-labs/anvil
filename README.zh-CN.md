@@ -66,7 +66,7 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | unix ELF | 程序是独立于内核构建的 ELF 文件（`boards/virt/user.ld`）；`k_elf_load` 解析，内核逐页映射并拷入（`k_page`） | 无动态链接 |
 | unix 进程 | 最多 8 个进程，各自有地址空间；fork（写时复制：共享页只读，首次写入只拷那一 4 KB 页）、wait、exit，父进程回收僵尸进程，exec 从文件换程序；每页记录映射它的表数（`k_page.c`） | 程序无堆（无 `brk`、`mmap`） |
 | unix 调度 | 在 RUNNING 进程间轮转的调度循环（`k_proc_run`），进程可主动让出，或在 wait 等待仍在运行的子进程时阻塞（`K_SYS_YIELD`、`K_SYS_WAIT`，状态 BLOCKED），tick 中断在两个 tick 后抢占（`hal_user_preempt`），tick 计数可作系统调用读取（`K_SYS_TICKS`） | 无优先级、无 sleep、无定时唤醒（M8） |
-| unix 文件 | 字符设备（`k_dev`，控制台即 `/dev/console`），路径由拥有它的文件系统逐段解析（`k_vfs`），目录用 read 逐项列出（`k_vfs_readdir`），打开文件描述在 fork 间共享（`k_file`），构建工具打包的 ROM 文件系统挂在 `/bin`（目录是记录套记录），exec 从中装入 | 无可写文件系统、无管道、无 "." 和 ".."（M8） |
+| unix 文件 | 字符设备（`k_dev`，控制台即 `/dev/console`），路径由拥有它的文件系统逐段解析（`k_vfs`），目录用 read 逐项列出（`k_vfs_readdir`），打开文件描述在 fork 间共享（`k_file`），构建工具打包的 ROM 文件系统挂在 `/bin`（目录是记录套记录），exec 从中装入；可写的 RAM 文件系统挂在 `/tmp`（`k_ramfs`，文件按页存放，`K_OPEN_CREAT` 建文件） | 无管道、无 "." 和 ".."、无 unlink、无磁盘（M8） |
 | unix 线程 | 协作式轮转内核线程，静态数组，调用方提供栈，栈切换用汇编实现（`hal_ctx_switch`） | 无抢占（下一步：定时器触发让出） |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |

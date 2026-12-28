@@ -82,7 +82,7 @@
              "kernel/unix/k_thread.c" "kernel/unix/k_elf.c" "kernel/unix/k_proc.c"
              "kernel/unix/k_dev.c" "kernel/unix/k_console.c" "kernel/unix/k_vfs.c"
              "kernel/unix/k_file.c" "kernel/unix/k_user.c" "kernel/unix/k_romfs.c"
-             "kernel/unix/k_page.c"
+             "kernel/unix/k_page.c" "kernel/unix/k_ramfs.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "examples/unix/main.c"
              "boards/virt/board.c")
@@ -100,7 +100,7 @@
              "[unix  ] thread ping: round 1 (ping)"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
-             "[unix  ] fs: " "bytes at /bin, console at /dev/console"
+             "[unix  ] fs: " "bytes at /bin, console at /dev/console, ram at /tmp"
              "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] user reports 1"
              "hello from user mode"
@@ -147,6 +147,11 @@
              "[unix  ] user reports 18"
              "[unix  ] proc 1 (user_hello) exited with code 6"
              "[unix  ] kmain: process 1 gone with code 6"
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
+             "tmp: written to /tmp"
+             "[unix  ] user reports 1611"
+             "[unix  ] proc 1 (user_hello) exited with code 7"
+             "[unix  ] kmain: process 1 gone with code 7"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))

@@ -707,8 +707,47 @@ file in a directory; the directory record is made from the names.
 
 @margin-note{Not yet: "." and ".." (they need a parent in the vnode, and
 a way back up the walk), symlinks, a root directory above the mount
-points, and anything that writes. Each is a lesson of its own; see
-docs/HISTORY.md.}
+points. Each is a lesson of its own; see docs/HISTORY.md.}
+
+@subsection[#:tag "guide-unix-ramfs"]{Unix: a writable file system}
+
+A ROM image can be read and that is all it can do. Milestone 8 (4)
+adds @filepath{kernel/unix/k_ramfs.c}, a file system a program can
+write, mounted at @tt{/tmp}: eight files of up to eight pages each, no
+directories below the mount point, no unlink, gone at reset. It is
+small on purpose; the lesson is in what had to change for a write to
+be possible at all, and nothing of it is in the RAM file system.
+
+@itemize[
+ @item{@bold{The vnode says how.} A file vnode used to hold its bytes.
+ Now it holds two functions, @racket[read] and @racket[write]
+ (@racket[k_vfs_read_fn], @racket[k_vfs_write_fn]): the ROM file system
+ answers a read with a copy out of the image and has no write; the RAM
+ file system keeps each file as an array of page pointers
+ (@filepath{kernel/unix/k_page.c}) and fills a page as the write
+ reaches it. @filepath{kernel/unix/k_file.c} reads and writes through
+ the functions and moves the position by what came back; it does not
+ know where the bytes are. A file whose bytes are in one array keeps
+ @racket[data] for them; one that keeps them elsewhere sets
+ @racket[data] to NULL and the kernel refuses to exec it: a file is
+ not a program.}
+ @item{@bold{The mount table says whether.} A file system that can
+ create files gives @racket[k_vfs_mount] a third function, create;
+ @racket[k_vfs_create] hands a path to the mount that owns it. The
+ device table and the ROM image give NULL: open for writing there is
+ refused, which is what the lesson shows.}
+ @item{@bold{open makes.} @racket[k_file_open] takes flags:
+ @racket[K_OPEN_CREAT] makes the file when the lookup finds nothing
+ and the file system can create it. Without the flag a missing file
+ is still -1.}
+]
+
+The lesson's sixth run (argument 6) opens @tt{/tmp/hello} with the
+flag, writes a line, closes it, opens it again and reads it back:
+@tt{tmp: written to /tmp}. Then a write to @tt{/bin/etc/motd} and an
+open with the flag on @tt{/bin/none} both come back -1, and the
+report packs the three facts: the 16 bytes read back, 10 for the
+refused write and 1 for the refused create (1611). Exit 7.
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -937,6 +976,7 @@ standard's own error for the rest.
  exec (@racket[k_proc_exec]).}
  @item{Not yet: directories, dup, pipes, a writable file system (they
  arrive with milestone 8).}
+ @item{The sixth run (argument 6) writes a file.}
 ]
 
 @subsection{Milestone 8 (unix): scheduling}
@@ -955,6 +995,12 @@ standard's own error for the rest.
  lists its entries (@racket[k_vfs_readdir]) and a read on it returns
  them one per call; the ROM image holds directories as records of
  records.}
+ @item{@secref["guide-unix-ramfs"] gives the kernel a file system it
+ can write (@racket[k_ramfs_mount] at @tt{/tmp}): a file vnode answers
+ reads and writes through functions (@racket[k_vfs_read_fn],
+ @racket[k_vfs_write_fn]), a file system that can create files says so
+ to the mount table (@racket[k_vfs_create]), and open makes a file with
+ @racket[K_OPEN_CREAT].}
  @item{@secref["guide-unix-cow"] gives user tables second-level
  tables of 4 KB pages (@racket[hal_mmu_user_map] on a page,
  @racket[hal_mmu_user_next_page] to walk one, @racket[hal_mmu_user_table_clear]
@@ -1243,34 +1289,48 @@ that name.}
 
 @subsection{Paths: @filepath{kernel/unix/k_vfs.h}}
 
-@defproc[(k_vfs_mount [prefix string?] [lookup procedure?]) boolean?]{Mounts
+@defproc[(k_vfs_mount [prefix string?] [lookup procedure?] [create (or/c procedure? #f)]) boolean?]{Mounts
 a file system at @tt{/<prefix>}: @racket[(lookup path out)] answers for
 the rest of the path below the mount point, components separated by
-slashes, @racket[""] for the mount point itself.}
+slashes, @racket[""] for the mount point itself; @racket[(create path out)]
+makes a file there, and @racket[#f] means the file system is read-only.}
 @defproc[(k_vfs_lookup [path string?] [out (box/c k_vnode?)]) boolean?]{Resolves
-a path (@tt{/bin/user_hello}, @tt{/bin/etc/motd}, @tt{/dev}) to a
-@deftech{k_vnode}: a device (@racket[K_VNODE_DEV]), a file
-(@racket[K_VNODE_FILE], with its bytes and size) or a directory
-(@racket[K_VNODE_DIR], with its listing function). False for a
-malformed path (empty component, @tt{"."}, @tt{".."}, a component over
-@racket[K_VFS_NAME_MAX]) and for a file in the middle of a path.}
+a path (@tt{/bin/user_hello}, @tt{/bin/etc/motd}, @tt{/tmp/hello},
+@tt{/dev}) to a @deftech{k_vnode}: a device (@racket[K_VNODE_DEV]), a
+file (@racket[K_VNODE_FILE], with its size and its read and write
+functions) or a directory (@racket[K_VNODE_DIR], with its listing
+function). False for a malformed path (empty component, @tt{"."},
+@tt{".."}, a component over @racket[K_VFS_NAME_MAX]) and for a file in
+the middle of a path.}
+@defproc[(k_vfs_create [path string?] [out (box/c k_vnode?)]) boolean?]{Makes
+a file at the path in the file system mounted there; false when the
+file system is read-only or has an entry there already.}
 @defproc[(k_vfs_readdir [dir k_vnode?] [index exact-nonnegative-integer?] [name (box/c string?)]) boolean?]{The
 entry of the directory at @racket[index], in the file system's order;
 false past the last one and for a vnode that is not a directory.}
+@defproc[(k_vfs_read_fn [file k_vnode?] [pos exact-nonnegative-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{The
+type of a file's read function: up to @racket[n] bytes from @racket[pos]
+into a kernel buffer, 0 at the end.}
+@defproc[(k_vfs_write_fn [file k_vnode?] [pos exact-nonnegative-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{The
+type of a file's write function: @racket[n] bytes at @racket[pos],
+extending the file's size in the vnode; -1 when the file system has
+no room.}
 
 @subsection{Open files: @filepath{kernel/unix/k_file.h}}
 
-@defproc[(k_file_open [pid pid?] [path string?]) exact-integer?]{Opens the
-path for the process: a new open file description (the vnode and a
+@defproc[(k_file_open [pid pid?] [path string?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
+the path for the process: a new open file description (the vnode and a
 position) and the process's lowest free descriptor. -1 when the path
-does not resolve or a table is full.}
+does not resolve or a table is full. @racket[K_OPEN_CREAT] makes the
+file when it is not there and the file system can create it.}
 @defproc[(k_file_read [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Reads
-up to @racket[n] bytes into the kernel buffer; 0 at end of file, -1 on
-a bad descriptor. On a directory, one name per call, NUL-terminated
-(when @racket[n] is at least the name's length plus one), 0 at the end
-of the list.}
+up to @racket[n] bytes into the kernel buffer through the vnode's read
+function; 0 at end of file, -1 on a bad descriptor. On a directory, one
+name per call, NUL-terminated (when @racket[n] is at least the name's
+length plus one), 0 at the end of the list.}
 @defproc[(k_file_write [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Writes
-to a device; -1 on a bad descriptor or a file (read-only).}
+to a device or, through the vnode's write function, to a file; -1 on a
+bad descriptor or a read-only file system.}
 @defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
 the descriptor, the description when that was its last one.}
 @defproc[(k_file_fork [parent pid?] [child pid?]) void?]{The child's
@@ -1281,7 +1341,7 @@ process.}
 @subsection{The ROM file system: @filepath{kernel/unix/k_romfs.h}}
 
 @defproc[(k_romfs_mount [image bytes?] [size exact-nonnegative-integer?]) boolean?]{Mounts
-the image at @tt{/bin}. The format is a sequence of 4-byte aligned
+the image at @tt{/bin}, read-only. The format is a sequence of 4-byte aligned
 records: @tt{'K'} and a kind byte (@tt{R} a file, @tt{D} a
 directory), the name length (2 bytes), the size (4 bytes), the
 NUL-terminated name, the data; a record of eight zero bytes ends every
@@ -1289,6 +1349,15 @@ stream. A file's data is its bytes; a directory's data is a stream of
 its entries. The build tool writes it (@racket[build-romfs] in
 @filepath{tools/build.rkt}); a file named @tt{dir/name} in its file list
 becomes the record @tt{name} in the directory @tt{dir}.}
+
+@subsection{The RAM file system: @filepath{kernel/unix/k_ramfs.h}}
+
+@defproc[(k_ramfs_mount) void?]{Mounts a writable file system at
+@tt{/tmp}: @racket[K_RAMFS_FILES] files, flat, each up to
+@racket[K_RAMFS_MAX_PAGES] pages of @racket[K_PAGE] (@filepath{kernel/unix/k_page.h}),
+made by @racket[k_file_open] with @racket[K_OPEN_CREAT], gone at reset. A
+read or write goes a page at a time; a page the file never reached
+reads as zero.}
 
 @subsection{User memory: @filepath{kernel/unix/k_user.h}}
 

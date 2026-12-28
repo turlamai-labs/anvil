@@ -14,9 +14,22 @@
 struct k_mount {
     const char *prefix;
     k_vfs_lookup_fn lookup;
+    k_vfs_create_fn create;   /* NULL: read-only */
 };
 
 static struct k_mount s_mounts[K_MAX_MOUNTS];
+
+static void vnode_init(k_vnode *out, const char *name)
+{
+    out->name = name;
+    out->dev = NULL;
+    out->data = NULL;
+    out->fs_data = NULL;
+    out->size = 0u;
+    out->readdir = NULL;
+    out->read = NULL;
+    out->write = NULL;
+}
 
 static bool dev_readdir(const k_vnode *dir, uint32_t index, const char **name)
 {
@@ -29,10 +42,8 @@ static bool dev_lookup(const char *path, k_vnode *out)
 {
     if (*path == '\0') {
         /* "/dev" itself: the table, listed in registration order. */
+        vnode_init(out, "dev");
         out->kind = K_VNODE_DIR;
-        out->name = "dev";
-        out->data = NULL;
-        out->size = 0u;
         out->readdir = dev_readdir;
         return true;
     }
@@ -44,14 +55,13 @@ static bool dev_lookup(const char *path, k_vnode *out)
     if (dev == NULL) {
         return false;
     }
+    vnode_init(out, dev->name);
     out->kind = K_VNODE_DEV;
-    out->name = dev->name;
     out->dev = dev;
-    out->readdir = NULL;
     return true;
 }
 
-bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup)
+bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create)
 {
     for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
         if (s_mounts[i].prefix != NULL && strcmp(s_mounts[i].prefix, prefix) == 0) {
@@ -62,6 +72,7 @@ bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup)
         if (s_mounts[i].prefix == NULL) {
             s_mounts[i].prefix = prefix;
             s_mounts[i].lookup = lookup;
+            s_mounts[i].create = create;
             return true;
         }
     }
@@ -97,10 +108,12 @@ static bool components_ok(const char *path)
     }
 }
 
-bool k_vfs_lookup(const char *path, k_vnode *out)
+/* The mount that owns the path (the one lookup goes to), or NULL. The
+ * grammar check and the split are shared by lookup and create. */
+static struct k_mount *mount_for(const char *path, const char **rest)
 {
     if (path == NULL || path[0] != '/') {
-        return false;
+        return NULL;
     }
     /* Split at the first '/': the mount point and the rest. */
     const char *p = path + 1;
@@ -109,26 +122,49 @@ bool k_vfs_lookup(const char *path, k_vnode *out)
         prefix_len++;
     }
     if (prefix_len == 0u || prefix_len > K_VFS_NAME_MAX) {
-        return false;
+        return NULL;
     }
-    const char *rest = p + prefix_len;
-    if (*rest == '/') {
-        rest++;
+    const char *r = p + prefix_len;
+    if (*r == '/') {
+        r++;
     }
-    if (!components_ok(rest)) {
-        return false;
+    if (!components_ok(r)) {
+        return NULL;
     }
     char prefix[K_VFS_NAME_MAX + 1u];
     memcpy(prefix, p, prefix_len);
     prefix[prefix_len] = '\0';
     for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
         if (s_mounts[i].prefix != NULL && strcmp(s_mounts[i].prefix, prefix) == 0) {
-            out->kind = K_VNODE_NONE;
-            out->readdir = NULL;
-            return s_mounts[i].lookup(rest, out);
+            *rest = r;
+            return &s_mounts[i];
         }
     }
-    return false;
+    return NULL;
+}
+
+bool k_vfs_lookup(const char *path, k_vnode *out)
+{
+    const char *rest;
+    struct k_mount *m = mount_for(path, &rest);
+    if (m == NULL) {
+        return false;
+    }
+    vnode_init(out, "");
+    out->kind = K_VNODE_NONE;
+    return m->lookup(rest, out);
+}
+
+bool k_vfs_create(const char *path, k_vnode *out)
+{
+    const char *rest;
+    struct k_mount *m = mount_for(path, &rest);
+    if (m == NULL || m->create == NULL) {
+        return false;
+    }
+    vnode_init(out, "");
+    out->kind = K_VNODE_NONE;
+    return m->create(rest, out);
 }
 
 bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
@@ -141,5 +177,5 @@ bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 
 void k_vfs_mount_dev(void)
 {
-    k_vfs_mount("dev", dev_lookup);
+    k_vfs_mount("dev", dev_lookup, NULL);
 }

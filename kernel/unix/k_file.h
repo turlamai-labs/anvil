@@ -31,10 +31,15 @@
 #define K_OPEN_MAX 8u    /* open file descriptions in the kernel */
 #define K_FD_NONE (-1)
 
+/* Flags of k_file_open. */
+#define K_OPEN_CREAT 1u   /* make the file when it is not there (k_ramfs) */
+
 /* Opens the path for the process and returns its descriptor (the lowest
  * free one), or K_FD_NONE when the path does not resolve, the process
- * has no descriptor left or the table of descriptions is full. */
-int k_file_open(k_pid pid, const char *path);
+ * has no descriptor left or the table of descriptions is full. With
+ * K_OPEN_CREAT a missing file is made in the file system mounted there
+ * (false from the file system when it is read-only: /bin, /dev). */
+int k_file_open(k_pid pid, const char *path, uint32_t flags);
 
 /* Reads up to n bytes into the kernel buffer buf; returns the number of
  * bytes read (0 at end of file), or -1 on a bad descriptor. */

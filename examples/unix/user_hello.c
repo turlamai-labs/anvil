@@ -34,6 +34,7 @@
 #include <stdint.h>
 
 #include <hal/user.h>
+#include <kernel/unix/k_file.h>
 #include <kernel/unix/k_proc.h>
 
 #define SYS_REPORT 2u
@@ -49,6 +50,7 @@ static const char g_execed[] = "hello from the exec'd image\n";
 static const char g_console[] = "/dev/console";
 static const char g_missing[] = "/dev/nothing";
 static const char g_self[] = "/bin/user_hello";
+static const char g_ram_text[] = "written to /tmp\n";
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
 static uint32_t g_zero;                   /* .bss: the kernel zeroes it */
 
@@ -65,6 +67,12 @@ static uint32_t str_len(const char *s)
 static int open_file(const char *path)
 {
     return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, 0u, 0u);
+}
+
+/* open with O_CREAT: the file is made when it is not there. */
+static int open_create(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, K_OPEN_CREAT, 0u);
 }
 
 static uint32_t write_file(int fd, const char *s)
@@ -144,6 +152,34 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(SYS_REPORT, (uint32_t)n, 0u, 0u);
         close_file(con);
         hal_user_syscall(HAL_SYS_EXIT, 6u, 0u, 0u);
+    }
+
+    /* arg 6: a writable file. "/tmp/hello" is made by the open (the
+     * flag K_OPEN_CREAT), written, closed; opened again it reads back
+     * what was written, as a file should. The same open on /bin makes
+     * nothing (the ROM image is read-only) and a write to a file there
+     * returns -1. */
+    if (arg == 6u) {
+        static char buf[64];
+        int con = open_file(g_console);
+        int fd = open_create("/tmp/hello");
+        write_file(fd, g_ram_text);
+        close_file(fd);
+        fd = open_file("/tmp/hello");
+        int got = read_file(fd, buf, sizeof buf);
+        close_file(fd);
+        write_file(con, "tmp: ");
+        write_file(con, buf);
+        /* Writing the ROM image is refused with -1, and so is making a
+         * file in it: the counts in the report are 1 for each refusal. */
+        int rom = open_file("/bin/etc/motd");
+        int refused = (int)write_file(rom, g_ram_text);
+        int nofile = open_create("/bin/none");
+        hal_user_syscall(SYS_REPORT, (uint32_t)got * 100u + (refused == -1 ? 10u : 0u) +
+                                        (nofile == BAD_FD ? 1u : 0u), 0u, 0u);
+        close_file(rom);
+        close_file(con);
+        hal_user_syscall(HAL_SYS_EXIT, 7u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

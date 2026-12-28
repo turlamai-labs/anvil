@@ -44,11 +44,16 @@ static void desc_put(struct k_file *f)
     }
 }
 
-int k_file_open(k_pid pid, const char *path)
+int k_file_open(k_pid pid, const char *path, uint32_t flags)
 {
     k_vnode vnode;
-    if (!pid_ok(pid) || !k_vfs_lookup(path, &vnode)) {
+    if (!pid_ok(pid)) {
         return K_FD_NONE;
+    }
+    if (!k_vfs_lookup(path, &vnode)) {
+        if ((flags & K_OPEN_CREAT) == 0u || !k_vfs_create(path, &vnode)) {
+            return K_FD_NONE;
+        }
     }
     int fd = K_FD_NONE;
     for (int i = 0; (uint32_t)i < K_MAX_FDS; i++) {
@@ -84,12 +89,15 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
     if (f->vnode.kind == K_VNODE_DEV) {
         return (int)f->vnode.dev->read(buf, n);
     }
-    if (f->vnode.kind == K_VNODE_FILE) {
-        uint32_t left = f->vnode.size - f->pos;
-        uint32_t take = n < left ? n : left;
-        memcpy(buf, f->vnode.data + f->pos, take);
-        f->pos += take;
-        return (int)take;
+    if (f->vnode.kind == K_VNODE_FILE && f->vnode.read != NULL) {
+        if (f->pos > f->vnode.size) {
+            return 0;
+        }
+        int got = f->vnode.read(&f->vnode, f->pos, buf, n);
+        if (got > 0) {
+            f->pos += (uint32_t)got;
+        }
+        return got;
     }
     if (f->vnode.kind == K_VNODE_DIR) {
         /* One read, one entry: the next name, NUL-terminated; 0 at the
@@ -112,10 +120,22 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
 int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
 {
     struct k_file *f = desc_get(pid, fd);
-    if (f == NULL || f->vnode.kind != K_VNODE_DEV || f->vnode.dev->write == NULL) {
+    if (f == NULL) {
         return -1;
     }
-    return (int)f->vnode.dev->write(buf, n);
+    if (f->vnode.kind == K_VNODE_DEV) {
+        return f->vnode.dev->write == NULL ? -1 : (int)f->vnode.dev->write(buf, n);
+    }
+    /* A file: through its file system, which says how much it took. The
+     * position moves with it; a read-only file system has no write. */
+    if (f->vnode.kind != K_VNODE_FILE || f->vnode.write == NULL) {
+        return -1;
+    }
+    int wrote = f->vnode.write(&f->vnode, f->pos, buf, n);
+    if (wrote > 0) {
+        f->pos += (uint32_t)wrote;
+    }
+    return wrote;
 }
 
 int k_file_close(k_pid pid, int fd)

@@ -45,6 +45,7 @@
 #include <kernel/unix/k_console.h>
 #include <kernel/unix/k_file.h>
 #include <kernel/unix/k_proc.h>
+#include <kernel/unix/k_ramfs.h>
 #include <kernel/unix/k_romfs.h>
 #include <kernel/unix/k_thread.h>
 #include <kernel/unix/k_user.h>
@@ -61,8 +62,8 @@ extern const unsigned g_romfs_size;
 
 #define ROMFS_MOUNT "/bin"
 
-/* The file system: the device table at /dev with the console in it, and
- * the ROM image at /bin. */
+/* The file system: the device table at /dev with the console in it, the
+ * ROM image at /bin, and the RAM file system at /tmp, the writable one. */
 static void mount_fs(void)
 {
     k_console_init();
@@ -70,8 +71,9 @@ static void mount_fs(void)
     if (!k_romfs_mount(g_romfs, (uint32_t)g_romfs_size)) {
         hal_panic("kmain: the ROM image is not a ROM image");
     }
-    k_printf("[unix  ] fs: %u bytes at %s, console at /dev/console\n", g_romfs_size,
-             ROMFS_MOUNT);
+    k_ramfs_mount();
+    k_printf("[unix  ] fs: %u bytes at %s, console at /dev/console, ram at /tmp\n",
+             g_romfs_size, ROMFS_MOUNT);
 }
 
 static volatile uint32_t s_ticks;
@@ -131,7 +133,7 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         if (!k_user_str(path, a0, sizeof(path))) {
             return (uint32_t)K_FD_NONE;
         }
-        return (uint32_t)k_file_open(k_proc_current(), path);
+        return (uint32_t)k_file_open(k_proc_current(), path, a1);
     }
     case K_SYS_READ:
         return sys_read_write(a0, a1, a2, false);
@@ -195,6 +197,14 @@ static void lesson_processes(void)
     k_proc_run(listed, &code, &faulted);
     k_proc_reap(listed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)listed,
+             code);
+
+    /* One that writes a file in /tmp, reads it back, and is refused on
+     * /bin: the RAM file system is writable, the ROM image is not. */
+    k_pid writer = k_proc_spawn(PROGRAM, 6u);
+    k_proc_run(writer, &code, &faulted);
+    k_proc_reap(writer);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)writer,
              code);
 }
 

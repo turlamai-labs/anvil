@@ -4,13 +4,20 @@
  * The virtual file system: names to things. A path is looked up through
  * the mount table, one entry per file system, by the first component of
  * the path: "/dev/console" goes to whoever mounted "dev", "/bin/etc/motd"
- * to whoever mounted "bin". The file system that owns the rest of the path
- * walks that rest and answers with a vnode, which is all the rest of the
- * kernel knows:
+ * to whoever mounted "bin", "/tmp/hello" to whoever mounted "tmp". The
+ * file system that owns the rest of the path walks that rest and answers
+ * with a vnode, which is all the rest of the kernel knows:
  *
  *   K_VNODE_DEV   a character device (k_dev.h): the vnode names it
- *   K_VNODE_FILE  a file: the vnode holds its bytes (read-only for now)
+ *   K_VNODE_FILE  a file: the vnode says how to read it (and write it,
+ *                 when the file system can)
  *   K_VNODE_DIR   a directory: the vnode holds a way to list its entries
+ *
+ * A file's bytes are read through the vnode's read function, so the
+ * kernel never cares where the bytes are: in the ROM image in place
+ * (k_romfs.c) or in pages of RAM (k_ramfs.c). A file system that can
+ * write gives a write function, and a create function to the mount
+ * table, so that open with O_CREAT can make a file (k_file.h).
  *
  * The path grammar is deliberately a subset: it starts with '/', every
  * component is 1 to K_VFS_NAME_MAX characters, components are separated
@@ -42,13 +49,27 @@ typedef struct k_vnode k_vnode;
  * last one. The file system that answered the vnode answers this too. */
 typedef bool (*k_vfs_readdir_fn)(const k_vnode *dir, uint32_t index, const char **name);
 
+/* Reads a file: up to n bytes from `pos` into buf (a kernel buffer);
+ * returns the number read, 0 at the end. */
+typedef int (*k_vfs_read_fn)(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n);
+
+/* Writes a file (NULL when the file system is read-only): n bytes at
+ * `pos`, extending the file; returns the number written or -1 when the
+ * file system has no room. */
+typedef int (*k_vfs_write_fn)(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
+
 struct k_vnode {
     k_vnode_kind kind;
     const char *name;            /* the last component of the path */
-    const struct k_dev *dev;    /* K_VNODE_DEV */
-    const uint8_t *data;         /* K_VNODE_FILE: its bytes; K_VNODE_DIR: the fs's own */
+    const struct k_dev *dev;     /* K_VNODE_DEV */
+    const uint8_t *data;         /* K_VNODE_DIR: the fs's own; K_VNODE_FILE: in place, when
+                                  * the file system keeps its bytes in one array (NULL then
+                                  * only for a file system that uses fs_data) */
+    void *fs_data;               /* K_VNODE_FILE: the fs's own handle (k_ramfs.c) */
     uint32_t size;               /* K_VNODE_FILE: bytes; K_VNODE_DIR: the fs's own */
     k_vfs_readdir_fn readdir;    /* K_VNODE_DIR, NULL otherwise */
+    k_vfs_read_fn read;          /* K_VNODE_FILE, NULL otherwise */
+    k_vfs_write_fn write;        /* K_VNODE_FILE, NULL for a read-only file system */
 };
 
 /* Fills *out with the thing the file system holds at that path: the path
@@ -57,14 +78,23 @@ struct k_vnode {
  * in the middle is not a directory. */
 typedef bool (*k_vfs_lookup_fn)(const char *path, k_vnode *out);
 
+/* Makes a file at that path (one component) in the file system and fills
+ * *out with it; NULL for a read-only file system. */
+typedef bool (*k_vfs_create_fn)(const char *path, k_vnode *out);
+
 /* Mounts a file system at "/<prefix>": every path whose first component
- * is prefix is handed to lookup. False when the table is full or the
- * prefix is mounted already. */
-bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup);
+ * is prefix is handed to lookup. `create` may be NULL (read-only).
+ * False when the table is full or the prefix is mounted already. */
+bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create);
 
 /* Resolves a path. Returns false when the path is malformed, nothing is
  * mounted there, or the file system has no such entry. */
 bool k_vfs_lookup(const char *path, k_vnode *out);
+
+/* Makes the file at the path in the file system mounted there, and fills
+ * *out with it; false when nothing is mounted there, the file system is
+ * read-only or already has an entry there. */
+bool k_vfs_create(const char *path, k_vnode *out);
 
 /* The entry of `dir` at `index` (in the file system's order), false past
  * the last one and for a vnode that is not a directory. */
