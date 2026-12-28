@@ -116,49 +116,182 @@ unsigned hal_mmu_sections(void)
     return s_sections;
 }
 
-/* User program tables ---------------------------------------------------- */
+/* User program tables ----------------------------------------------------
+ *
+ * Second-level tables (ARMv7-A B3.5.1, short descriptors). A level-1
+ * entry either maps a 1 MB section on its own (the kernel's table) or
+ * points at a level-2 table of 256 small pages of 4 KB; the walker then
+ * takes bits [19:12] of the address as the index into that table. A user
+ * table uses the second kind for everything it maps, so a program's
+ * memory is handed out in pages and copy-on-write copies a page.
+ *
+ * A level-2 table is 1 KB and must be 1 KB aligned. They come from a
+ * fixed pool in this file (HAL_MMU_L2_TABLES of them): a table belongs
+ * to the level-1 table that points at it, and goes back to the pool
+ * when that table is cleared (hal_mmu_user_table_clear). The pool is
+ * the HAL's because a level-2 table is an MMU resource, like the level-1
+ * table itself; the kernel's page allocator (k_page.h) hands out the
+ * pages the entries point at.
+ */
+
+/* Level-1 entry that points at a level-2 table: bits [1:0] = 01. */
+#define L1_PAGE_TABLE (1u << 0)
+/* Small page entry (level 2): bits [1:0] = 10 (11 would be execute
+ * never), B bit 2, C bit 3, AP [5:4], TEX [8:6], APX bit 9, base
+ * [31:12]. There is no domain: the level-1 entry's applies. */
+#define L2_SMALL (2u << 0)
+#define L2_B (1u << 2)
+#define L2_C (1u << 3)
+#define L2_AP_FULL (3u << 4)
+#define L2_APX (1u << 9)   /* with AP full: user read-only, privileged write */
+#define L2_BASE 0xFFFFF000u
+
+__attribute__((aligned(HAL_MMU_L2_ALIGN))) static uint32_t s_l2[HAL_MMU_L2_TABLES][HAL_MMU_L2_ENTRIES];
+static uint32_t s_l2_used;   /* bit i: s_l2[i] belongs to some table */
+
+/* The pool entry a level-1 entry points at; -1 when none does. */
+static int l2_index(uint32_t l1e)
+{
+    uint32_t pa = l1e & ~0x3u;
+    for (uint32_t i = 0; i < HAL_MMU_L2_TABLES; i++) {
+        if (((uint32_t)(uintptr_t)s_l2[i] & ~KVA_OFFSET) == pa) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* The level-2 table for the megabyte holding `va`, made if the entry
+ * maps nothing yet; -1 when the entry is a section, not ours. The entry
+ * holds the table's physical address (the walker reads it), so the
+ * pool entry is found again by that address. */
+static int l2_for(uint32_t *table, uintptr_t va)
+{
+    uint32_t *e = &table[va >> 20];
+    if ((*e & 0x3u) == L1_PAGE_TABLE) {
+        return l2_index(*e);
+    }
+    if (*e != 0u) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < HAL_MMU_L2_TABLES; i++) {
+        if ((s_l2_used & (1u << i)) == 0u) {
+            s_l2_used |= 1u << i;
+            memset(s_l2[i], 0, sizeof(s_l2[i]));
+            *e = (((uint32_t)(uintptr_t)s_l2[i] & ~KVA_OFFSET) & ~0x3u) | L1_PAGE_TABLE | L1_DOMAIN0;
+            return (int)i;
+        }
+    }
+    hal_panic("mmu: out of level-2 tables");
+}
+
+static void l2_free_all(uint32_t *table)
+{
+    for (uint32_t i = 0; i < HAL_MMU_L1_ENTRIES / 2u; i++) {
+        if ((table[i] & 0x3u) == L1_PAGE_TABLE) {
+            int j = l2_index(table[i]);
+            if (j >= 0) {
+                s_l2_used &= ~(1u << j);
+            }
+        }
+        table[i] = 0u;
+    }
+}
+
+static void check_user_va(uintptr_t va)
+{
+    if (va >= KVA_OFFSET) {
+        hal_panic("mmu: user address %#" PRIxPTR " is not in the low half", va);
+    }
+}
+
+/* Writes the small-page entry: bits [1:0], B, C, AP full, and the base. */
+static uint32_t small_entry(uintptr_t pa)
+{
+    return ((uint32_t)pa & L2_BASE) | L2_SMALL | L2_B | L2_C | L2_AP_FULL;
+}
 
 void hal_mmu_user_map(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size)
 {
-    if (va >= KVA_OFFSET || (va >> 20) >= HAL_MMU_L1_ENTRIES) {
-        hal_panic("mmu: user address %#" PRIxPTR " is not in the low half", va);
+    check_user_va(va);
+    if ((va & (HAL_MMU_PAGE - 1u)) != 0u || (pa & (HAL_MMU_PAGE - 1u)) != 0u) {
+        hal_panic("mmu: %#" PRIxPTR " -> %#" PRIxPTR " is not page aligned", va, pa);
     }
-    uintptr_t end = pa + ((size + SECTION_SIZE - 1u) & ~(size_t)(SECTION_SIZE - 1u));
-    for (uintptr_t a = pa, v = va; a < end; a += SECTION_SIZE, v += SECTION_SIZE) {
-        set_entry(table, v >> 20, a, RAM_ATTRS | L1_AP_FULL);
+    for (uintptr_t off = 0; off < size; off += HAL_MMU_PAGE) {
+        int i = l2_for(table, va + off);
+        if (i < 0) {
+            hal_panic("mmu: %#" PRIxPTR " is mapped as a section", va + off);
+        }
+        s_l2[i][((va + off) >> 12) & 0xFFu] = small_entry(pa + off);
     }
 }
 
 void hal_mmu_user_protect(uint32_t *table, uintptr_t va, size_t size, bool writable)
 {
-    if (va >= KVA_OFFSET) {
-        hal_panic("mmu: user address %#" PRIxPTR " is not in the low half", va);
-    }
-    uintptr_t end = va + ((size + SECTION_SIZE - 1u) & ~(size_t)(SECTION_SIZE - 1u));
-    for (uintptr_t v = va; v < end; v += SECTION_SIZE) {
-        uint32_t *e = &table[v >> 20];
-        if ((*e & 0x3u) != L1_SECTION) {
+    check_user_va(va);
+    for (uintptr_t off = 0; off < size; off += HAL_MMU_PAGE) {
+        int i = l2_index(table[(va + off) >> 20]);
+        if (i < 0) {
             continue;   /* maps nothing: not ours to change */
         }
+        uint32_t *e = &s_l2[i][((va + off) >> 12) & 0xFFu];
+        if ((*e & 0x3u) != L2_SMALL) {
+            continue;
+        }
         /* AP = full with APX set is user read-only, privileged write. */
-        *e = (*e & ~((3u << 10) | L1_APX)) | L1_AP_FULL | (writable ? 0u : L1_APX);
+        *e = (*e & ~(L2_AP_FULL | L2_APX)) | L2_AP_FULL | (writable ? 0u : L2_APX);
     }
 }
 
-bool hal_mmu_user_entry(const uint32_t *table, unsigned index, uintptr_t *va, uintptr_t *pa,
-                        bool *writable)
+bool hal_mmu_user_page(const uint32_t *table, uintptr_t va, uintptr_t *pa, bool *writable)
 {
-    if (index >= HAL_MMU_L1_ENTRIES / 2u) {
+    if (va >= KVA_OFFSET) {
         return false;
     }
-    uint32_t d = table[index];
-    if ((d & 0x3u) != L1_SECTION) {
+    int i = l2_index(table[va >> 20]);
+    if (i < 0) {
         return false;
     }
-    *va = (uintptr_t)index << 20;
-    *pa = d & 0xFFF00000u;
-    *writable = (d & L1_APX) == 0u && (d & (3u << 10)) == L1_AP_FULL;
+    uint32_t d = s_l2[i][(va >> 12) & 0xFFu];
+    if ((d & 0x3u) != L2_SMALL) {
+        return false;
+    }
+    *pa = d & L2_BASE;
+    *writable = (d & L2_APX) == 0u;
     return true;
+}
+
+/* Walks the table a megabyte and a level-2 entry at a time, not a page
+ * at a time: 2048 entries of 256 pages, with the empty ones skipped. */
+bool hal_mmu_user_next_page(const uint32_t *table, uintptr_t *va, uintptr_t *pa, bool *writable)
+{
+    uintptr_t v = *va & ~(HAL_MMU_PAGE - 1u);
+    for (uint32_t l1 = (uint32_t)(v >> 20); l1 < HAL_MMU_L1_ENTRIES / 2u; l1++) {
+        int i = l2_index(table[l1]);
+        if (i < 0) {
+            v = ((uintptr_t)l1 + 1u) << 20;
+            continue;
+        }
+        for (uint32_t l2 = (l1 == (v >> 20)) ? ((v >> 12) & 0xFFu) : 0u; l2 < HAL_MMU_L2_ENTRIES;
+             l2++) {
+            uint32_t d = s_l2[i][l2];
+            if ((d & 0x3u) != L2_SMALL) {
+                continue;
+            }
+            *va = ((uintptr_t)l1 << 20) | ((uintptr_t)l2 << 12);
+            *pa = d & L2_BASE;
+            *writable = (d & L2_APX) == 0u;
+            return true;
+        }
+        v = ((uintptr_t)l1 + 1u) << 20;
+    }
+    return false;
+}
+
+/* Empties the table's low half and gives its level-2 tables back. */
+void hal_mmu_user_table_clear(uint32_t *table)
+{
+    l2_free_all(table);
 }
 
 void hal_mmu_tlb_flush(void)

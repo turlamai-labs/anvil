@@ -42,8 +42,8 @@ TTBCR.
   0x40000000, which is also the bootstrap's own section). Switching
   programs is one register write plus a TLB flush, and the kernel never
   has to be copied into a user table.
-- Second-level pages are introduced with user address spaces (M5), for
-  user mappings only. Kernel mappings stay sections.
+- Second-level pages (4 KB small pages) are for user mappings only
+  (introduced in M8, for copy on write). Kernel mappings stay sections.
 
 ## Consequences
 

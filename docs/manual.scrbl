@@ -357,8 +357,9 @@ structures it needs from the ELF format (the file header and one program
 header, 32-bit little-endian), checks that the file says of itself what
 the kernel relies on (an executable for ARM, every segment inside the
 file), and hands each loadable segment to a callback. The loader does
-not know about page tables; the caller in @filepath{examples/unix/main.c}
-maps one 1 MB section per segment from a simple arena, copies the file
+not know about page tables; the caller in @filepath{kernel/unix/k_proc.c}
+maps a page per page of the segment (@racket[load_segment}; at this
+milestone a whole section), copies the file
 bytes through the kernel's mapping of those pages, and zeroes the rest
 of the segment, which is the program's @tt{.bss}.
 
@@ -378,10 +379,10 @@ A process is a program plus an address space of its own.
 array: a name, a state (@tt{FREE}, @tt{RUNNING}, @tt{BLOCKED} or
 @tt{ZOMBIE}), the parent's id, the child a blocked process waits for,
 the entry and stack the program starts with, the exit code, a saved
-user context and a level-1 page table of 16 KB. The sections that back
+user context and a level-1 page table of 16 KB. The pages that back
 the table come from a fixed arena of physical memory
-(@racket[0x41000000] to @racket[0x43000000]); one bit per section is
-the allocator.
+(@racket[0x41000000] to @racket[0x43000000]), handed out by
+@filepath{kernel/unix/k_page.c} (@secref["guide-unix-cow"]).
 
 @racket[k_proc_spawn] loads the file's ELF into a fresh table and
 @racket[k_proc_run] enters the program from the registers the spawn
@@ -429,64 +430,74 @@ exits with 7; the parent, back from fork, still sees its own copy
 4661 and 4761, are the address space copy: the child's write went to
 a section of its own, made at the write (@secref["guide-unix-cow"]).
 
-@subsection[#:tag "guide-unix-cow"]{Unix: copy on write}
+@subsection[#:tag "guide-unix-cow"]{Unix: pages and copy on write}
 
 Fork used to copy every section of the parent: 1 MB per section, most
-of it never written by either side. Milestone 8 (5) makes the copy
-lazy, and the MMU does the bookkeeping: a section that two processes
+of it never written by either side. Milestone 8 makes the copy lazy
+and small, and the MMU does the bookkeeping: a page that two processes
 share is mapped read-only in both, and a write to it is a fault the
 kernel can answer.
 
+@bold{Pages.} A user table does not use sections. Each of its level-1
+entries points at a @bold{level-2 table} (@filepath{hal/arm-a/mmu.c}),
+1 KB of 256 entries, each one small page of 4 KB: the walker takes
+bits [19:12] of the address as the index into that table. The level-2
+tables come from a pool the HAL keeps, 32 of them, one taken for each
+megabyte a table maps and given back when the table is cleared
+(@racket[hal_mmu_user_table_clear]). The pages the entries point at
+come from @filepath{kernel/unix/k_page.c}: the same arena of physical
+memory as before (@racket[0x41000000} to @racket[0x43000000}), now in
+8192 pages, one bit per page saying allocated and one byte per page
+counting the tables that map it. The loader maps a page per page of a
+segment (@racket[load_segment]), and the stack is 16 pages.
+
 @bold{fork} (@filepath{kernel/unix/k_proc.c}) walks the parent's table
-with @racket[hal_mmu_user_entry], maps every section at the same user
+with @racket[hal_mmu_user_next_page], maps every page at the same user
 address into the child with the same physical address
 (@racket[hal_mmu_user_map]), and then marks the entry read-only in both
 tables (@racket[hal_mmu_user_protect]): the child's always, the
-parent's only if it was writable, since a section already read-only is
-shared with someone else and only needs one more count. The count is
-@racket[s_section_refs], one byte per section of the arena: how many
-tables map it. Then @racket[hal_mmu_tlb_flush], because the parent's
-table is the one the CPU is using and the walker may have cached the
-old permission.
+parent's only if it was writable, since a page already read-only is
+shared with someone else and only needs one more count
+(@racket[k_page_share]). Then @racket[hal_mmu_tlb_flush], because the
+parent's table is the one the CPU is using and the walker may have
+cached the old permission.
 
 @bold{The fault.} The permission is ``user read-only, privileged
 write'' (AP full with APX, @filepath{hal/arm-a/mmu.c}), so the kernel
-still writes the section through its own table and only a program's
+still writes the page through its own table and only a program's
 store faults: a data abort with the write bit set. The abort handler
 (@racket[abort_fault]) asks the kernel first, with a hook like the
 preemption one: @racket[hal_user_fault(far, write)]. The kernel
-(@filepath{kernel/unix/k_proc.c}) looks up the entry for the faulting
-address in the running process's table; if it maps a section of the
-arena read-only and more than one table maps it, it allocates a
-section, copies the 1 MB through the kernel's addresses, maps the new
-section writable at that address in the faulting table, takes one off
-the count, flushes the TLB and returns true. The handler then simply
-returns from the abort, and the CPU retries the store, which now goes
-to the process's own copy. If the count is one, the other side copied
-first and let the shared section go: the section is the writer's own,
-and the entry is made writable where it is, with no copy at all. Any
-other fault (an address the table does not map, the kernel's half, a
-read) is the program's, and it is stopped as before.
+(@filepath{kernel/unix/k_proc.c}) looks up the page for the faulting
+address in the running process's table (@racket[hal_mmu_user_page]);
+if it maps a page of the arena read-only and more than one table maps
+it (@racket[k_page_refs]), it allocates a page, copies the 4 KB through
+the kernel's addresses, maps the new page writable at that address in
+the faulting table, takes one off the count
+(@racket[k_page_release]), flushes the TLB and returns true. The
+handler then simply returns from the abort, and the CPU retries the
+store, which now goes to the process's own copy. If the count is one,
+the other side copied first and let the shared page go: the page is
+the writer's own, and the entry is made writable where it is, with no
+copy at all. Any other fault (an address the table does not map, the
+kernel's half, a read) is the program's, and it is stopped as before.
 
 @bold{Letting go.} When a process exits or execs,
-@racket[table_release] gives every section back through
-@racket[k_proc_section_free], which now decrements the count and frees
-the section only when the last table lets it go.
+@racket[table_release] gives every page back through
+@racket[k_page_release], which decrements the count and frees the page
+only when the last table lets it go, and then empties the table.
 
 The lesson's fork shows all three paths, in the kernel's lines. The
 parent, back from fork, pushes onto its stack and faults first:
-@tt{proc 1: copy on write at 0x200000}, the stack section copied for
-the parent, the count of the shared stack now 1. The child runs, and
-its own stack push faults with the count at 1: its entry is made
-writable, no line. Then the child adds 100 to its variable in the
-data section, which the parent never wrote: @tt{proc 2: copy on write
-at 0x100000}. The text section, which nobody writes, is never copied,
-and neither is the parent's data section, which the parent never
-writes.
-
-@margin-note{The copy is a whole section: a 4-byte store to a shared
-page copies 1 MB. Second-level tables (4 KB pages) make the copy small;
-the mechanism does not change, only the unit. docs/ROADMAP.md.}
+@tt{proc 1: copy on write at 0x20f000}, the one stack page the push
+touches, copied for the parent, the count of the shared page now 1.
+The child runs, and its own stack push faults with the count at 1: its
+entry is made writable, no line. Then the child adds 100 to its
+variable in the data page, which the parent never wrote: @tt{proc 2:
+copy on write at 0x100000}. The text pages, which nobody writes, are
+never copied, and neither are the parent's data page nor the fifteen
+stack pages neither side has touched yet: the copy is one page, and
+only the page written.
 
 @subsection[#:tag "guide-unix-m7"]{Unix: files}
 
@@ -536,11 +547,10 @@ the new program at the process's next turn.
 Its open files stay open: that is why the exec'd image in the lesson
 writes through descriptor 0, which the previous image opened.
 
-The section allocator grew up as well: one bit per 1 MB section of the
-arena, 32 sections in one word, given back when a process exits (its
-parent reaps it) or execs. Before, a process that exited left its
-sections behind; now the lesson runs three processes in a row out of
-the same slot and the same sections.
+The allocator grew up as well: the memory a process maps is given
+back when a process exits (its parent reaps it) or execs. Before, a
+process that exited left its sections behind; now the lesson runs
+three processes in a row out of the same slot and the same memory.
 
 The lesson runs @filepath{examples/unix/user_hello.c} three times from
 @tt{/bin/user_hello}. The first (argument 0) faults as before. The
@@ -913,7 +923,8 @@ standard's own error for the rest.
  @item{@secref["guide-unix-proc"] gives each run an address space of
  its own (@racket[k_proc_spawn], @racket[k_proc_run]) and the three
  system calls a Unix is built on: fork, wait and exit.}
- @item{Not yet: second-level pages.}
+ @item{Not yet: second-level pages (they arrive with copy on write,
+ milestone 8).}
 ]
 
 @subsection{Milestone 7 (unix): files}
@@ -924,7 +935,8 @@ standard's own error for the rest.
  (@racket[k_vfs_lookup]), open file descriptions and descriptors
  (@racket[k_file_open]), a ROM file system (@racket[k_romfs_mount]) and
  exec (@racket[k_proc_exec]).}
- @item{Not yet: directories, dup, pipes, a writable file system.}
+ @item{Not yet: directories, dup, pipes, a writable file system (they
+ arrive with milestone 8).}
 ]
 
 @subsection{Milestone 8 (unix): scheduling}
@@ -943,15 +955,18 @@ standard's own error for the rest.
  lists its entries (@racket[k_vfs_readdir]) and a read on it returns
  them one per call; the ROM image holds directories as records of
  records.}
- @item{@secref["guide-unix-cow"] makes fork lazy: the child maps the
- parent's sections, read-only in both tables, a count of tables per
- section, and a write fault copies just that section
- (@racket[hal_user_fault], @racket[hal_mmu_user_protect],
- @racket[hal_mmu_user_entry]).}
+ @item{@secref["guide-unix-cow"] gives user tables second-level
+ tables of 4 KB pages (@racket[hal_mmu_user_map] on a page,
+ @racket[hal_mmu_user_next_page] to walk one, @racket[hal_mmu_user_table_clear]
+ to empty one), a page allocator with a count of tables per page
+ (@filepath{kernel/unix/k_page.c}), and makes fork lazy: the child
+ maps the parent's pages, read-only in both tables, and a write fault
+ copies just that page (@racket[hal_user_fault],
+ @racket[hal_mmu_user_protect], @racket[hal_mmu_user_page]).}
  @item{Not yet: priorities, sleep, timers that wake processes, locks
  in the kernel (not needed while a call is never interrupted by a
- switch); ".", "..", symlinks; second-level pages (the copy is a
- whole section).}
+ switch); ".", "..", symlinks; a heap for a program (no @racket[brk] or
+ @racket[mmap]); a disk.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -1048,25 +1063,54 @@ called by the data abort handler for a fault in user mode: @racket[far]
 is the address, @racket[write] says whether the faulting access was a
 store. The kernel returns true when it changed the running process's
 table so that the access can be retried (copy on write,
-@secref["guide-unix-cow"]: a shared read-only section is copied, or
+@secref["guide-unix-cow"]: a shared read-only page is copied, or
 made writable when the writer is its only user); false when the
 program is at fault and is to be stopped. Defined in
 @filepath{kernel/unix/k_proc.c}.}
 
-@subsection{User table walking: @filepath{hal/mmu.h}}
+@subsection{User tables: @filepath{hal/mmu.h}, @filepath{kernel/unix/k_page.h}}
 
+@defproc[(hal_mmu_user_map [table bytes?] [va exact-nonnegative-integer?] [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
+@racket[size] bytes of normal memory at user address @racket[va] to
+physical address @racket[pa] in a user table, writable and executable
+in user mode; both addresses page aligned (@racket[HAL_MMU_PAGE], 4 KB).
+Each megabyte touched gets a level-2 table from the HAL's pool.}
 @defproc[(hal_mmu_user_protect [table bytes?] [va exact-nonnegative-integer?] [size exact-nonnegative-integer?] [writable boolean?]) void?]{Changes
-the permission of sections already mapped in a user table: not
+the permission of pages already mapped in a user table: not
 @racket[writable] is user read-only, privileged write, the mark of a
-section shared after fork. The caller flushes the TLB for the table the
+page shared after fork. The caller flushes the TLB for the table the
 CPU uses.}
-@defproc[(hal_mmu_user_entry [table bytes?] [index exact-nonnegative-integer?] [va (box/c exact-nonnegative-integer?)] [pa (box/c exact-nonnegative-integer?)] [writable (box/c boolean?)]) boolean?]{The
-section entry @racket[index] of a user table's low half: its address,
-physical base and write permission; false when it maps nothing. How
-fork and the copy-on-write fault read a table without touching
-descriptors.}
+@defproc[(hal_mmu_user_page [table bytes?] [va exact-nonnegative-integer?] [pa (box/c exact-nonnegative-integer?)] [writable (box/c boolean?)]) boolean?]{The
+page mapped at @racket[va]: its physical address and write permission;
+false when nothing is mapped there. How the copy-on-write fault reads a
+table without touching descriptors.}
+@defproc[(hal_mmu_user_next_page [table bytes?] [va (box/c exact-nonnegative-integer?)] [pa (box/c exact-nonnegative-integer?)] [writable (box/c boolean?)]) boolean?]{The
+next page mapped at or after @racket[va], with @racket[va] set to it
+(page aligned): the cursor for walking a whole table, as fork and the
+release of an address space do. Call again with @racket[va] plus
+@racket[HAL_MMU_PAGE].}
+@defproc[(hal_mmu_user_table_clear [table bytes?]) void?]{Empties the
+low half of a user table and gives its level-2 tables back to the pool;
+for a process that is gone, after its pages are released.}
 @defproc[(hal_mmu_tlb_flush) void?]{Forgets the cached translations;
 needed after a change to a table the CPU is using.}
+
+@subsection{Pages: @filepath{kernel/unix/k_page.h}}
+
+@defproc[(k_page_alloc) exact-nonnegative-integer?]{A free page of the
+arena (@racket[K_PAGE_ARENA_PA] to @racket[K_PAGE_ARENA_END], 8192 of 4
+KB), zeroed, counted as mapped by one table; hal_panic when full.}
+@defproc[(k_page_share [pa exact-nonnegative-integer?]) void?]{One more
+table maps the page (fork).}
+@defproc[(k_page_refs [pa exact-nonnegative-integer?]) exact-nonnegative-integer?]{How
+many tables map the page; 0 for a free one.}
+@defproc[(k_page_release [pa exact-nonnegative-integer?]) boolean?]{One
+table stops mapping the page; true when that was the last and the page
+is free again.}
+@defproc[(k_page_in_arena [pa exact-nonnegative-integer?]) boolean?]{True
+for an address inside the arena.}
+@defproc[(k_page_kernel_va [pa exact-nonnegative-integer?]) bytes?]{The
+kernel's own address for a physical page (bit 31 set).}
 
 @defproc[(hal_ctx_make [stack-top exact-nonnegative-integer?] [entry procedure?] [arg any/c]) exact-nonnegative-integer?]{Cortex-A:
 writes the stack frame a never-run kernel thread starts from, nine words
@@ -1161,7 +1205,7 @@ the next tick (@racket[hal_user_preempt]).}
 @defproc[(k_proc_syscall [nr exact-nonnegative-integer?] [a0 exact-nonnegative-integer?] [result (box/c exact-nonnegative-integer?)]) boolean?]{Kernel:
 answers the system calls above and stores the program's r0 in
 @racket[result]; false when @racket[nr] is not one of them, so the caller
-call can try its own. @tt{fork} maps the parent's sections into the
+call can try its own. @tt{fork} maps the parent's pages into the
 child, read-only in both (copy on write), copies the parent's registers
 into the child (r0 = 0) and returns the child's id to the parent. @tt{yield}, and @tt{wait} for a child that still runs, do not
 return to the caller: they suspend the process (@racket[hal_user_resume])
@@ -1175,12 +1219,8 @@ what @racket[K_SYS_TICKS] returns.}
 @defproc[(k_proc_current) pid?]{The running process; 0 outside
 @racket[k_proc_run].}
 @defproc[(k_proc_reap [pid pid?]) void?]{Frees a zombie's slot and gives
-its sections back.}
-@defproc[(k_proc_section_alloc) uint32?]{A free 1 MB section of the
-process arena; panics when it is full.}
-@defproc[(k_proc_section_free [pa exact-nonnegative-integer?]) void?]{Gives
-a section back; it is free when no other table maps it (copy on
-write counts the tables per section).}
+its pages back (@racket[k_page_release] for each page its table maps,
+then @racket[hal_mmu_user_table_clear]).}
 
 @section[#:tag "ref-files"]{Files (unix)}
 
@@ -1293,12 +1333,8 @@ peripheral register access goes through the address this returns.}
 @defproc[(hal_mmu_sections) exact-nonnegative-integer?]{Number of 1 MB
 sections the kernel's table maps.}
 
-@defproc[(hal_mmu_user_map [table (vector/c exact-nonnegative-integer?)] [va exact-nonnegative-integer?] [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Writes
-sections into a program's table, a vector of
-@racket[HAL_MMU_L1_ENTRIES] words aligned to @racket[HAL_MMU_L1_ALIGN]:
-@racket[size] bytes of normal memory, fully accessible, at user address
-@racket[va] (below @tt{0x80000000}) from physical @racket[pa]. Same 1 MB
-granularity as the kernel's mapping calls.}
+The calls that write a program's own table (@racket[hal_mmu_user_map]
+and the rest, in pages of 4 KB) are listed under User tables above.
 
 @defproc[(hal_mmu_user_switch [table (vector/c exact-nonnegative-integer?)]) void?]{Makes
 @racket[table] the one the CPU uses for the low half of the address

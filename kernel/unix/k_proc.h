@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Ji Ren
  *
  * Processes for the unix profile. A process is a user program with an
- * address space of its own: one level-1 table (hal/mmu.h), sections
- * handed out from a fixed arena, an entry point and a stack. The kernel
+ * address space of its own: one level-1 table (hal/mmu.h) mapping 4 KB
+ * pages handed out from a fixed arena (k_page.h), an entry point and a stack. The kernel
  * runs one process at a time; a system call is the only way a process
  * reaches the kernel, and fork, wait, yield and exit are system calls.
  *
@@ -18,10 +18,10 @@
  * never runs while the kernel is in a system call for another one, so
  * kernel data needs no locks here yet.
  *
- * After a fork the parent's and the child's sections are the same
+ * After a fork the parent's and the child's pages are the same
  * physical memory, mapped read-only in both tables (copy on write,
  * M8): the first write from either side faults, and the kernel copies
- * just that section for the writer (hal_user_fault). The child's writes
+ * just that page for the writer (hal_user_fault). The child's writes
  * are invisible to the parent; the text is never copied.
  */
 
@@ -67,24 +67,10 @@ uint32_t k_proc_ticks(void);
 #define K_SYS_WRITE 22u
 #define K_SYS_CLOSE 23u
 
-/* Where processes live in physical memory: 1 MB sections handed out
- * from this arena (32 of them, tracked in one 32-bit word), which is
- * also the file system's and a later heap's. The kernel image must stay
- * below it (boards/virt/virt.ld). */
-#define K_PROC_ARENA_PA 0x41000000u
-#define K_PROC_ARENA_END 0x43000000u
-
-/* The one stack every process starts with: one section at this user
- * address; the program runs with sp at its top. */
+/* The one stack every process starts with: this many pages at this user
+ * address (64 KB); the program runs with sp at its top. */
 #define K_PROC_STACK_VA 0x00200000u
-#define K_PROC_SECTION 0x100000u
-
-/* The next free 1 MB section of the arena; hal_panic when full. */
-uint32_t k_proc_section_alloc(void);
-
-/* Gives a section back: the section is free when no other table maps it
- * (after a fork, a section is mapped by more than one table). */
-void k_proc_section_free(uint32_t pa);
+#define K_PROC_STACK_PAGES 16u
 
 /* Loads the file at `path` (k_vfs.h) as a new process named after the
  * file, which starts with `arg` in r0, and returns its id (0 when the
@@ -102,7 +88,7 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted);
 /* Kernel side of the system calls above: answers `nr` (arguments a0, a1)
  * and stores the program's r0 in *result. Returns false when `nr` is not
  * one of this file's numbers, so the caller can try its own. fork maps
- * the parent's sections into the child, read-only in both (copy on
+ * the parent's pages into the child, read-only in both (copy on
  * write), copies the parent's registers into the child (r0 = 0) and
  * returns the child's id to the parent; the child runs at its turn.
  * yield and wait (for a child that still runs) do not return to the
@@ -120,5 +106,5 @@ k_pid k_proc_current(void);
  * loadable ELF. */
 int k_proc_exec(const char *path, uint32_t arg);
 
-/* Marks a zombie's slot free and gives its sections back. */
+/* Marks a zombie's slot free and gives its pages back. */
 void k_proc_reap(k_pid pid);

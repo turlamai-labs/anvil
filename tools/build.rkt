@@ -82,6 +82,7 @@
              "kernel/unix/k_thread.c" "kernel/unix/k_elf.c" "kernel/unix/k_proc.c"
              "kernel/unix/k_dev.c" "kernel/unix/k_console.c" "kernel/unix/k_vfs.c"
              "kernel/unix/k_file.c" "kernel/unix/k_user.c" "kernel/unix/k_romfs.c"
+             "kernel/unix/k_page.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "examples/unix/main.c"
              "boards/virt/board.c")
@@ -111,7 +112,7 @@
              "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] user reports 4662"
              "[unix  ] proc 1 forked: proc 2"
-             "[unix  ] proc 1 (user_hello): copy on write at 0x200000"
+             "[unix  ] proc 1 (user_hello): copy on write at 0x20f000"
              "hello from the parent"
              "[unix  ] user reports 4661"
              "hello from the child"

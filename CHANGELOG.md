@@ -7,15 +7,27 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Changed
 
-- Unix: copy-on-write fork. fork maps the parent's sections into the
+- Unix: second-level pages. A user table maps 4 KB pages: each level-1
+  entry points at a level-2 table of 256 small pages (`hal/mmu.c`),
+  taken from a pool of `HAL_MMU_L2_TABLES` and given back by
+  `hal_mmu_user_table_clear`. `kernel/unix/k_page.c` allocates the
+  arena in pages and counts the tables that map each. The ELF loader
+  maps a segment page by page, the stack is `K_PROC_STACK_PAGES` pages,
+  and copy on write copies one page (`copy on write at 0x20f000` in
+  the lesson). `hal_mmu_user_map` and `hal_mmu_user_protect` take page
+  aligned ranges; `hal_mmu_user_entry` is replaced by
+  `hal_mmu_user_page` (one address) and `hal_mmu_user_next_page` (walk
+  a table); `k_proc_section_alloc` and `k_proc_section_free` are
+  replaced by `k_page_*`. Manual chapter "Unix: pages and copy on
+  write"; Milestone 8 (6) done.
+- Unix: copy-on-write fork. fork maps the parent's pages into the
   child at the same physical addresses and marks them read-only in both
-  tables (`hal_mmu_user_protect`, AP full with APX); a byte per arena
-  section counts the tables mapping it. A write fault in user mode asks
-  the kernel first (`hal_user_fault`): a shared section is copied for
+  tables (`hal_mmu_user_protect`, AP full with APX); the page allocator
+  counts the tables mapping each. A write fault in user mode asks
+  the kernel first (`hal_user_fault`): a shared page is copied for
   the writer, and the faulting store is retried; when the writer is the
   last table, the entry is made writable with no copy. Exit and exec
-  give sections back through the count. The HAL gains
-  `hal_mmu_user_entry` to read a user table without descriptors and
+  give pages back through the count. The HAL gains
   `hal_mmu_tlb_flush`. The lesson's fork shows both paths in the
   kernel's lines (`copy on write at ...`). Manual chapter "Unix: copy
   on write"; Milestone 8 (3) done.

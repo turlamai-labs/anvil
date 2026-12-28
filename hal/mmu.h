@@ -19,11 +19,12 @@
  * kind, the HAL maps each region, and anything not listed does not exist
  * for the CPU. A wild pointer becomes a fault with an address in it.
  *
- * Granularity is one 1 MB section, which is what the short-descriptor
- * format of ARMv7-A offers at level 1. Finer mappings (4 KB pages) arrive
- * with per-process tables (M6); a program linked at a section boundary,
- * as the programs in examples/unix are, needs none, so the ELF loader of
- * M6 maps one section per segment.
+ * Two granularities. The kernel's table maps 1 MB sections, the shortest
+ * descriptor (ARMv7-A short descriptors, level 1). A user table maps 4 KB
+ * pages: each level-1 entry points at a level-2 table of 256 small pages,
+ * so a program's memory is handed out a page at a time and a shared page
+ * can be copied on the first write (k_proc.c). A level-2 table is 1 KB
+ * and comes from a pool the HAL keeps (HAL_MMU_L2_TABLES of them).
  */
 
 #pragma once
@@ -39,6 +40,14 @@
  */
 #define HAL_MMU_L1_ENTRIES 4096u
 #define HAL_MMU_L1_ALIGN 16384u
+
+/* Page size of a user table, entries per level-2 table (1 MB / 4 KB), and
+ * how many level-2 tables the HAL has for all user tables together. A
+ * table that maps 32 MB of pages uses 32 of them. */
+#define HAL_MMU_PAGE 0x1000u
+#define HAL_MMU_L2_ENTRIES 256u
+#define HAL_MMU_L2_TABLES 32u
+#define HAL_MMU_L2_ALIGN 1024u
 
 /* Maps `size` bytes of normal memory starting at physical address `pa`
  * (RAM: cacheable, executable) in the kernel's table and returns the
@@ -61,28 +70,41 @@ unsigned hal_mmu_sections(void);
 
 /* User program tables ------------------------------------------------------ */
 
-/* Maps `size` bytes of normal memory at user address `va` to physical
- * address `pa` in `table`, readable, writable and executable in user mode.
- * `va` must be below 0x80000000 and 1 MB aligned. */
+/* Maps `size` bytes at user address `va` to physical address `pa` in
+ * `table`, readable, writable and executable in user mode. Both
+ * addresses must be page aligned (HAL_MMU_PAGE); `va` below 0x80000000.
+ * A level-2 table is taken from the pool for each megabyte touched. */
 void hal_mmu_user_map(uint32_t *table, uintptr_t va, uintptr_t pa, size_t size);
 
 /* Changes the access permission of `size` bytes already mapped in
  * `table`: writable false makes them read-only in user mode (the kernel
- * still writes), which is how copy-on-write marks a shared section.
+ * still writes), which is how copy-on-write marks a shared page.
  * Entries that map nothing are left alone. The caller flushes the TLB
  * (hal_mmu_tlb_flush) when `table` is the one the CPU uses. */
 void hal_mmu_user_protect(uint32_t *table, uintptr_t va, size_t size, bool writable);
 
-/* Entry `index` of the low half of `table` (0 to HAL_MMU_L1_ENTRIES / 2
- * - 1): the user address, the physical base and the write permission of
- * the section it maps; false when it maps nothing. This is what a fault
- * handler and fork walk a table with, instead of reading descriptors. */
-bool hal_mmu_user_entry(const uint32_t *table, unsigned index, uintptr_t *va, uintptr_t *pa,
-                        bool *writable);
+/* The page mapped at `va` (any address in it): its physical address and
+ * write permission; false when nothing is mapped there. This is what a
+ * fault handler walks a table with, instead of reading descriptors. */
+bool hal_mmu_user_page(const uint32_t *table, uintptr_t va, uintptr_t *pa, bool *writable);
+
+/* The next page mapped at or after *va: sets *va to it (page aligned) and
+ * gives its physical address and write permission; false when none is left
+ * below 0x80000000. Call again with the *va it set to walk the table:
+ *
+ *   uintptr_t va = 0, pa; bool w;
+ *   while (hal_mmu_user_next_page(t, &va, &pa, &w)) { ... va += HAL_MMU_PAGE; }
+ */
+bool hal_mmu_user_next_page(const uint32_t *table, uintptr_t *va, uintptr_t *pa, bool *writable);
 
 /* Makes the CPU forget the translations it cached: needed after a change
  * to a table the CPU is using (hal_mmu_user_switch does it for a switch). */
 void hal_mmu_tlb_flush(void);
+
+/* Empties the low half of `table` and gives its level-2 tables back to the
+ * pool. Call when the process that owns it is gone (after its pages are
+ * released); never on the table the CPU uses. */
+void hal_mmu_user_table_clear(uint32_t *table);
 
 /* Makes `table` the one the CPU uses for the low half: call before
  * entering user mode. The kernel keeps running on its own table through

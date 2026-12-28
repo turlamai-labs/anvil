@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * Processes (see k_proc.h). Read it in this order: the arena, the
+ * Processes (see k_proc.h). Read it in this order: pages, the
  * loader's callback, spawn, the scheduler, then the system calls.
  */
 
@@ -12,6 +12,7 @@
 #include <hal/hal.h>
 #include <kernel/unix/k_elf.h>
 #include <kernel/unix/k_file.h>
+#include <kernel/unix/k_page.h>
 #include <kernel/unix/k_vfs.h>
 #include <lib/string.h>
 
@@ -43,60 +44,29 @@ static k_pid s_last_run = K_PID_NONE;   /* the scheduler's round-robin mark */
 /* Ticks since the running process got the CPU, and since boot. */
 static uint32_t s_slice_ticks;
 static uint32_t s_ticks_total;
-/* One bit per section of the arena, set while allocated. 32 MB of 1 MB
- * sections is exactly one word, which is all the allocator is. */
-static uint32_t s_arena_bits;
-/* How many tables map each section: 1 for a private section, more after
- * a fork (copy-on-write), until the last table lets it go. */
-static uint8_t s_section_refs[32u];
 
-/* The arena ---------------------------------------------------------------- */
+/* Pages --------------------------------------------------------------------
+ *
+ * A process's memory is the pages of the arena (k_page.h) that its table
+ * maps. The allocator counts the tables that map a page, so two calls
+ * here are all the bookkeeping: map a fresh page (k_page_alloc) and give
+ * one back (k_page_release, true when the page is really free). A fork
+ * maps the parent's pages in the child's table and counts one more
+ * table per page (k_page_share); the first write then copies.
+ */
 
-static uint32_t section_index(uint32_t pa)
-{
-    return (pa - K_PROC_ARENA_PA) / K_PROC_SECTION;
-}
-
-uint32_t k_proc_section_alloc(void)
-{
-    for (uint32_t i = 0; i < 32u; i++) {
-        if ((s_arena_bits & (1u << i)) == 0u) {
-            s_arena_bits |= 1u << i;
-            s_section_refs[i] = 1u;
-            return K_PROC_ARENA_PA + i * K_PROC_SECTION;
-        }
-    }
-    hal_panic("k_proc: arena full");
-}
-
-/* One table stops mapping `pa` (exit, exec): the section is given back
- * only when no other table maps it. */
-void k_proc_section_free(uint32_t pa)
-{
-    if (pa < K_PROC_ARENA_PA || pa >= K_PROC_ARENA_END) {
-        return;
-    }
-    uint32_t i = section_index(pa);
-    if (s_section_refs[i] > 1u) {
-        s_section_refs[i]--;
-        return;
-    }
-    s_section_refs[i] = 0u;
-    s_arena_bits &= ~(1u << i);
-}
-
-/* Gives back every section the table maps, then empties the table: what
- * happens to an address space when its process exits or execs. */
+/* Gives back every page the table maps, then empties the table: what
+ * happens to an address space when its process exits or execs. Pages
+ * another process still maps stay (the count just drops). */
 static void table_release(uint32_t *table)
 {
-    for (uint32_t i = 0; i < HAL_MMU_L1_ENTRIES / 2u; i++) {
-        uintptr_t va, pa;
-        bool writable;
-        if (hal_mmu_user_entry(table, (unsigned)i, &va, &pa, &writable)) {
-            k_proc_section_free((uint32_t)pa);
-            table[i] = 0u;
-        }
+    uintptr_t va = 0u, pa;
+    bool writable;
+    while (hal_mmu_user_next_page(table, &va, &pa, &writable)) {
+        (void)k_page_release((uint32_t)pa);
+        va += HAL_MMU_PAGE;
     }
+    hal_mmu_user_table_clear(table);
 }
 
 /* The kernel's own address for a physical address (ADR 0004: bit 31). */
@@ -105,8 +75,11 @@ static void *kernel_va(uint32_t pa)
     return (void *)(uintptr_t)(pa | 0x80000000u);
 }
 
-/* Maps the sections a segment covers, copies the file bytes into them and
- * zeroes the rest (the program's .bss). `ctx` is the process's table. */
+/* Maps the pages a segment covers, copies the file bytes into them and
+ * zeroes the rest (the program's .bss). A page at the edge of two
+ * segments is mapped twice, the second mapping replacing the first, and
+ * the copy writes only the bytes in this segment: the page is zeroed
+ * before, so the other segment's bytes come back when it is its turn. */
 static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t filesz,
                          uint32_t memsz)
 {
@@ -115,17 +88,17 @@ static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t fi
         k_printf("k_proc: segment at %#" PRIx32 " is not a user segment\n", va);
         return false;
     }
-    uint32_t first = va & ~(K_PROC_SECTION - 1u);
-    uint32_t last = (va + memsz - 1u) & ~(K_PROC_SECTION - 1u);
-    for (uint32_t sec = first; sec <= last; sec += K_PROC_SECTION) {
-        uint32_t pa = k_proc_section_alloc();
-        hal_mmu_user_map(table, sec, pa, K_PROC_SECTION);
-        uint32_t start = sec < va ? va : sec;
+    uint32_t first = va & ~(K_PAGE - 1u);
+    uint32_t last = (va + memsz - 1u) & ~(K_PAGE - 1u);
+    for (uint32_t page = first; page <= last; page += K_PAGE) {
+        uint32_t pa = k_page_alloc();
+        hal_mmu_user_map(table, page, pa, K_PAGE);
+        uint32_t start = page < va ? va : page;
         uint32_t end = va + memsz;
-        if (end > sec + K_PROC_SECTION) {
-            end = sec + K_PROC_SECTION;
+        if (end > page + K_PAGE) {
+            end = page + K_PAGE;
         }
-        uint8_t *dst = (uint8_t *)kernel_va(pa + (start - sec));
+        uint8_t *dst = (uint8_t *)kernel_va(pa + (start - page));
         uint32_t n = end - start;
         uint32_t in_file = (va + filesz > start) ? (va + filesz - start) : 0u;
         if (in_file > n) {
@@ -140,11 +113,12 @@ static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t fi
 /* spawn -------------------------------------------------------------------- */
 
 /* Loads the ELF the vnode holds into the process's fresh table, with the
- * stack section mapped first; the entry is in *entry. */
+ * stack pages mapped first; the entry is in *entry. */
 static bool proc_load(struct k_proc *p, const k_vnode *file, uint32_t *entry)
 {
-    memset(p->table, 0, sizeof(p->table));
-    hal_mmu_user_map(p->table, K_PROC_STACK_VA, k_proc_section_alloc(), K_PROC_SECTION);
+    for (uint32_t i = 0; i < K_PROC_STACK_PAGES; i++) {
+        hal_mmu_user_map(p->table, K_PROC_STACK_VA + i * K_PAGE, k_page_alloc(), K_PAGE);
+    }
     k_elf_info info;
     if (!k_elf_load(file->data, file->size, load_segment, p->table, &info)) {
         table_release(p->table);
@@ -155,13 +129,13 @@ static bool proc_load(struct k_proc *p, const k_vnode *file, uint32_t *entry)
 }
 
 /* The registers a program starts with: r0 = arg, sp at the top of the
- * stack section, lr 0 (a return from user_main is a fault), user mode
+ * stack pages, lr 0 (a return from user_main is a fault), user mode
  * with interrupts enabled, Thumb if the entry says so. */
 static void ctx_start(hal_user_ctx *ctx, uint32_t entry, uint32_t arg)
 {
     memset(ctx, 0, sizeof(*ctx));
     ctx->r0 = arg;
-    ctx->sp_usr = K_PROC_STACK_VA + K_PROC_SECTION;
+    ctx->sp_usr = K_PROC_STACK_VA + K_PROC_STACK_PAGES * K_PAGE;
     ctx->pc = entry & ~1u;
     ctx->cpsr = 0x10u | ((entry & 1u) ? 0x20u : 0u);
 }
@@ -326,41 +300,40 @@ static void suspend_current(void)
     hal_user_resume(HAL_USER_SUSPENDED, 0);
 }
 
-/* Copy on write (see fork): a write to a section the process maps
- * read-only. More than one table maps it: a new section holds the copy
- * for the writer, the shared one loses a table. One table left (the
- * other side copied first): the section is the writer's own, made
- * writable where it is. Either way the instruction is retried. */
+/* Copy on write (see fork): a write to a page the process maps
+ * read-only. More than one table maps it: a new page holds the copy for
+ * the writer, the shared one loses a table. One table left (the other
+ * side copied first): the page is the writer's own, made writable where
+ * it is. Either way the instruction is retried. */
 bool hal_user_fault(uint32_t far, bool write)
 {
     struct k_proc *cur = proc_slot(s_current);
     if (!cur || !write || far >= 0x80000000u) {
         return false;
     }
-    uintptr_t va, pa;
+    uintptr_t va = far & ~(HAL_MMU_PAGE - 1u), pa;
     bool writable;
-    if (!hal_mmu_user_entry(cur->table, far >> 20, &va, &pa, &writable) || writable ||
-        pa < K_PROC_ARENA_PA || pa >= K_PROC_ARENA_END) {
+    if (!hal_mmu_user_page(cur->table, va, &pa, &writable) || writable || !k_page_in_arena(pa)) {
         return false;
     }
-    uint32_t i = section_index((uint32_t)pa);
-    if (s_section_refs[i] == 1u) {
-        /* Only this table maps the section now: the other side copied
-         * and let it go, leaving this entry read-only. The section is
-         * the writer's own; nothing to copy, the entry is made writable. */
-        hal_mmu_user_protect(cur->table, va, K_PROC_SECTION, true);
+    uint32_t refs = k_page_refs(pa);
+    if (refs == 1u) {
+        /* Only this table maps the page now: the other side copied and
+         * let it go, leaving this entry read-only. The page is the
+         * writer's own; nothing to copy, the entry is made writable. */
+        hal_mmu_user_protect(cur->table, va, HAL_MMU_PAGE, true);
         hal_mmu_tlb_flush();
         return true;
     }
-    if (s_section_refs[i] == 0u) {
+    if (refs == 0u) {
         return false;
     }
-    /* Two tables or more: the writer gets a section of its own with the
-     * bytes, and the shared section loses this table. */
-    uint32_t own = k_proc_section_alloc();
-    memcpy(kernel_va(own), kernel_va((uint32_t)pa), K_PROC_SECTION);
-    s_section_refs[i]--;
-    hal_mmu_user_map(cur->table, va, own, K_PROC_SECTION);
+    /* Two tables or more: the writer gets a page of its own with the
+     * bytes, and the shared page loses this table. */
+    uint32_t own = k_page_alloc();
+    memcpy(kernel_va(own), kernel_va((uint32_t)pa), K_PAGE);
+    k_page_release((uint32_t)pa);
+    hal_mmu_user_map(cur->table, va, own, HAL_MMU_PAGE);
     hal_mmu_tlb_flush();
     k_printf("[unix  ] proc %" PRIu32 " (%s): copy on write at %#" PRIx32 "\n", (uint32_t)s_current,
              cur->name, (uint32_t)va);
@@ -421,23 +394,21 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t *result)
         }
         struct k_proc *child = &s_procs[pid];
         memset(child->table, 0, sizeof(child->table));
-        /* Copy on write: the child maps the parent's sections, the same
+        /* Copy on write: the child maps the parent's pages, the same
          * physical memory, and both tables mark them read-only in user
          * mode. The first write from either side faults (hal_user_fault,
-         * below) and only that section is copied. The text, which nobody
+         * above) and only that page is copied. The text, which nobody
          * writes, is never copied at all. */
-        for (uint32_t i = 0; i < HAL_MMU_L1_ENTRIES / 2u; i++) {
-            uintptr_t va, pa;
-            bool writable;
-            if (!hal_mmu_user_entry(cur->table, (unsigned)i, &va, &pa, &writable)) {
-                continue;
-            }
-            hal_mmu_user_map(child->table, va, pa, K_PROC_SECTION);
-            hal_mmu_user_protect(child->table, va, K_PROC_SECTION, false);
+        uintptr_t va = 0u, pa;
+        bool writable;
+        while (hal_mmu_user_next_page(cur->table, &va, &pa, &writable)) {
+            hal_mmu_user_map(child->table, va, pa, HAL_MMU_PAGE);
+            hal_mmu_user_protect(child->table, va, HAL_MMU_PAGE, false);
             if (writable) {
-                hal_mmu_user_protect(cur->table, va, K_PROC_SECTION, false);
-                s_section_refs[section_index((uint32_t)pa)]++;
+                hal_mmu_user_protect(cur->table, va, HAL_MMU_PAGE, false);
             }
+            k_page_share((uint32_t)pa);
+            va += HAL_MMU_PAGE;
         }
         /* The parent's table is the one the CPU uses: it changed. */
         hal_mmu_tlb_flush();
