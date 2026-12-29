@@ -134,6 +134,15 @@ int k_file_rename(const char *from, const char *to, const char *cwd);
  * `existing` is not there or `path` is. Every call here says why it
  * failed in k_errno (k_errno.h). */
 int k_file_link(const char *existing, const char *path, const char *cwd);
+/* ftruncate and truncate: the file of the open description, or the file
+ * at `path`, is made `size` bytes long (what the vnode's truncate does,
+ * k_vfs.h): -1 when the descriptor is not open for writing, the thing is
+ * not a file, or its file system cannot. fsync: 0 when the descriptor is
+ * open on a file or a disk (every write already went to it), -1
+ * otherwise. Each says why in k_errno (k_errno.h). */
+int k_file_truncate(k_pid pid, int fd, uint32_t size);
+int k_file_truncate_path(const char *path, const char *cwd, uint32_t size);
+int k_file_sync(k_pid pid, int fd);
 
 /* What a path names: *kind is the vnode's kind (k_vfs.h: a device, a
  * file or a directory) and *size a file's bytes (0 for anything else).

@@ -177,6 +177,18 @@ static uint32_t file_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
     }
     case K_SYS_DUP:
         return (uint32_t)k_file_dup(k_proc_current(), (int)a0);
+    case K_SYS_FTRUNCATE:
+        return (uint32_t)k_file_truncate(k_proc_current(), (int)a0, a1);
+    case K_SYS_TRUNCATE: {
+        static char path[32];
+        if (!k_user_str(path, a0, sizeof(path))) {
+            k_errno_set(EFAULT);
+            return (uint32_t)-1;
+        }
+        return (uint32_t)k_file_truncate_path(path, k_proc_cwd(k_proc_current()), a1);
+    }
+    case K_SYS_FSYNC:
+        return (uint32_t)k_file_sync(k_proc_current(), (int)a0);
     case K_SYS_DUP2:
         return (uint32_t)k_file_dup2(k_proc_current(), (int)a0, (int)a1);
     case K_SYS_SBRK:
@@ -411,6 +423,11 @@ static void lesson_processes(void)
     k_proc_run(errored, &code, &faulted);
     k_proc_reap(errored);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)errored, code);
+    /* Lesson 24: a file's size (unix/examples, arg 24). */
+    k_pid sized = k_proc_spawn(PROGRAM, 24u);
+    k_proc_run(sized, &code, &faulted);
+    k_proc_reap(sized);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)sized, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

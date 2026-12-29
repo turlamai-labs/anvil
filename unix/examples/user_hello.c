@@ -1531,6 +1531,64 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 23u, 0u, 0u);
     }
 
+    /* Lesson 24: a file's size. A file of three pages is cut to 5000
+     * bytes through its descriptor (ftruncate): the size is 5000, the
+     * byte before the end is still there, a read at the end finds the
+     * file ends there, and a descriptor opened before the cut sees the
+     * new size too. A write at the end makes the file longer, and the
+     * byte before the cut is as it was. The file is cut by its name
+     * (truncate). fsync answers 0 (every write went to the disk as it
+     * was made), and a cut through a descriptor open for reading only is
+     * refused with EINVAL. One bit per check, 127 when all pass. */
+    if (arg == 24u) {
+        static const char path[] = "/disk/size24";
+        static uint8_t buf[128];
+        static struct stat st;
+        uint32_t r = 0u;
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+        for (uint32_t off = 0u; off < 12288u; off += 128u) {
+            for (unsigned i = 0u; i < 128u; i++) {
+                buf[i] = (uint8_t)pattern(off + i);
+            }
+            (void)write(fd, buf, 128u);
+        }
+        close(fd);
+        fd = open(path, O_RDWR);
+        int other = open(path, O_RDONLY);
+        if (ftruncate(fd, 5000) == 0 && stat(path, &st) == 0 && st.st_size == 5000u) {
+            r += 1u;
+        }
+        if (lseek(fd, 4990, 0) == 4990 && read(fd, buf, 16u) == 10 && buf[9] == (uint8_t)pattern(4999u)) {
+            r += 2u;   /* the last ten bytes, then the end */
+        }
+        if (read(fd, buf, 8u) == 0 && lseek(fd, 5000, 0) == 5000 && read(fd, buf, 8u) == 0) {
+            r += 4u;   /* a read at the end finds nothing */
+        }
+        if (lseek(other, 5000, 0) == 5000 && read(other, buf, 8u) == 0 && lseek(other, 0, 2) == 5000) {
+            r += 8u;   /* the descriptor opened before the cut knows the new size */
+        }
+        if (lseek(fd, 0, 2) == 5000 && write(fd, "tail", 4u) == 4 && lseek(fd, 4998, 0) == 4998 &&
+            read(fd, buf, 6u) == 6 && buf[1] == (uint8_t)pattern(4999u) && buf[2] == 't' && buf[5] == 'l' &&
+            stat(path, &st) == 0 && st.st_size == 5004u) {
+            r += 16u;  /* longer again: what was there is as it was, then the new bytes */
+        }
+        close(other);
+        if (truncate(path, 10) == 0 && stat(path, &st) == 0 && st.st_size == 10u &&
+            lseek(fd, 0, 0) == 0 && read(fd, buf, 16u) == 10 && buf[0] == (uint8_t)pattern(0u)) {
+            r += 32u;
+        }
+        if (fsync(fd) == 0) {
+            int ro = open(path, O_RDONLY);
+            if (ftruncate(ro, 0) == -1 && errno == EINVAL && stat(path, &st) == 0 && st.st_size == 10u) {
+                r += 64u;  /* a cut through a read-only descriptor changes nothing */
+            }
+            close(ro);
+        }
+        close(fd);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 24u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

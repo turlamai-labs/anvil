@@ -1718,6 +1718,60 @@ open /no/such/file: no such file or directory
   the kernel did not name is @racket[EINVAL].}
 ]
 
+@section[#:tag "guide-unix-size"]{Bellows: a file's size}
+
+A file could only be made empty, by an open with @racket[O_TRUNC].
+Milestone 24 gives the two POSIX calls that set a size:
+@racket[ftruncate] on a descriptor open for writing, @racket[truncate]
+by path.
+
+@bold{What a cut is, in the file system.} The vnode's truncate takes
+the size now (@racket[k_vfs_truncate_fn]): the file system keeps the
+blocks the first @racket[size] bytes are in and frees the rest (the
+direct blocks past the cut, the indirect entries past it, and the
+indirect block itself once none is left; the RAM file system does the
+same with its pages). The last block that stays is zeroed past the
+size, so a file made longer again reads zero there, not what an older
+file left in a block the allocator zeroed (@racket[alloc_block]) and
+this cut would otherwise have kept. An open with @racket[O_TRUNC] is
+the same call with 0.
+
+@bold{What a cut is, above the file system.} Three things hold the old
+size, and each is told (@racket[k_file_truncate]): the description the
+call was made through, every other open description of the file (each
+holds a copy of the vnode, found by the file's identity as
+@racket[file_is_open] finds it), and the page cache
+(@secref["guide-unix-cache"]), whose pages of the file are dropped:
+the ones past the end would answer a read with bytes the file no longer
+has. A page a shared mapping still holds is the mapping's and is
+written back at @racket[munmap] as before, which can make the file
+longer again: a mapping is not told of a cut.
+
+@bold{fsync.} There is nothing to push: every write reached the disk
+before the write answered (the cache is written through). So
+@racket[fsync] checks the descriptor and answers 0. It is here because
+a program that expects the call should get its answer, not -1.
+
+The twenty-fourth program (@filepath{unix/examples/user_hello.c}) cuts
+a file of three pages to 5000 bytes, reads up to the end and past it,
+reads through a descriptor opened before the cut, makes the file
+longer at the end and checks the byte before the new bytes, cuts by
+path, and checks @racket[fsync] and a refusal. One bit per check:
+
+@verbatim{
+[unix  ] user reports 127
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A cut is a free of blocks
+  plus a size, and the hard part is everywhere the old size was
+  cached: descriptions, pages, mappings.}
+ @item{@bold{What is not here yet.} No hole in the middle (a seek past
+  the end then a write is a longer file with the blocks in between
+  allocated and zero), no @racket[fallocate], no size past
+  @racket[K_DISKFS_MAX_FILE], and a mapping of a cut file is not told.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2654,6 +2708,13 @@ sets the position of the open file description of @racket[fd] to
 position; -1 on a bad descriptor, a thing with no position (a pipe, a
 character device, a directory) or a position before the start. A
 position past the end is kept (@secref["guide-unix-blk"]).}
+@defproc[(ftruncate [fd exact-integer?] [size exact-nonnegative-integer?]) exact-integer?]{@tt{unistd.h};
+makes the open file @racket[size] bytes long: the bytes past it are
+gone and their blocks are free again; 0, or -1 (@racket[EBADF] when the
+descriptor is not open, @racket[EINVAL] when it is open for reading
+only, @racket[EROFS] when the file system cannot). With
+@racket[truncate] (the same by path) and @racket[fsync] (0: every
+write reached the disk as it was made; @secref["guide-unix-size"]).}
 @defproc[(opendir [path string?]) (or/c false/c dir?)]{@tt{dirent.h};
 opens the directory at @racket[path] (relative to the working
 directory) and keeps its descriptor in one of @racket[DIRS_MAX] 2 static

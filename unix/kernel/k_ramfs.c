@@ -40,7 +40,7 @@ static struct k_ramfs_node s_nodes[K_RAMFS_NODES];
 
 static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n);
 static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
-static int ramfs_truncate(k_vnode *file);
+static int ramfs_truncate(k_vnode *file, uint32_t size);
 static bool ramfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
 static bool ramfs_rename(const char *from, const char *to);
 
@@ -403,20 +403,24 @@ static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t
     return (int)done;
 }
 
-static int ramfs_truncate(k_vnode *file)
+static int ramfs_truncate(k_vnode *file, uint32_t size)
 {
     struct k_ramfs_node *f = node_of(file);
-    if (f == NULL || f->dir) {
+    if (f == NULL || f->dir || size > K_RAMFS_MAX_PAGES * K_PAGE) {
         return -1;
     }
-    for (uint32_t i = 0u; i < K_RAMFS_MAX_PAGES; i++) {
+    uint32_t keep = (size + K_PAGE - 1u) / K_PAGE;
+    for (uint32_t i = keep; i < K_RAMFS_MAX_PAGES; i++) {
         if (f->pages[i] != 0u) {
             (void)k_page_release(f->pages[i]);
             f->pages[i] = 0u;
         }
     }
-    f->size = 0u;
-    file->size = 0u;
+    if (size != 0u && (size % K_PAGE) != 0u && f->pages[keep - 1u] != 0u) {
+        memset(k_page_kernel_va(f->pages[keep - 1u]) + (size % K_PAGE), 0, K_PAGE - (size % K_PAGE));
+    }
+    f->size = size;
+    file->size = size;
     return 0;
 }
 

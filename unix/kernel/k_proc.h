@@ -205,6 +205,14 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * Returns how many were woken. */
 #define K_SYS_FUTEX_WAKE 50u
 
+/* A file's size (answered by the file layer, k_file.h). ftruncate: a0 a
+ * descriptor open for writing, a1 the size. truncate: a0 a path, a1
+ * the size. fsync: a0 a descriptor. Each answers 0 or -1 (with errno,
+ * k_errno.h). */
+#define K_SYS_FTRUNCATE 51u
+#define K_SYS_TRUNCATE 52u
+#define K_SYS_FSYNC 53u
+
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */
 const char *k_proc_cwd(k_pid pid);

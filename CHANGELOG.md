@@ -7,6 +7,14 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 24: a file's size. `ftruncate` (`K_SYS_FTRUNCATE`)
+  and `truncate` (`K_SYS_TRUNCATE`) make a file a given number of bytes
+  long: the vnode's truncate takes the size, the file system frees the
+  blocks past it and zeroes the tail of the last block, every open
+  description learns the new size and the file's pages leave the cache.
+  `fsync` (`K_SYS_FSYNC`) answers 0: every write reached the disk as it
+  was made. The twenty-fourth lesson; guide chapter.
+
 - Bellows milestone 23: errno and the thread's own block. A kernel
   function that is about to answer -1 says why in `k_errno`
   (`unix/kernel/k_errno.h`); the call copies it into the calling

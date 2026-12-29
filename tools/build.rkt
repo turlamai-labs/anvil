@@ -251,6 +251,8 @@
              "open /no/such/file: no such file or directory"
              "user reports 255"
              "gone with code 23"
+             "user reports 127"
+             "gone with code 24"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"
