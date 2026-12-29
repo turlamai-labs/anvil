@@ -98,6 +98,8 @@ static bool diskfs_lookup(const char *path, k_vnode *out);
 static bool diskfs_create(const char *path, k_vnode *out);
 static bool diskfs_mkdir(const char *path);
 static bool diskfs_remove(const char *path, bool directory);
+static bool diskfs_link(const char *existing, const char *path);
+static bool diskfs_rename(const char *from, const char *to);
 static bool diskfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
 static int diskfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n);
 static int diskfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
@@ -651,6 +653,127 @@ static bool diskfs_remove(const char *path, bool directory)
     return ok;
 }
 
+/* Whether a clean path is a name one may make: not empty, "." or "..",
+ * and within the entry's name limit. */
+static bool name_ok(const char *last, size_t len)
+{
+    return len > 0u && len <= K_VFS_NAME_MAX && !(len == 1u && last[0] == '.') &&
+           !(len == 2u && last[0] == '.' && last[1] == '.');
+}
+
+/* Whether the directory has any entry at all. */
+static bool dir_is_empty(const struct diskfs_inode *dir)
+{
+    for (uint32_t d = 0u; d < K_DISKFS_DIRECT && dir->direct[d] != 0u; d++) {
+        if (read_block(dir->direct[d], s_buf) != 0) {
+            return false;
+        }
+        for (uint32_t e = 0u; e < K_DISKFS_DIRENTS_PER_BLOCK; e++) {
+            if (get32(s_buf + e * K_DISKFS_DIRENT_SIZE + DIRENT_INODE) != 0u) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* Removes the entry of a file without touching the inode's blocks: a
+ * link fewer, and the inode itself only at the last one. */
+static void unlink_inode(uint32_t n, struct diskfs_inode *ino)
+{
+    if (ino->links > 1u) {
+        ino->links--;
+        (void)write_inode(n, ino);
+    } else {
+        free_inode(n, ino);
+    }
+}
+
+/* Whether `path` is `dir` or inside it (both clean paths within the
+ * mount point). */
+static bool inside_or_same(const char *path, const char *dir)
+{
+    size_t n = strlen(dir);
+    return memcmp(path, dir, n) == 0 && (path[n] == '\0' || path[n] == '/');
+}
+
+static bool diskfs_link(const char *existing, const char *path)
+{
+    bool prev = hal_critical_enter();
+    uint32_t n = 0u;
+    struct diskfs_inode ino;
+    const char *last;
+    size_t len;
+    uint32_t dir_n = 0u;
+    struct diskfs_inode dir;
+    bool ok = walk(existing, &n, &ino) && ino.type == 2u &&
+              parent_of(path, &dir_n, &dir, &last, &len) && name_ok(last, len);
+    uint32_t found;
+    if (ok && child_of(&dir, last, len, &found)) {
+        ok = false;
+    }
+    /* The entry goes in first; a link more is written once it is in. */
+    if (ok && dirent_add(dir_n, &dir, last, len, n)) {
+        ino.links++;
+        (void)write_inode(n, &ino);
+    } else {
+        ok = false;
+    }
+    hal_critical_exit(prev);
+    return ok;
+}
+
+static bool diskfs_rename(const char *from, const char *to)
+{
+    bool prev = hal_critical_enter();
+    uint32_t n = 0u;
+    struct diskfs_inode ino;
+    const char *flast;
+    size_t flen;
+    uint32_t fdir_n = 0u;
+    struct diskfs_inode fdir;
+    const char *tlast;
+    size_t tlen;
+    uint32_t tdir_n = 0u;
+    struct diskfs_inode tdir;
+    bool ok = walk(from, &n, &ino) && parent_of(from, &fdir_n, &fdir, &flast, &flen) &&
+              parent_of(to, &tdir_n, &tdir, &tlast, &tlen) && name_ok(tlast, tlen);
+    if (ok && ino.type == 1u && inside_or_same(to, from)) {
+        ok = false;   /* a directory does not go into itself */
+    }
+    if (ok) {
+        uint32_t tn;
+        struct diskfs_inode tino;
+        if (child_of(&tdir, tlast, tlen, &tn)) {
+            /* What `to` names goes first. A directory is replaced by an
+             * empty directory alone; the same entry is already there. */
+            if (tn == n && tdir_n == fdir_n) {
+                hal_critical_exit(prev);
+                return true;
+            }
+            ok = read_inode(tn, &tino) == 0 && ((tino.type == 1u) == (ino.type == 1u)) &&
+                 (tino.type != 1u || dir_is_empty(&tino));
+            if (ok && dirent_remove(&tdir, tlast, tlen)) {
+                unlink_inode(tn, &tino);
+            } else {
+                ok = false;
+            }
+        }
+        /* The new name goes in before the old one goes, so a failure
+         * leaves the file reachable (under both names at worst). */
+        if (ok && dirent_add(tdir_n, &tdir, tlast, tlen, n)) {
+            if (tdir_n == fdir_n) {
+                fdir = tdir;   /* one directory: the copy dirent_add changed */
+            }
+            ok = dirent_remove(&fdir, flast, flen);
+        } else {
+            ok = false;
+        }
+    }
+    hal_critical_exit(prev);
+    return ok;
+}
+
 static bool diskfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 {
     bool prev = hal_critical_enter();
@@ -849,5 +972,6 @@ bool k_diskfs_mount(const char *blk_name, uint32_t *blocks, uint32_t *inodes)
     if (inodes != NULL) {
         *inodes = s_sb.inodes;
     }
-    return k_vfs_mount(K_DISKFS_MOUNT, diskfs_lookup, diskfs_create, diskfs_mkdir, diskfs_remove);
+    return k_vfs_mount(K_DISKFS_MOUNT, diskfs_lookup, diskfs_create, diskfs_mkdir, diskfs_remove,
+                       diskfs_link, diskfs_rename);
 }

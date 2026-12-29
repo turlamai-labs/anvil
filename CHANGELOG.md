@@ -7,6 +7,17 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 19: names of a file. `link` makes a second
+  directory entry for an inode of the disk file system and counts it;
+  the file's blocks go back when the last name does. `rename` moves an
+  entry (what the new name named is removed first; a directory cannot
+  go into itself; both paths must be in one file system) in the disk
+  file system and the RAM file system, where an entry keeps its pages.
+  A descriptor open across a rename reads on: it holds the file, not
+  the name. `K_SYS_LINK`, `K_SYS_RENAME`, `k_vfs_link`, `k_vfs_rename`;
+  `unistd.h` `link`, `stdio.h` `rename`; the shell's `mv` and `ln`. The
+  nineteenth lesson; guide chapter.
+
 - Bellows milestone 18: the environment. `execve` takes an environment
   as well as an argument vector (`k_proc_execve` reads both out of the old
   image and writes them onto the new stack; the program starts with the

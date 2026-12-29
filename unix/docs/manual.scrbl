@@ -1256,8 +1256,8 @@ dir /disk/d1:  f.txt
   a Unix inode's addresses in miniature.}
  @item{@bold{What is not here yet.} No cache and no write-back, so the
   same block is read from the disk many times and every write waits for
-  the disk; no journal or consistency check at mount; no rename, no
-  links beyond the count, no metadata (owner, times, permissions), no
+  the disk; no journal or consistency check at mount; no
+  metadata (owner, times, permissions), no
   @tt{.} and @tt{..} on the disk; a file is at most 68096 bytes and a
   directory 125 entries; one file system on one disk.}
 ]
@@ -1369,6 +1369,67 @@ LESSON=18
   @tt{$NAME} is expanded inside quotes too; there is no @tt{unset},
   @tt{set} or @tt{export -n}; @racket[environ] is what the program was
   given, not what it has set since (there is no @racket[setenv]).}
+]
+
+@section[#:tag "guide-unix-links"]{Bellows: names of a file}
+
+A file on the disk has had one name since the file system was made
+(@secref["guide-unix-diskfs"]): the inode number in one directory entry,
+and a count of links in the inode that was always 1. This milestone uses
+the count: @racket[link] makes a second entry naming the same inode,
+@racket[rename] moves an entry, and a file is gone when its last name
+is.
+
+@bold{What a name is.} A directory entry is twenty bytes: a name and an
+inode number. Nothing in the inode says where it is; only the entries
+that name it do. So a second name (@racket[link]) is a second entry
+with the same number and one more in the inode's count
+(@racket[diskfs_link]: the entry goes in first, then the count is
+written), and removing a name is a count less, the blocks given back
+only at the last one (@racket[unlink_inode], which @racket[remove] did
+already). The count is what tells the two apart: the file system cannot
+know whether another entry names an inode, so it trusts the number.
+
+@bold{Moving a name.} @racket[rename] moves the entry: what the new name
+named is removed first (a file, or an empty directory when the old is a
+directory too), then the new entry goes in and the old one goes
+(@racket[diskfs_rename]). The inode is not touched, which is why a
+descriptor opened before the rename reads on after it: it holds the
+file, not the name. Two refusals are a directory moved into itself (the
+new name inside the old directory: a loop) and a rename across two
+file systems (@racket[k_vfs_rename] checks that both paths are in one
+mount, as @racket[k_vfs_link] does; the kernel would have to copy, and
+a copy is not a rename). The RAM file system renames the same way
+(@racket[ramfs_rename]: an entry keeps its pages and gets a new parent
+and name) and has no links: an entry there is the file.
+
+@bold{The order of writes.} The disk has no journal: a write that stops
+half way leaves what it wrote. So every step that loses something
+comes after the step that keeps it: a link's entry before its count, a
+rename's new entry before the old one's removal. The worst case is a
+file under two names, never a file under none.
+
+The nineteenth program (@filepath{unix/examples/user_hello.c}) makes a
+file, renames it with a descriptor open across the rename, links it,
+removes one name, renames over another file and asks for the three
+refusals; one bit per check:
+
+@verbatim{
+[unix  ] user reports 1023
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A file is an inode; a
+  name is a directory entry naming it. Everything in this section
+  follows from that, in every Unix file system.}
+ @item{@bold{What is not here yet.} No symbolic links (a name holding a
+  path, which the walk follows); no consistency check after a crash
+  (a count that does not match the entries is trusted); the RAM file
+  system has no links; the shell's @tt{mv} takes two names only (no
+  directory target). A name is not removed under an open descriptor
+  (@racket[unlink] refuses it, and @racket[k_file_rename] refuses a
+  rename whose new name is an open file), because Bellows has no
+  ``unlinked but open'' file: an inode is given back at once.}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
@@ -2033,6 +2094,13 @@ a directory there; false for the same reasons.}
 @defproc[(k_vfs_remove [path string?] [cwd (or/c string? #f)] [directory boolean?]) boolean?]{Removes
 the entry: a file, or a directory that is empty when @racket[directory]
 is true; false when there is no entry of that kind there.}
+@defproc[(k_vfs_link [existing string?] [path string?] [cwd (or/c string? #f)]) boolean?]{Makes
+@racket[path] a second name for the file at @racket[existing], through
+the mount's @racket[link] function; false when the two paths are not in
+one mounted file system, it has no links (@secref["guide-unix-links"]).}
+@defproc[(k_vfs_rename [from string?] [to string?] [cwd (or/c string? #f)]) boolean?]{Moves
+the entry at @racket[from] to @racket[to] through the mount's
+@racket[rename] function; false for the same reasons.}
 @defproc[(k_vnode_init [out k_vnode?] [name string?]) void?]{Makes
 @racket[out] a vnode of no kind with the name and every function pointer
 NULL; a file system starts here and fills in what it has.}
@@ -2234,8 +2302,17 @@ directory at @racket[path], relative to the working directory; 0, or -1
 when a component before it is not a directory or the entry is there
 (@secref["guide-unix-mkdir"]). @tt{unistd.h} has the other three:
 @racket[chdir] (the working directory; -1 for a path that is not a
-directory), @racket[unlink] (a file; -1 while a process has it open)
-and @racket[rmdir] (a directory that is empty).}
+directory), @racket[unlink] (a file; -1 while a process has it open),
+@racket[rmdir] (a directory that is empty) and @racket[link] (a second
+name for a file, in the same file system; -1 for a directory or a
+taken name).}
+@defproc[(rename [from string?] [to string?]) exact-integer?]{@tt{stdio.h};
+moves the entry at @racket[from] to @racket[to]: what @racket[to] named
+is removed first (a file, or an empty directory when @racket[from] is a
+directory too); -1 when the two are not in one file system, a
+directory would go into itself, or the new name is a file a descriptor
+still holds (as @racket[unlink] refuses). A descriptor on the old name
+holds the file, not the name (@secref["guide-unix-links"]).}
 @defproc[(stat [path string?] [st stat?]) exact-integer?]{@tt{sys/stat.h};
 fills @racket[st.st_mode] (@racket[S_IFCHR] 1, @racket[S_IFREG] 2,
 @racket[S_IFDIR] 3, @racket[S_IFBLK] 4: the kernel's kinds) and

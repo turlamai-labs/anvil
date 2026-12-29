@@ -169,6 +169,16 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * result (the code writes it to a0 of the program), or -1 on a bad
  * descriptor or a thing with no position. */
 #define K_SYS_LSEEK 44u
+/* rename: a0 the path of an entry, a1 the path it takes (both in one
+ * file system; what the second names is removed first, by the rules of
+ * k_vfs_rename_fn). An open file may be renamed: a descriptor holds the
+ * file, not the name. Returns 0, or -1 when the file system refuses. */
+#define K_SYS_RENAME 45u
+/* link: a0 the path of a file, a1 a new name for it in the same file
+ * system (a second directory entry naming the same inode). Returns 0,
+ * or -1 when the first is not a file, the two are not in one file
+ * system, the file system has no links or the name is taken. */
+#define K_SYS_LINK 46u
 
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */

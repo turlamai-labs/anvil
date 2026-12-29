@@ -42,6 +42,7 @@
 #include <dirent.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <stdio.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -176,6 +177,18 @@ static void list_dir(int con, const char *title, const char *path)
         write_file(con, "\n");
     }
     close_file(dir);
+}
+
+/* Whether the first n bytes of two texts are the same (no string.h in a
+ * program: five bytes are compared a byte at a time). */
+static int same(const char *a, const char *b, unsigned n)
+{
+    for (unsigned i = 0u; i < n; i++) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* Entry: r0 = arg, from the kernel: spawn's argument, or exec's. */
@@ -1073,6 +1086,83 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         write(con, "exec of /bin/env failed\n", 24);
         close(con);
         hal_user_syscall(HAL_SYS_EXIT, 18u, 0u, 0u);
+    }
+
+    /* Names of a file on the disk: rename moves the entry (what the new
+     * name named is removed first), link makes a second entry for the
+     * same inode, and the file is gone when the last name is. A
+     * descriptor holds the file, not the name, so one opened before a
+     * rename reads on after it; a name is not removed under an open
+     * descriptor (unlink and rename refuse it). Refused, with -1: a
+     * directory into itself, a rename across two file systems, a link
+     * to a directory. The lesson's report has one bit per check, 1023
+     * when all pass. */
+    if (arg == 19u) {
+        static const char a[] = "/disk/a.txt";
+        static const char b[] = "/disk/b.txt";
+        static const char c[] = "/disk/c.txt";
+        static const char d[] = "/disk/d.txt";
+        static const char dir[] = "/disk/dir19";
+        static const char inside[] = "/disk/dir19/in";
+        static const char other[] = "/tmp/linked";
+        static const char text[] = "hello";
+        static char buf[16];
+        static struct stat st1;
+        static struct stat st2;
+        uint32_t r = 0u;
+        int fd = open(a, O_WRONLY | O_CREAT | O_TRUNC);
+        (void)write(fd, text, 5u);
+        close(fd);
+        /* The descriptor is open across the rename. */
+        int kept = open(a, O_RDONLY);
+        if (rename(a, b) == 0 && open(a, O_RDONLY) < 0 && open(b, O_RDONLY) >= 0) {
+            r += 1u;
+        }
+        if (read(kept, buf, 5u) == 5 && same(buf, text, 5u)) {
+            r += 2u;
+        }
+        close(kept);
+        if (link(b, c) == 0 && stat(b, &st1) == 0 && stat(c, &st2) == 0 &&
+            st1.st_size == 5u && st2.st_size == 5u) {
+            r += 4u;
+        }
+        /* A name is not removed under an open descriptor (the same
+         * refusal as unlink): the file is closed first. */
+        int via_c = open(c, O_RDONLY);
+        if (unlink(b) != 0) {
+            r += 8u;   /* refused: a descriptor holds a name of the file */
+        }
+        close(via_c);
+        int chk = open(c, O_RDONLY);
+        if (unlink(b) == 0 && read(chk, buf, 5u) == 5 && same(buf, text, 5u)) {
+            r += 16u;
+        }
+        close(chk);
+        int over = open(d, O_WRONLY | O_CREAT | O_TRUNC);
+        (void)write(over, "x", 1u);
+        close(over);
+        int held = open(d, O_RDONLY);
+        if (rename(c, d) != 0) {
+            r += 32u;   /* refused: what the new name names is open */
+        }
+        close(held);
+        int after = open(d, O_RDONLY);
+        if (rename(c, d) == 0 && read(after, buf, 5u) == 5 && same(buf, text, 5u) &&
+            open(c, O_RDONLY) < 0) {
+            r += 64u;
+        }
+        close(after);
+        if (mkdir(dir) == 0 && rename(dir, inside) != 0) {
+            r += 128u;
+        }
+        if (rename(d, other) != 0 && open(d, O_RDONLY) >= 0) {
+            r += 256u;
+        }
+        if (link(dir, c) != 0) {
+            r += 512u;
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 19u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

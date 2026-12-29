@@ -148,12 +148,27 @@ typedef bool (*k_vfs_mkdir_fn)(const char *path);
  * system. False when there is no entry of that kind there. */
 typedef bool (*k_vfs_remove_fn)(const char *path, bool directory);
 
+/* Makes a second name for a file (`existing`, in this file system) at
+ * `path`; NULL for a file system without hard links. False when the
+ * first is not a file, the directory of the second is not there or
+ * already has an entry of that name. */
+typedef bool (*k_vfs_link_fn)(const char *existing, const char *path);
+
+/* Moves the entry at `from` to `to` (both in this file system): what
+ * `to` named before is removed first (a file, or an empty directory,
+ * and only when `from` is of the other kind or an empty directory
+ * too); NULL for a read-only file system. False when `from` is not
+ * there, `to` cannot be replaced, or `to` is a directory inside
+ * `from`. */
+typedef bool (*k_vfs_rename_fn)(const char *from, const char *to);
+
 /* Mounts a file system at "/<prefix>": every path whose first component
- * is prefix is handed to lookup. `create`, `mkdir` and `remove` may be
- * NULL (read-only, or no directories). False when the table is full or
- * the prefix is mounted already. */
+ * is prefix is handed to lookup. `create`, `mkdir`, `remove`, `link` and
+ * `rename` may be NULL (read-only, or no directories, or no links).
+ * False when the table is full or the prefix is mounted already. */
 bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,
-                 k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove);
+                 k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove, k_vfs_link_fn link,
+                 k_vfs_rename_fn rename);
 
 /* Makes `path` absolute under `cwd` (the working directory; "/" when
  * NULL) and clean: "." dropped, ".." resolved against the components
@@ -180,6 +195,17 @@ bool k_vfs_mkdir(const char *path, const char *cwd);
  * (`directory`); false when nothing is mounted there, the file system
  * is read-only or there is no entry of that kind there. */
 bool k_vfs_remove(const char *path, const char *cwd, bool directory);
+
+/* Makes a second name for a file: false when the two paths are not in
+ * one file system, that file system has no links, the first is not a
+ * file or the second's directory already has an entry of that name. */
+bool k_vfs_link(const char *existing, const char *path, const char *cwd);
+
+/* Moves an entry to a new name; false when the two paths are not in one
+ * file system, that file system cannot rename, or the file system
+ * refuses (k_vfs_rename_fn). An open file may be renamed: what its
+ * descriptors hold is the file, not the name. */
+bool k_vfs_rename(const char *from, const char *to, const char *cwd);
 
 /* The entry of `dir` at `index` (in the file system's order), false past
  * the last one and for a vnode that is not a directory. */

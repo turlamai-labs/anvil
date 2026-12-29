@@ -26,6 +26,8 @@ struct k_mount {
     k_vfs_create_fn create;   /* NULL: read-only */
     k_vfs_mkdir_fn mkdir;    /* NULL: no directories of its own */
     k_vfs_remove_fn remove;  /* NULL: read-only */
+    k_vfs_link_fn link;      /* NULL: no hard links */
+    k_vfs_rename_fn rename;  /* NULL: read-only */
 };
 
 static struct k_mount s_mounts[K_MAX_MOUNTS];
@@ -92,7 +94,8 @@ static bool dev_lookup(const char *path, k_vnode *out)
 }
 
 bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,
-                k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove)
+                k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove, k_vfs_link_fn link,
+                k_vfs_rename_fn rename)
 {
     for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
         if (s_mounts[i].prefix != NULL && strcmp(s_mounts[i].prefix, prefix) == 0) {
@@ -106,6 +109,8 @@ bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn cre
             s_mounts[i].create = create;
             s_mounts[i].mkdir = mkdir;
             s_mounts[i].remove = remove;
+            s_mounts[i].link = link;
+            s_mounts[i].rename = rename;
             return true;
         }
     }
@@ -318,6 +323,36 @@ bool k_vfs_remove(const char *path, const char *cwd, bool directory)
     return m->remove(rest, directory);
 }
 
+bool k_vfs_link(const char *existing, const char *path, const char *cwd)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    char abs2[K_VFS_PATH_MAX + 1u];
+    const char *from;
+    const char *to;
+    struct k_mount *m = k_vfs_normalize(existing, cwd, abs) ? mount_for(abs, &from) : NULL;
+    struct k_mount *m2 = k_vfs_normalize(path, cwd, abs2) ? mount_for(abs2, &to) : NULL;
+    /* Two names of one file are in one file system: a link across two
+     * would be a copy, which link is not. */
+    if (m == NULL || m != m2 || m->link == NULL || *from == '\0' || *to == '\0') {
+        return false;
+    }
+    return m->link(from, to);
+}
+
+bool k_vfs_rename(const char *from, const char *to, const char *cwd)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    char abs2[K_VFS_PATH_MAX + 1u];
+    const char *rest;
+    const char *rest2;
+    struct k_mount *m = k_vfs_normalize(from, cwd, abs) ? mount_for(abs, &rest) : NULL;
+    struct k_mount *m2 = k_vfs_normalize(to, cwd, abs2) ? mount_for(abs2, &rest2) : NULL;
+    if (m == NULL || m != m2 || m->rename == NULL || *rest == '\0' || *rest2 == '\0') {
+        return false;
+    }
+    return m->rename(rest, rest2);
+}
+
 bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 {
     if (dir->kind != K_VNODE_DIR || dir->readdir == NULL) {
@@ -328,5 +363,5 @@ bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 
 void k_vfs_mount_dev(void)
 {
-    k_vfs_mount("dev", dev_lookup, NULL, NULL, NULL);
+    k_vfs_mount("dev", dev_lookup, NULL, NULL, NULL, NULL, NULL);
 }
