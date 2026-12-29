@@ -176,5 +176,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   a file, linked and renamed. M20: a file mapped into memory, private
   and shared. M21: the futex, and a mutex and a condition variable over
   it. M22: the page cache, one copy of a file's page for every reader
-  and every mapping.}
+  and every mapping. M23: errno, and the thread's own block it lives
+  in.}
 ]

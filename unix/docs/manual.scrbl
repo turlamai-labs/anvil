@@ -1579,7 +1579,8 @@ with no waiter wakes nobody. One bit per check:
   holding a mutex is preempted like any other), no timed lock or wait,
   no recursive mutexes, no process-shared mutex (a futex address is in
   one address space: a mutex in a file mapped shared by two processes
-  wakes nobody), no thread-local storage.}
+  wakes nobody). Thread-local storage is one page per thread
+  (@secref["guide-unix-errno"]), not a compiler @tt{__thread}.}
 ]
 
 @section[#:tag "guide-unix-cache"]{Bellows: the page cache}
@@ -1651,6 +1652,70 @@ the same bytes before and after pages were pushed out. One bit per check:
   cache of the file system's own tables (the inode and the block map
   are read from the disk on every open), no @tt{msync}, no way to pin or
   flush a file's pages, and no coherence for a file on two mounts.}
+]
+
+@section[#:tag "guide-unix-errno"]{Bellows: errno and the thread's own block}
+
+A call that fails answered -1, and -1 meant every failure: a file that
+is not there, a descriptor that is not open, a directory that exists.
+POSIX tells them apart with one word of the program's own, errno, which
+the call sets to a number before answering -1. Milestone 23 adds it,
+and with it the thing POSIX asks for it: the word is per thread.
+
+@bold{One word in the kernel, one per thread.} A kernel function that
+is about to answer -1 says why in @racket[k_errno]
+(@filepath{unix/kernel/k_errno.h}), the kernel's one word. One is enough:
+a system call runs to its end with no other call between
+(@secref["guide-unix-m8"]), so no two processes write it at once. When
+the call returns (@racket[k_proc_call_result], at the one place every
+call goes through) a result of -1 copies the word into the calling
+thread's own block, and clears the kernel's; a result that is not -1
+leaves the thread's errno alone, as POSIX asks. A failing function that
+said nothing leaves @racket[EINVAL]: the call's arguments were refused.
+
+@bold{The thread's own block.} errno has to be per thread, and a
+@tt{static} word in a program is not: two threads share the program's
+memory. So every thread gets a page of its own, mapped by the kernel
+where only that thread's address space has it (@racket[K_PROC_TLS_VA],
+the page under the process's stack, for the process; the page under a
+thread's stack for a thread, mapped with the stack by
+@racket[K_SYS_THREAD]), and r9 points at it from the thread's first
+instruction (@racket[ctx_start], @racket[ctx_thread]; r9 is the AAPCS
+platform register, and the programs are compiled with @tt{-ffixed-r9}
+so the compiler never uses it for anything else). The kernel finds the
+word through the thread's record (@racket[tls]), never through the
+register. A fork copies r9 with the other registers: the child's block
+is the copy of the parent's, in the child's own table. An exec maps a
+new block and points r9 at it: the new program starts with errno 0.
+
+@bold{What the program sees.} @tt{errno.h} makes @racket[errno] the
+word r9 points at (@tt{(*(int *)r9)}): no call, and an lvalue, so
+@tt{errno = 0} works as in any C program. @racket[__errno_location] is
+that address; @racket[strerror] and @racket[perror] give the text.
+
+The twenty-third program (@filepath{unix/examples/user_hello.c}) fails
+six ways and reads six numbers, sets errno itself and checks a call that
+succeeds leaves it, starts a thread that fails with one reason while
+the starting thread's errno is another, and prints the reason with
+@racket[perror]. One bit per check:
+
+@verbatim{
+open /no/such/file: no such file or directory
+[unix  ] user reports 255
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} errno is two decisions:
+  who writes the number (the kernel function that fails, in a word of
+  the kernel's own) and where the program reads it (a page per thread,
+  found through a register that survives every switch). The second is
+  thread-local storage in its smallest form.}
+ @item{@bold{What is not here yet.} No @tt{__thread} variables (the
+  compiler's TLS would need the ABI's thread-pointer conventions and a
+  block per module), no errno from the HAL's own failures (a fault
+  ends the process), no @racket{EINTR} (no call is interrupted: a signal
+  is delivered after the call answers), and the number for a failure
+  the kernel did not name is @racket[EINVAL].}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
@@ -1759,8 +1824,7 @@ it. Nothing in the kernel knows the layer exists: the kernel's ABI stays
 @racket[hal_user_syscall] and the @racket[K_SYS_*] numbers, the flags
 are the kernel's own values (@racket[O_WRONLY] is
 @racket[K_OPEN_WRONLY]), and a program that wants the raw calls keeps
-them. errno is not there: a call that fails returns -1 and says no
-more.
+them. errno is the one name that is not a call (@secref["guide-unix-errno"]).
 
 Four of the names needed something new in the kernel, and each is one
 small file or one more case:
@@ -1817,12 +1881,13 @@ blocks for ten ticks. The report packs the facts: 4 bytes through the
 pipe, the mmap'd word (0x5a5a), two thread writes, ten ticks asleep
 (425140). Exit 8.
 
-@margin-note{Not here: thread-local storage, detached threads, @tt{exec}
+@margin-note{Not here: detached threads, @tt{exec}
 from a thread (refused: its image is not its own to replace). Each
 needs something the kernel does not have yet; see docs/HISTORY.md.
 @tt{munmap} and @tt{mmap} of a file came with milestone 20
 (@secref["guide-unix-mmap-file"]), mutexes and condition variables
-with milestone 21 (@secref["guide-unix-futex"]).}
+with milestone 21 (@secref["guide-unix-futex"]), errno and the thread's
+own block with milestone 23 (@secref["guide-unix-errno"]).}
 
 @section[#:tag "guide-unix-wait"]{Bellows: waiting for the other side}
 
@@ -2525,6 +2590,14 @@ frees @racket[m], waits for the condition's counter to move
 @racket[pthread_cond_signal] (the counter one more, one waiter woken),
 @racket[pthread_cond_broadcast] (every waiter), @racket[pthread_cond_init],
 @racket[pthread_cond_destroy] and @racket[PTHREAD_COND_INITIALIZER].}
+@defproc[(errno) exact-integer?]{@tt{errno.h}; the reason the last call
+that failed, failed: a word of the thread's own block, read through r9
+with no system call (@secref["guide-unix-errno"]); the program may set
+it, and a call that succeeds leaves it alone. The numbers
+(@racket[ENOENT], @racket[EBADF], @racket[EINVAL], ...) are in
+@filepath{unix/kernel/k_errno.h}, shared with the kernel. With
+@racket[__errno_location], @racket[strerror] (the text for a number)
+and @racket[perror] (@tt{"s: reason"} on descriptor 2).}
 @defproc[(mmap [addr any/c] [len exact-nonnegative-integer?] [prot exact-integer?]
  [flags exact-integer?] [fd exact-integer?] [offset exact-integer?]) bytes?]{@tt{sys/mman.h};
 @racket[MAP_ANONYMOUS]: zeroed pages for @racket[len] bytes at the address

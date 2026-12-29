@@ -12,6 +12,7 @@
 #include <hal/hal.h>
 #include <unix/kernel/k_cache.h>
 #include <unix/kernel/k_elf.h>
+#include <unix/kernel/k_errno.h>
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_page.h>
 #include <unix/kernel/k_user.h>
@@ -72,7 +73,8 @@ struct k_proc {
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
-    uint32_t thread_stack; /* a thread: where its stack pages are mapped (0 otherwise) */
+    uint32_t thread_stack; /* a thread: where its stack pages are mapped (0 otherwise); its block is the page under them */
+    uint32_t tls;          /* the user address of the thread's own block (k_proc.h), where r9 points */
     struct k_space *space;
     /* Where the program resumes: written at spawn and exec for a program
      * that never ran, taken at fork for the child, and taken at every
@@ -255,6 +257,9 @@ static bool proc_load(struct k_proc *p, const k_vnode *file, uint32_t *entry)
     for (uint32_t i = 0; i < K_PROC_STACK_PAGES; i++) {
         hal_mmu_user_map(table, K_PROC_STACK_VA + i * K_PAGE, k_page_alloc(), K_PAGE);
     }
+    /* The thread's own block, under the stack (k_proc.h). */
+    hal_mmu_user_map(table, K_PROC_TLS_VA, k_page_alloc(), K_PAGE);
+    p->tls = K_PROC_TLS_VA;
     s_load_top = 0u;
     k_elf_info info;
     struct load_src from = {table, file};
@@ -300,26 +305,30 @@ static void user_write(uint32_t *table, uint32_t va, const void *src, uint32_t n
 
 /* The registers a program starts with: r0 and r1 as given (arg and 0
  * for spawn and exec; the argument count and the array for execve), sp
- * at the top of the stack pages, lr 0 (a return from user_main is a
- * fault), user mode with interrupts enabled, Thumb if the entry says
- * so. */
+ * at the top of the stack pages, r9 at the thread's block (errno lives
+ * there), lr 0 (a return from user_main is a fault), user mode with
+ * interrupts enabled, Thumb if the entry says so. */
 static void ctx_start(hal_user_ctx *ctx, uint32_t entry, uint32_t a0, uint32_t a1, uint32_t sp)
 {
     memset(ctx, 0, sizeof(*ctx));
     ctx->r0 = a0;
     ctx->r1 = a1;
+    ctx->r9 = K_PROC_TLS_VA;
     ctx->sp_usr = sp;
     ctx->pc = entry & ~1u;
     ctx->cpsr = 0x10u | ((entry & 1u) ? 0x20u : 0u);
 }
 
 /* The registers a thread starts with: a0 and a1 in r0 and r1, sp at the
- * top of the stack the kernel mapped for it. */
-static void ctx_thread(hal_user_ctx *ctx, uint32_t entry, uint32_t a0, uint32_t a1, uint32_t sp)
+ * top of the stack the kernel mapped for it, r9 at the thread's block
+ * under it. */
+static void ctx_thread(hal_user_ctx *ctx, uint32_t entry, uint32_t a0, uint32_t a1, uint32_t sp,
+                       uint32_t tls)
 {
     memset(ctx, 0, sizeof(*ctx));
     ctx->r0 = a0;
     ctx->r1 = a1;
+    ctx->r9 = tls;
     ctx->sp_usr = sp;
     ctx->pc = entry & ~1u;
     ctx->cpsr = 0x10u | ((entry & 1u) ? 0x20u : 0u);
@@ -415,6 +424,18 @@ static int signal_take(struct k_proc *p);
 static void alarms_due(void);
 static uint32_t alarm_next(void);
 static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result);
+
+void k_proc_call_result(int32_t result)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (result < 0 && cur != NULL && cur->tls != 0u) {
+        /* The reason the failing kernel function left, or EINVAL when it
+         * left none: the call's arguments were refused. */
+        int code = (k_errno != 0) ? k_errno : EINVAL;
+        k_user_out(cur->tls + K_TLS_ERRNO, (const uint8_t *)&code, (uint32_t)sizeof(code));
+    }
+    k_errno = 0;
+}
 static void sig_reset(struct k_proc *p);
 static void sig_exec(struct k_proc *p);
 
@@ -1022,6 +1043,13 @@ bool hal_user_fault(uint32_t far, bool write)
 bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result)
 {
     bool ok = syscall_handle(nr, a0, a1, a2, result);
+    if (ok) {
+        /* The result is known here (the caller's own calls, if any, go
+         * through k_proc_call_result when they answer): the thread's
+         * errno is written before a signal is delivered over the return,
+         * so the program sees both. */
+        k_proc_call_result((int32_t)*result);
+    }
     struct k_proc *cur = proc_slot(s_current);
     if (ok && cur && cur->state == K_PROC_RUNNING && (cur->sig_pending & ~cur->sig_mask) != 0u) {
         /* A signal is pending and the call is about to return: the kernel
@@ -1044,6 +1072,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         k_pid pid = a0;
         uint32_t sig = a1;
         if (!sig_valid(sig)) {
+            k_errno_set(EINVAL);
             *result = (uint32_t)-1;
             return true;
         }
@@ -1057,6 +1086,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         } else {
             struct k_proc *p = proc_slot(pid);
             if (!p || p->state == K_PROC_FREE || p->state == K_PROC_ZOMBIE) {
+                k_errno_set(ESRCH);
                 *result = (uint32_t)-1;
                 return true;
             }
@@ -1068,6 +1098,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
     case K_SYS_SIGACTION: {
         uint32_t sig = a0;
         if (!sig_valid(sig) || sig == K_SIG_KILL || (a1 != K_SIG_DFL && a1 != K_SIG_IGN && a2 == 0u)) {
+            k_errno_set(EINVAL);
             *result = (uint32_t)-1;
             return true;
         }
@@ -1122,6 +1153,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
     case K_SYS_RMDIR: {
         char path[K_VFS_PATH_MAX + 1u];
         if (!cur || !k_user_str(path, a0, sizeof(path))) {
+            k_errno_set(EFAULT);
             *result = (uint32_t)-1;
             return true;
         }
@@ -1146,11 +1178,12 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         char path[K_VFS_PATH_MAX + 1u];
         char path2[K_VFS_PATH_MAX + 1u];
         if (!cur || !k_user_str(path, a0, sizeof(path)) || !k_user_str(path2, a1, sizeof(path2))) {
+            k_errno_set(EFAULT);
             *result = (uint32_t)-1;
             return true;
         }
         int rc = (nr == K_SYS_RENAME) ? k_file_rename(path, path2, cur->cwd)
-                                      : (k_vfs_link(path, path2, cur->cwd) ? 0 : -1);
+                                      : k_file_link(path, path2, cur->cwd);
         *result = (rc == 0) ? 0u : (uint32_t)-1;
         return true;
     }
@@ -1185,6 +1218,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         k_pid pid = a0;
         struct k_proc *child = proc_slot(pid);
         if (!child || child->parent != s_current) {
+            k_errno_set(ECHILD);
             *result = (uint32_t)-1;
             return true;
         }
@@ -1234,6 +1268,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
             }
         }
         if (any && !has_child) {
+            k_errno_set(ECHILD);
             *result = (uint32_t)-1;   /* nothing to wait for */
             return true;
         }
@@ -1258,6 +1293,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         }
         struct k_proc *child = proc_slot(pid);
         if (!child || child->parent != s_current) {
+            k_errno_set(ECHILD);
             *result = (uint32_t)-1;
             return true;
         }
@@ -1300,6 +1336,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
          * record of the space, the pages are mapped when touched. */
         *result = (uint32_t)-1;
         if (!cur || a1 == 0u || (a2 & (K_PAGE - 1u)) != 0u) {
+            k_errno_set(EINVAL);
             return true;
         }
         k_vnode file;
@@ -1345,6 +1382,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
          * without looking at the word: what it waited for has happened. */
         *result = (uint32_t)-1;
         if (!cur || (a0 & 3u) != 0u || a0 >= 0x80000000u) {
+            k_errno_set(EINVAL);
             return true;
         }
         if (cur->futex_woken) {
@@ -1394,19 +1432,24 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         }
         k_pid pid = proc_slot_free();
         if (pid == K_PID_NONE) {
+            k_errno_set(EAGAIN);
             *result = (uint32_t)-1;
             return true;
         }
         struct k_proc *t = &s_procs[pid];
         struct k_space *space = cur->space;
+        /* A block of its own under its stack (k_proc.h); the block is
+         * the first page, the stack the ones after it. */
         uint32_t stack = space->stack_next;
-        for (uint32_t i = 0; i < K_PROC_THREAD_STACK_PAGES; i++) {
+        uint32_t tls = stack;
+        for (uint32_t i = 0; i < K_PROC_THREAD_STACK_PAGES + 1u; i++) {
             hal_mmu_user_map(space->table, stack + i * K_PAGE, k_page_alloc(), K_PAGE);
         }
-        space->stack_next += K_PROC_THREAD_STACK_PAGES * K_PAGE;
+        space->stack_next += (K_PROC_THREAD_STACK_PAGES + 1u) * K_PAGE;
         space->refs++;
         t->space = space;
         t->thread_stack = stack;
+        t->tls = tls;
         t->name = cur->name;
         t->state = K_PROC_RUNNING;
         t->parent = s_current;
@@ -1420,7 +1463,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         t->futex_va = 0u;
         t->futex_woken = false;
         sig_reset(t);
-        ctx_thread(&t->ctx, a0, a1, a2, stack + K_PROC_THREAD_STACK_PAGES * K_PAGE);
+        ctx_thread(&t->ctx, a0, a1, a2, stack + (K_PROC_THREAD_STACK_PAGES + 1u) * K_PAGE, tls);
         /* The table the CPU uses changed: the stack is mapped in it. */
         hal_mmu_tlb_flush();
         /* Threads share the open files, as fork does (a copy of the
@@ -1437,6 +1480,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         }
         k_pid pid = proc_slot_free();
         if (pid == K_PID_NONE) {
+            k_errno_set(EAGAIN);   /* the process table is full */
             *result = (uint32_t)-1;
             return true;
         }
@@ -1470,6 +1514,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;
+        child->tls = cur->tls;   /* the same block address, in a table of its own: r9 keeps pointing at it */
         child->futex_va = 0u;
         child->futex_woken = false;
         /* The space's bookkeeping is the parent's: the break, where the
@@ -1536,9 +1581,9 @@ void k_proc_reap(k_pid pid)
     }
     k_printf("[unix  ] proc %" PRIu32 " reaped\n", (uint32_t)pid);
     if (p->thread_stack != 0u) {
-        /* A thread: only its stack is its own. The space stays for the
-         * processes still in it. */
-        for (uint32_t i = 0; i < K_PROC_THREAD_STACK_PAGES; i++) {
+        /* A thread: its block and its stack are its own. The space stays
+         * for the processes still in it. */
+        for (uint32_t i = 0; i < K_PROC_THREAD_STACK_PAGES + 1u; i++) {
             uintptr_t va = p->thread_stack + i * K_PAGE, pa;
             bool writable;
             if (hal_mmu_user_page(p->space->table, va, &pa, &writable)) {
@@ -1572,6 +1617,7 @@ int k_proc_exec(const char *path, uint32_t arg)
     if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) ||
         file.kind != K_VNODE_FILE || !is_program(&file)) {
         /* A thread does not exec: its image is not its own to replace. */
+        k_errno_set(cur && cur->thread_stack != 0u ? EPERM : ENOENT);
         return -1;
     }
     /* The old image is gone only once the new one is known to be an ELF:

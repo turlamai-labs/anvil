@@ -12,7 +12,7 @@
  *   sbrk                           the program's heap (k_proc.h)
  *   sleep                          the kernel's tick (k_proc.h)
  *
- * errno is not here: a call that fails returns -1 and says no more.
+ * errno is errno.h's: a call that fails returns -1 and says why there.
  * waitpid writes the child's exit code to *status when status is not
  * NULL and returns the pid (-1 as the pid waits for any child); -1 when
  * the pid is not a child of the caller. sleep takes seconds and returns 0.

@@ -230,6 +230,16 @@ void k_proc_signal(k_pid pid, uint32_t sig);
 #define K_PROC_STACK_PAGES 16u
 #define K_PROC_STACK_TOP (K_PROC_STACK_VA + K_PROC_STACK_PAGES * 0x1000u)
 
+/* A thread's own block: one page the kernel maps for every thread, the
+ * process itself and each of its threads, at an address of its own (the
+ * page under the process's stack for the process, the page under a
+ * thread's stack for the thread), and puts in r9 when the thread
+ * starts (r9 is the AAPCS platform register, reserved for this with
+ * -ffixed-r9). What is per thread goes in it: errno, at K_TLS_ERRNO
+ * (k_errno.h). A program reads errno through r9 with no call: the
+ * kernel writes the word there when a call answers -1. */
+#define K_PROC_TLS_VA (K_PROC_STACK_VA - 0x1000u)
+
 /* Loads the file at `path` (k_vfs.h) as a new process named after the
  * file, which starts with `arg` in r0, and returns its id (0 when the
  * table is full or the file is not loadable). The process does not run
@@ -253,6 +263,12 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted);
  * caller: they suspend the process and the scheduler's loop continues
  * (hal_user_resume). */
 bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result);
+
+/* Called with every system call's result when the call is about to
+ * return: a result of -1 copies the kernel's reason (k_errno.h) into the
+ * running thread's errno; anything else leaves the thread's errno as it
+ * was. Clears the kernel's word for the next call. */
+void k_proc_call_result(int32_t result);
 
 /* The running process (K_PID_NONE outside k_proc_run). */
 k_pid k_proc_current(void);

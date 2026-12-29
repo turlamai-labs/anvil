@@ -12,6 +12,7 @@
 #include <lib/string.h>
 
 #include <unix/kernel/k_cache.h>
+#include <unix/kernel/k_errno.h>
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_proc.h>
 
@@ -65,6 +66,7 @@ static void desc_put(struct k_file *f)
 int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags)
 {
     if (!pid_ok(pid)) {
+        k_errno_set(EBADF);
         return K_FD_NONE;
     }
     int fd = fd_free(pid);
@@ -75,7 +77,12 @@ int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags)
             break;
         }
     }
+    if (fd == K_FD_NONE) {
+        k_errno_set(EMFILE);   /* this process has every descriptor */
+        return K_FD_NONE;
+    }
     if (f == NULL) {
+        k_errno_set(ENFILE);   /* the kernel's table of descriptions is full */
         return K_FD_NONE;
     }
     f->vnode = *vnode;
@@ -94,11 +101,17 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
 {
     k_vnode vnode;
     if (!pid_ok(pid)) {
+        k_errno_set(EBADF);
         return K_FD_NONE;
     }
     const char *cwd = k_proc_cwd(pid);
     if (!k_vfs_lookup(path, cwd, &vnode)) {
-        if ((flags & K_OPEN_CREAT) == 0u || !k_vfs_create(path, cwd, &vnode)) {
+        if ((flags & K_OPEN_CREAT) == 0u) {
+            k_errno_set(ENOENT);
+            return K_FD_NONE;
+        }
+        if (!k_vfs_create(path, cwd, &vnode)) {
+            k_errno_set(ENOSPC);   /* no node or no block left for a new file */
             return K_FD_NONE;
         }
     }
@@ -113,13 +126,19 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
 
 int k_file_mkdir(const char *path, const char *cwd)
 {
-    return k_vfs_mkdir(path, cwd) ? 0 : -1;
+    if (k_vfs_mkdir(path, cwd)) {
+        return 0;
+    }
+    k_vnode v;
+    k_errno_set(k_vfs_lookup(path, cwd, &v) ? EEXIST : ENOENT);
+    return -1;
 }
 
 int k_file_stat(const char *path, const char *cwd, uint32_t *kind, uint32_t *size)
 {
     k_vnode vnode;
     if (!k_vfs_lookup(path, cwd, &vnode)) {
+        k_errno_set(ENOENT);
         return -1;
     }
     *kind = (uint32_t)vnode.kind;
@@ -130,10 +149,12 @@ int k_file_stat(const char *path, const char *cwd, uint32_t *kind, uint32_t *siz
 int k_file_chdir(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u])
 {
     if (!k_vfs_normalize(path, cwd, out)) {
+        k_errno_set(EINVAL);
         return -1;
     }
     k_vnode dir;
     if (!k_vfs_lookup(out, "/", &dir) || dir.kind != K_VNODE_DIR) {
+        k_errno_set(k_vfs_lookup(out, "/", &dir) ? ENOTDIR : ENOENT);
         return -1;
     }
     return 0;
@@ -156,16 +177,26 @@ static bool file_is_open(const k_vnode *v)
 int k_file_unlink(const char *path, const char *cwd, bool directory)
 {
     k_vnode v;
-    if (!k_vfs_lookup(path, cwd, &v) || (v.kind == K_VNODE_DIR) != directory) {
+    if (!k_vfs_lookup(path, cwd, &v)) {
+        k_errno_set(ENOENT);
+        return -1;
+    }
+    if ((v.kind == K_VNODE_DIR) != directory) {
+        k_errno_set(directory ? ENOTDIR : EISDIR);
         return -1;
     }
     if (!directory && file_is_open(&v)) {
+        k_errno_set(EBUSY);   /* an open file keeps its inode number */
         return -1;
     }
     /* The inode number may be given to the next file made: its pages
      * are not that file's. */
     k_cache_drop(&v);
-    return k_vfs_remove(path, cwd, directory) ? 0 : -1;
+    if (!k_vfs_remove(path, cwd, directory)) {
+        k_errno_set(directory ? ENOTEMPTY : EIO);
+        return -1;
+    }
+    return 0;
 }
 
 int k_file_rename(const char *from, const char *to, const char *cwd)
@@ -173,11 +204,27 @@ int k_file_rename(const char *from, const char *to, const char *cwd)
     k_vnode v;
     if (k_vfs_lookup(to, cwd, &v) && v.kind == K_VNODE_FILE) {
         if (file_is_open(&v)) {
+            k_errno_set(EBUSY);
             return -1;
         }
         k_cache_drop(&v);   /* what the new name names goes: its pages with it */
     }
-    return k_vfs_rename(from, to, cwd) ? 0 : -1;
+    if (!k_vfs_rename(from, to, cwd)) {
+        k_vnode from_v;
+        k_errno_set(k_vfs_lookup(from, cwd, &from_v) ? EINVAL : ENOENT);
+        return -1;
+    }
+    return 0;
+}
+
+int k_file_link(const char *existing, const char *path, const char *cwd)
+{
+    if (!k_vfs_link(existing, path, cwd)) {
+        k_vnode v;
+        k_errno_set(k_vfs_lookup(existing, cwd, &v) ? EEXIST : ENOENT);
+        return -1;
+    }
+    return 0;
 }
 
 bool k_file_vnode(k_pid pid, int fd, k_vnode *out)
@@ -194,10 +241,12 @@ int k_file_dup(k_pid pid, int fd)
 {
     struct k_file *f = desc_get(pid, fd);
     if (f == NULL) {
+        k_errno_set(EBADF);
         return K_FD_NONE;
     }
     int copy = fd_free(pid);
     if (copy == K_FD_NONE) {
+        k_errno_set(EMFILE);
         return K_FD_NONE;
     }
     f->refs++;
@@ -209,6 +258,7 @@ int k_file_dup2(k_pid pid, int oldfd, int newfd)
 {
     struct k_file *f = desc_get(pid, oldfd);
     if (f == NULL || !pid_ok(pid) || newfd < 0 || (uint32_t)newfd >= K_MAX_FDS) {
+        k_errno_set(EBADF);
         return K_FD_NONE;
     }
     if (newfd == oldfd) {
@@ -235,6 +285,7 @@ static int desc_ready(const struct k_file *f, bool write)
 int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefds)
 {
     if (!pid_ok(pid)) {
+        k_errno_set(EBADF);
         return -1;
     }
     uint32_t wanted_r = *readfds, wanted_w = *writefds;
@@ -246,6 +297,7 @@ int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefd
             uint32_t bit = 1u << fd;
             struct k_file *f = desc_get(pid, (int)fd);
             if (((wanted_r | wanted_w) & bit) != 0u && f == NULL) {
+                k_errno_set(EBADF);
                 return -1;
             }
             if (f == NULL) {
@@ -301,7 +353,12 @@ int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefd
 int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
 {
     struct k_file *f = desc_get(pid, fd);
-    if (f == NULL || (f->flags & K_OPEN_WRONLY) == K_OPEN_WRONLY) {
+    if (f == NULL) {
+        k_errno_set(EBADF);
+        return -1;
+    }
+    if ((f->flags & K_OPEN_WRONLY) == K_OPEN_WRONLY) {
+        k_errno_set(EBADF);   /* open for writing only */
         return -1;
     }
     if (f->vnode.kind == K_VNODE_DEV) {
@@ -324,6 +381,7 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
              * vnode, and the call is made again from its start when it is
              * woken, so the position is not moved here. */
             if (f->vnode.wait == NULL) {
+                k_errno_set(EAGAIN);
                 return -1;
             }
             f->vnode.wait(&f->vnode, false);
@@ -343,20 +401,27 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
         }
         uint32_t len = (uint32_t)strlen(name) + 1u;
         if (n < len) {
+            k_errno_set(EINVAL);
             return -1;
         }
         memcpy(buf, name, len);
         f->pos++;
         return (int)len;
     }
+    k_errno_set(EINVAL);
     return -1;
 }
 
 int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
 {
     struct k_file *f = desc_get(pid, fd);
-    if (f == NULL || (f->flags & (K_OPEN_WRONLY | K_OPEN_RDWR)) == 0u) {
-        return -1;   /* bad, or opened for reading only */
+    if (f == NULL) {
+        k_errno_set(EBADF);
+        return -1;
+    }
+    if ((f->flags & (K_OPEN_WRONLY | K_OPEN_RDWR)) == 0u) {
+        k_errno_set(EBADF);   /* open for reading only */
+        return -1;
     }
     if (f->vnode.kind == K_VNODE_DEV) {
         return f->vnode.dev->write == NULL ? -1 : (int)f->vnode.dev->write(buf, n);
@@ -364,13 +429,19 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
     /* A file or a block device: through the file system, which says how
      * much it took. The position moves with it; a read-only file system
      * has no write. */
-    if ((f->vnode.kind != K_VNODE_FILE && f->vnode.kind != K_VNODE_BLK) || f->vnode.write == NULL) {
+    if (f->vnode.kind != K_VNODE_FILE && f->vnode.kind != K_VNODE_BLK) {
+        k_errno_set(EINVAL);
+        return -1;
+    }
+    if (f->vnode.write == NULL) {
+        k_errno_set(EROFS);
         return -1;
     }
     int wrote = k_cacheable(&f->vnode) ? k_cache_write(&f->vnode, f->pos, buf, n)
                                        : f->vnode.write(&f->vnode, f->pos, buf, n);
     if (wrote == K_VFS_WOULD_BLOCK) {
         if (f->vnode.wait == NULL) {
+            k_errno_set(EAGAIN);
             return -1;
         }
         f->vnode.wait(&f->vnode, true);
@@ -385,9 +456,17 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
 int k_file_lseek(k_pid pid, int fd, int32_t offset, uint32_t whence, uint32_t *pos)
 {
     struct k_file *f = desc_get(pid, fd);
-    if (f == NULL || f->vnode.stream || f->vnode.kind == K_VNODE_DEV ||
-        f->vnode.kind == K_VNODE_DIR) {
-        return -1;   /* bad, or a thing with no position: a pipe, a device, a directory */
+    if (f == NULL) {
+        k_errno_set(EBADF);
+        return -1;
+    }
+    if (f->vnode.stream) {
+        k_errno_set(ESPIPE);
+        return -1;
+    }
+    if (f->vnode.kind == K_VNODE_DEV || f->vnode.kind == K_VNODE_DIR) {
+        k_errno_set(EINVAL);
+        return -1;   /* a thing with no position: a device, a directory */
     }
     /* The position is an unsigned byte count; a negative sum is before
      * the start and a positive one past the end is allowed, as in POSIX:
@@ -404,9 +483,11 @@ int k_file_lseek(k_pid pid, int fd, int32_t offset, uint32_t whence, uint32_t *p
         next = (int64_t)(uint32_t)offset + (int64_t)f->vnode.size;
         break;
     default:
+        k_errno_set(EINVAL);
         return -1;
     }
     if (next < 0) {
+        k_errno_set(EINVAL);   /* before the start of the file */
         return -1;
     }
     f->pos = (uint32_t)next;
@@ -418,6 +499,7 @@ int k_file_close(k_pid pid, int fd)
 {
     struct k_file *f = desc_get(pid, fd);
     if (f == NULL) {
+        k_errno_set(EBADF);
         return -1;
     }
     s_fds[pid][fd] = NULL;

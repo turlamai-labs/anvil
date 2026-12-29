@@ -45,6 +45,7 @@
 #include <hal/mmu.h>
 #include <unix/kernel/k_blk.h>
 #include <unix/kernel/k_cache.h>
+#include <unix/kernel/k_errno.h>
 #include <unix/kernel/k_console.h>
 #include <unix/kernel/k_diskfs.h>
 #include <unix/kernel/k_file.h>
@@ -148,16 +149,15 @@ static uint32_t sys_read_write(uint32_t fd, uint32_t buf, uint32_t n, bool write
     return (uint32_t)got;
 }
 
-uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
+/* The file, memory and process calls this file answers (the kernel's
+ * own are k_proc_syscall's, tried first). */
+static uint32_t file_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
 {
-    uint32_t result;
-    if (k_proc_syscall(nr, a0, a1, a2, &result)) {
-        return result;
-    }
     switch (nr) {
     case K_SYS_OPEN: {
         static char path[32];
         if (!k_user_str(path, a0, sizeof(path))) {
+            k_errno_set(EFAULT);
             return (uint32_t)K_FD_NONE;
         }
         return (uint32_t)k_file_open(k_proc_current(), path, a1);
@@ -246,8 +246,20 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         return 0u;
     default:
         k_printf("[unix  ] user asked for unknown syscall %" PRIu32 "\n", nr);
+        k_errno_set(ENOSYS);
         return (uint32_t)-1;
     }
+}
+
+uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+    uint32_t result;
+    if (k_proc_syscall(nr, a0, a1, a2, &result)) {
+        return result;   /* its own calls write the thread's errno there */
+    }
+    result = file_syscall(nr, a0, a1, a2);
+    k_proc_call_result((int32_t)result);
+    return result;
 }
 
 /* Lesson 6 and 7: processes from files. The same file three times: a fault
@@ -394,6 +406,11 @@ static void lesson_processes(void)
     k_proc_run(cached, &code, &faulted);
     k_proc_reap(cached);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)cached, code);
+    /* Lesson 23: errno (unix/examples, arg 23). */
+    k_pid errored = k_proc_spawn(PROGRAM, 23u);
+    k_proc_run(errored, &code, &faulted);
+    k_proc_reap(errored);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)errored, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

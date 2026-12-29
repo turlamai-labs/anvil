@@ -130,6 +130,10 @@ int k_file_unlink(const char *path, const char *cwd, bool directory);
  * removed under it (the same reason as unlink). What `from` names may
  * be open: it keeps its inode. */
 int k_file_rename(const char *from, const char *to, const char *cwd);
+/* link: a second name for the file at `existing` (k_vfs_link); -1 when
+ * `existing` is not there or `path` is. Every call here says why it
+ * failed in k_errno (k_errno.h). */
+int k_file_link(const char *existing, const char *path, const char *cwd);
 
 /* What a path names: *kind is the vnode's kind (k_vfs.h: a device, a
  * file or a directory) and *size a file's bytes (0 for anything else).

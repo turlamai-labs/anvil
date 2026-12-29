@@ -7,6 +7,16 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 23: errno and the thread's own block. A kernel
+  function that is about to answer -1 says why in `k_errno`
+  (`unix/kernel/k_errno.h`); the call copies it into the calling
+  thread's block when it returns -1 and leaves the thread's errno alone
+  otherwise. Every thread has a block of its own (a page the kernel
+  maps under the stack; r9 points at it, reserved with `-ffixed-r9`), so
+  errno is per thread. `errno.h`: `errno` as the word r9 points at,
+  `__errno_location`, `strerror`, `perror`. The twenty-third lesson;
+  guide chapter.
+
 - Bellows milestone 22: the page cache (`k_cache.c`). A file's page is
   read in once and kept (thirty-two pages, named by the vnode's read
   function and the file system's handle); reads through a descriptor,

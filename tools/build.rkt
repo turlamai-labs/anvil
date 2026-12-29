@@ -100,7 +100,7 @@
              "unix/kernel/k_file.c" "unix/kernel/k_user.c" "unix/kernel/k_romfs.c"
              "unix/kernel/k_page.c" "unix/kernel/k_ramfs.c" "unix/kernel/k_pipe.c"
              "unix/kernel/k_blk.c" "unix/kernel/k_virtio_blk.c" "unix/kernel/k_diskfs.c"
-             "unix/kernel/k_cache.c"
+             "unix/kernel/k_cache.c" "unix/kernel/k_errno.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "unix/examples/main.c"
              "unix/boards/virt/board.c")
@@ -248,6 +248,9 @@
              "gone with code 21"
              "user reports 63"
              "gone with code 22"
+             "open /no/such/file: no such file or directory"
+             "user reports 255"
+             "gone with code 23"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"
@@ -441,7 +444,10 @@
   (define obj (build-path out (string-append stem ".user.o")))
   (define elf (build-path out (string-append stem ".elf")))
   (run (gcc) (append (source-flags p src)
-                     (list "-I" (path->string (build-path repo-root "unix/compat/posix"))
+                     ;; r9 is the thread's own block (errno): the program
+                     ;; never uses the register for anything else.
+                     (list "-ffixed-r9"
+                           "-I" (path->string (build-path repo-root "unix/compat/posix"))
                            "-c" (path->string (build-path repo-root src))
                            "-o" (path->string obj))))
   (run (gcc)
