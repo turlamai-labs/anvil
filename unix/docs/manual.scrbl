@@ -642,6 +642,131 @@ tick is never lost, only repeated.
   @racket[hal_board_sleep] for that board.}
 ]
 
+@section[#:tag "guide-unix-signals"]{Bellows: signals and alarms}
+
+A process runs until it asks for something, and the kernel answers when
+the thing is there. A signal is the other direction: something happened
+to a process that did not ask, the timer counted a second, a pipe broke,
+another process said ``die'', and the kernel interrupts whatever the
+process was doing to tell it. Milestone 11 adds the delivery.
+
+@bold{A signal is a bit.} Each process has a word of pending signals and
+a word of blocked ones (@tt{sig_pending}, @tt{sig_mask} in
+@filepath{unix/kernel/k_proc.c}); @racket[k_proc_signal] sets a bit, and
+the number of the signal is its bit. Ten of them have the POSIX numbers:
+@racket[K_SIG_HUP] 1 through @racket[K_SIG_TERM] 15 and
+@racket[K_SIG_CHLD] 17, the same values a Linux program would use, so the
+header @filepath{unix/compat/posix/signal.h} only names them.
+
+@bold{Delivery is at the return from a call, or at a switch.} A signal
+is taken by @tt{signal_take}, which the run loop calls at two places:
+when it is about to enter a process after a switch, and when a system
+call has returned (@racket[k_proc_syscall] wraps the call and, if a
+deliverable signal is pending, suspends the process as if the call had
+blocked; the loop then takes the signal before the process runs on).
+Nothing is delivered inside an interrupt handler: a handler runs in the
+process's own mode, with its own stack, at a moment the process is not
+executing.
+
+What the kernel does with a pending signal depends on what the process
+asked for, through @racket[K_SYS_SIGACTION]:
+
+@itemize[
+ @item{Default (@racket[K_SIG_DFL]) and the signal is
+  @racket[K_SIG_CHLD]: nothing, the default for a child having stopped
+  is to ignore it.}
+ @item{Default for anything else: the process is killed. The loop
+  exits it with the code @tt{128 + n}, and the kernel prints
+  @tt{killed by signal 15} for a @tt{SIGTERM}. @tt{SIGKILL} and
+  @tt{SIGSTOP} can be neither caught nor blocked, so the default is
+  all there is for them.}
+ @item{Ignored (@racket[K_SIG_IGN]): the bit is cleared and nothing
+  else happens. The shell ignores @racket[K_SIG_PIPE] that way, and so
+  does the lesson's eighth program, so a write to a pipe nobody reads
+  returns -1 instead of ending the program.}
+ @item{A handler: the kernel saves the process's registers into
+  @tt{sig_ctx}, blocks every signal but @tt{SIGKILL} for the length of
+  the handler, puts the signal number in @tt{r0}, sets @tt{lr} to the
+  trampoline the program gave with its handler and the pc to the
+  handler. The trampoline is one system call,
+  @racket[K_SYS_SIGRETURN], to which the kernel answers by restoring
+  @tt{sig_ctx}: the interrupted instruction runs again from where it
+  was.}
+]
+
+@bold{Nothing is pushed on the user's stack.} A Unix saves the frame of
+the interrupted call on the user stack and returns to a trampoline the
+library places there; Bellows keeps the frame in the process's record
+and leaves the stack alone. The program's part is therefore one
+function, @tt{__bellows_sigreturn}, which @filepath{signal.h} defines
+as a static inline that makes the call. This is also why a handler
+cannot nest here: a second signal that comes while the first handler
+runs stays pending, and is taken after the return, because the mask
+covers everything but @racket[K_SIG_KILL], which ends the process from
+inside the handler.
+
+@itemize[
+ @item{@bold{The alarm.} @racket[K_SYS_ALARM] sets @tt{alarm_tick} in
+  the process's record; @tt{alarms_due}, called from the tick and from
+  the tickless wake (@secref["guide-unix-tickless"]), sends
+  @racket[K_SIG_ALRM] to every process whose tick has come. The idle
+  loop takes an alarm as a wake time, so a process that sleeps for an
+  alarm sleeps with the tick stopped.}
+ @item{@bold{The mask.} @racket[K_SYS_SIGPROCMASK] replaces, adds to
+  or removes from the blocked set and returns the set before, which is
+  how a program blocks a signal around a critical section.}
+ @item{@bold{kill.} @racket[K_SYS_KILL] sends a signal to a process;
+  pid 0 means every process but the caller. A @tt{SIGKILL} to a
+  process blocked in a call (a pipe, a lock, a sleep) makes it RUNNING
+  at once, with nothing restarted: the next pass through the loop takes
+  the signal and the process ends. Any other signal waits for the call
+  to return; a process blocked in @tt{read} gets @racket[K_SIG_USR1]
+  when the read does. The shell's @tt{kill} command uses this call.}
+ @item{@bold{After a fork or an exec.} A child inherits the handlers,
+  the mask and the trampoline and starts with no signal pending. An
+  @racket[exec] keeps what was ignored (POSIX keeps an ignored signal
+  ignored across an exec) and returns every handler to the default:
+  the address of a handler belongs to the program that left.}
+ @item{@bold{Zombies left behind.} A process killed before it reaped
+  its children leaves them as zombies, since nobody waits for them.
+  The reallocation of orphans to a root process is a later milestone.}
+]
+
+@filepath{unix/examples/main.c} runs the eleventh program with these
+excerpts, the lines the smoke test looks for:
+
+@verbatim{
+[signal] SIGALRM handler ran over the loop
+[signal] SIGUSR1 handler ran as raise returned
+[unix  ] proc 1 (user_hello) killed by signal 15
+[unix  ] kmain: process 1 gone with code 143
+}
+
+The program asks for @racket[K_SIG_ALRM] and @racket[K_SIG_USR1], arms
+a one-second alarm and spins until the handler has counted it (the
+kernel preempts the spin every slice, so the alarm arrives through the
+tickless wake only if nothing else runs). Then @tt{raise}, the
+@tt{kill} of a signal to oneself, returns through the wrapper that
+takes the pending @racket[K_SIG_USR1] before the program's next
+instruction. Last the program resets @racket[K_SIG_TERM] to the
+default and raises it, and the kernel's exit path prints the two lines
+above.
+
+@itemize[
+ @item{@bold{What a reader should take away.} A signal is not an
+  interrupt: it is a bit the kernel sets and takes at a boundary it
+  controls, between two instructions of the process. The hard part of
+  every Unix signal implementation is the frame, where to save the
+  registers so that a handler can return to the exact place; the
+  trampoline is the answer in both, and the difference is only whose
+  stack holds the frame.}
+ @item{@bold{What is not here yet.} A blocking call is not interrupted
+  by a signal that has a handler (@racket[EINTR], the -1 a Linux call
+  returns when a handler ran); @racket[sigaction] as a structure with
+  flags; the real-time signals; orphaned children adopted by another
+  process.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1185,6 +1310,12 @@ what @racket[K_SYS_TICKS] returns.}
 idle: stores into @racket[stops] how many times the idle loop stopped the
 tick because nothing ran, and into @racket[ticks] how many ticks passed
 that way (@secref["guide-unix-tickless"]).}
+@defproc[(k_proc_signal [pid pid?] [sig exact-nonnegative-integer?]) void?]{Sets
+the pending bit @racket[sig] of process @racket[pid] (@racket[K_SIG_*];
+the bit number is the POSIX number). A @racket[K_SIG_KILL] to a process
+blocked in a call makes it RUNNING at once so that the loop ends it;
+nothing for an invalid pid or number
+(@secref["guide-unix-signals"]).}
 
 @defproc[(k_proc_current) pid?]{The running process; 0 outside
 @racket[k_proc_run].}
@@ -1352,7 +1483,7 @@ longer than the pipe.}
 
 @subsection{The POSIX layer: @filepath{unix/compat/posix}}
 
-The layer is four headers of static inline functions, one system call
+The layer is a set of headers of static inline functions, one system call
 each; the manual gives them here as the program sees them.
 
 @defproc[(open [path string?] [flags exact-integer?]) exact-integer?]{@tt{unistd.h};
@@ -1376,6 +1507,18 @@ the caller's address space; with @racket[pthread_join]
 @defproc[(mmap [addr any/c] [len exact-nonnegative-integer?]) bytes?]{@tt{sys/mman.h};
 zeroed pages for @racket[len] bytes at the address space's next free
 address (@racket[K_SYS_MMAP]); @racket[addr] is ignored.}
+@defproc[(signal [sig exact-integer?] [fn (or/c false/c procedure?)]) (or/c false/c procedure?)]{@tt{signal.h};
+asks for @racket[fn] to run on @racket[sig] (@racket[SIG_DFL] resets the
+default, @racket[SIG_IGN] ignores; the handler is called with the signal
+number), returns the disposition before (@racket[K_SYS_SIGACTION] with
+@tt{__bellows_sigreturn} as the trampoline). The same file has
+@racket[raise] (a signal to the caller), @racket[kill] (a signal to a
+process, or to every other one for 0), @racket[alarm] (seconds, then
+@racket[SIGALRM]; returns the seconds left before) and
+@racket[sigprocmask] (@racket[SIG_BLOCK], @racket[SIG_UNBLOCK],
+@racket[SIG_SETMASK] over a @racket[sigset_t] word of bits). A handler
+runs with every other signal blocked and returns through the
+trampoline (@secref["guide-unix-signals"]).}
 
 @subsection{User memory: @filepath{unix/kernel/k_user.h}}
 

@@ -5,6 +5,21 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Bellows milestone 11: signals and alarms. Each process has a pending
+  and a blocked word; a signal is taken when the kernel switches into
+  the process or when its system call returns, never from an interrupt.
+  Handlers run with every other signal blocked, are entered with the
+  signal number in `r0` and return through a user trampoline
+  (`K_SYS_SIGRETURN`); the interrupted registers stay in the kernel's
+  record, nothing is pushed on the user stack. `kill` (one process or
+  every other one), `sigprocmask`, `alarm` in seconds delivered from
+  the tick or the tickless wake, `SIGPIPE` to a program writing a pipe
+  nobody reads, handlers inherited across fork and reset by exec; the
+  POSIX names in `unix/compat/posix/signal.h`; the eleventh lesson in
+  `user_hello`; guide chapter.
+
 ### Changed
 
 - The tree is laid out by track: `rtos/` (Anvil) and `unix/`

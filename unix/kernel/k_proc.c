@@ -54,7 +54,21 @@ struct k_proc {
      * that never ran, taken at fork for the child, and taken at every
      * switch since: yield, blocking wait, preemption. */
     hal_user_ctx ctx;
+    /* Signals (k_proc.h): pending and blocked sets, the action per
+     * number, the trampoline a handler returns into, and the alarm. A
+     * handler runs over sig_ctx, the context it interrupted. */
+    uint32_t sig_pending;
+    uint32_t sig_mask;
+    uint32_t sig_saved_mask;
+    uint32_t sig_handler[K_SIG_MAX + 1u];
+    uint32_t sig_tramp;
+    uint32_t alarm_tick;   /* 0: none; else the tick SIGALRM is sent at */
+    hal_user_ctx sig_ctx;
+    uint32_t killed_by;    /* the signal the process ends by, 0 none */
 };
+
+static void sig_reset(struct k_proc *p);
+static void sig_exec(struct k_proc *p);
 
 static struct k_proc s_procs[K_MAX_PROCS];
 static struct k_space s_spaces[K_MAX_PROCS];
@@ -283,6 +297,7 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->restart = false;
     p->wait_status = 0u;
     p->thread_stack = 0u;
+    sig_reset(p);
     ctx_start(&p->ctx, entry, arg, 0u, K_PROC_STACK_TOP);
     k_printf("[unix  ] proc %" PRIu32 " (%s): %s, %" PRIu32 " bytes, entry %#" PRIx32 "\n",
              (uint32_t)pid, p->name, path, file.size, entry);
@@ -310,6 +325,13 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
  * place it is resumed: here.
  */
 static k_pid pick_next(void);
+static void proc_exit(k_pid next, uint32_t code, bool faulted);
+static int signal_take(struct k_proc *p);
+static void alarms_due(void);
+static uint32_t alarm_next(void);
+static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result);
+static void sig_reset(struct k_proc *p);
+static void sig_exec(struct k_proc *p);
 
 int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
 {
@@ -326,7 +348,8 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
              * is RUNNING then. */
             bool asleep = false;
             for (k_pid i = 1; i < K_MAX_PROCS; i++) {
-                asleep = asleep || (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u);
+                asleep = asleep || (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u) ||
+                          s_procs[i].alarm_tick != 0u;
             }
             if (asleep) {
                 s_current = K_PID_NONE;
@@ -350,7 +373,13 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
                  * must fire while nobody can take it, or its handler would
                  * count the sleep as a tick before hal_tick_wake reads
                  * the counter. The tick that fired just before the mask
-                 * is pending and stops nothing. */
+                 * is pending and stops nothing. An alarm is a deadline
+                 * too, kept outside the sleeping processes: without it
+                 * the tick would be stopped through the alarm. */
+                uint32_t alarm = alarm_next();
+                if (alarm != 0u && alarm < next) {
+                    next = alarm;
+                }
                 hal_irq_disable();
                 bool stopped = hal_tick_sleep(next);
                 hal_wait_for_interrupt();
@@ -368,6 +397,7 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
                             s_procs[i].state = K_PROC_RUNNING;
                         }
                     }
+                    alarms_due();
                 }
                 /* Let in whatever became pending while we slept: the
                  * tick that fired just before the stop, a console line,
@@ -383,6 +413,15 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
         s_current = next;
         s_slice_ticks = 0u;
         hal_mmu_user_switch(p->space->table);
+        /* A signal taken now: a handler is set up in the context the
+         * program is entered with below, or the default action ends it
+         * here, before it runs again. */
+        int taken = signal_take(p);
+        if (taken < 0) {
+            proc_exit(next, 128u + p->killed_by, false);
+            s_current = K_PID_NONE;
+            continue;
+        }
         /* A local: the process that stops is the one that was running. */
         uint32_t code = 0;
         int rc = hal_user_enter_ctx(&p->ctx, &code);
@@ -392,12 +431,32 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
             s_current = K_PID_NONE;
             continue;
         }
-        p->faulted = (rc == HAL_USER_FAULTED);
-        p->state = K_PROC_ZOMBIE;
-        p->exit_code = code;
-        k_file_exit(next);
+        proc_exit(next, code, rc == HAL_USER_FAULTED);
+        s_current = K_PID_NONE;
+    }
+    struct k_proc *done = proc_slot(pid);
+    *exit_code = done->exit_code;
+    *faulted = done->faulted;
+    return done->faulted ? -1 : 0;
+}
+
+/* A process has ended with `code` (a fault: the kernel stopped it): it
+ * is a zombie until its parent collects it, its open files close, and
+ * a parent blocked in wait for it wakes. */
+static void proc_exit(k_pid next, uint32_t code, bool faulted)
+{
+    struct k_proc *p = &s_procs[next];
+    p->faulted = faulted;
+    p->state = K_PROC_ZOMBIE;
+    p->exit_code = code;
+    k_file_exit(next);
+    if (p->killed_by != 0u) {
+        k_printf("[unix  ] proc %" PRIu32 " (%s) killed by signal %" PRIu32 "\n", (uint32_t)next,
+                 p->name, p->killed_by);
+    } else {
         k_printf("[unix  ] proc %" PRIu32 " (%s) %s with code %" PRIu32 "\n", (uint32_t)next,
                  p->name, p->faulted ? "stopped by the kernel" : "exited", p->exit_code);
+    }
         /* A parent blocked in wait for this one wakes with the code. The
          * wait does not run again (hal_user_resume does not return into
          * the call that suspended), so the child is reaped here and now:
@@ -423,12 +482,6 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
             parent->state = K_PROC_RUNNING;
             parent->waiting = K_PID_NONE;
         }
-        s_current = K_PID_NONE;
-    }
-    struct k_proc *done = proc_slot(pid);
-    *exit_code = done->exit_code;
-    *faulted = done->faulted;
-    return done->faulted ? -1 : 0;
 }
 
 /* The next process to run: the first RUNNING one after the one that
@@ -455,6 +508,7 @@ void k_proc_tick(void)
 {
     s_slice_ticks++;
     s_ticks_total++;
+    alarms_due();
     for (k_pid i = 1; i < K_MAX_PROCS; i++) {
         if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u &&
             s_ticks_total >= s_procs[i].wake_tick) {
@@ -473,6 +527,136 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks)
 {
     *stops = s_idle_stops;
     *ticks = s_idle_ticks;
+}
+
+/* Signals and alarms ------------------------------------------------------- */
+
+static uint32_t sig_bit(uint32_t sig)
+{
+    return 1u << sig;
+}
+
+static bool sig_valid(uint32_t sig)
+{
+    return sig >= 1u && sig <= K_SIG_MAX;
+}
+
+/* A new process or thread: nothing pending, nothing blocked, every
+ * signal at its default action, no alarm. */
+static void sig_reset(struct k_proc *p)
+{
+    p->sig_pending = 0u;
+    p->sig_mask = 0u;
+    p->sig_saved_mask = 0u;
+    p->sig_tramp = 0u;
+    p->alarm_tick = 0u;
+    p->killed_by = 0u;
+    for (uint32_t s = 0u; s <= K_SIG_MAX; s++) {
+        p->sig_handler[s] = K_SIG_DFL;
+    }
+}
+
+/* A new program in the same process (exec): what it inherited as ignored
+ * stays ignored; a handler is the old image's code and is back at the
+ * default action. The alarm and the pending signals survive, as in Unix. */
+static void sig_exec(struct k_proc *p)
+{
+    for (uint32_t s = 0u; s <= K_SIG_MAX; s++) {
+        if (p->sig_handler[s] != K_SIG_IGN) {
+            p->sig_handler[s] = K_SIG_DFL;
+        }
+    }
+    p->sig_tramp = 0u;
+    p->sig_mask = 0u;
+    p->sig_saved_mask = 0u;
+}
+
+void k_proc_signal(k_pid pid, uint32_t sig)
+{
+    struct k_proc *p = proc_slot(pid);
+    if (!p || !sig_valid(sig) || p->state == K_PROC_FREE || p->state == K_PROC_ZOMBIE) {
+        return;
+    }
+    if (sig != K_SIG_KILL && p->sig_handler[sig] == K_SIG_IGN) {
+        return;
+    }
+    p->sig_pending |= sig_bit(sig);
+    if (sig == K_SIG_KILL && p->state == K_PROC_BLOCKED) {
+        /* It ends when the kernel's loop takes it next: the sleep or the
+         * wait it was in is over, and it is not resumed there. */
+        p->wake_tick = 0u;
+        p->waiting = K_PID_NONE;
+        p->restart = false;
+        p->state = K_PROC_RUNNING;
+    }
+}
+
+/* Takes one signal `p` can take now: 0 when there is none, 1 when a
+ * handler is set up in p->ctx (the interrupted context is in p->sig_ctx,
+ * restored by the sigreturn call), -1 when the default action ends the
+ * process (the number is in killed_by). The caller has switched to p's
+ * page table. A handler runs with every other signal blocked, so no
+ * handler ever interrupts another; SIGKILL is still taken. */
+static int signal_take(struct k_proc *p)
+{
+    uint32_t set = p->sig_pending & ~p->sig_mask;
+    if (set == 0u) {
+        return 0;
+    }
+    uint32_t sig = 1u;
+    while ((set & sig_bit(sig)) == 0u) {
+        sig++;
+    }
+    p->sig_pending &= ~sig_bit(sig);
+    uint32_t action = p->sig_handler[sig];
+    if (sig == K_SIG_KILL || action == K_SIG_DFL) {
+        if (sig != K_SIG_CHLD) {
+            p->killed_by = sig;
+            return -1;
+        }
+        return 0;
+    }
+    /* The handler is a plain function: the number in r0, and its return
+     * goes into the trampoline the program named, which makes the
+     * sigreturn call. The registers it must keep (r4-r11) are the
+     * interrupted context's, put back with that context. */
+    p->sig_ctx = p->ctx;
+    p->sig_saved_mask = p->sig_mask;
+    p->sig_mask = ~(sig_bit(K_SIG_KILL));
+    p->ctx.r0 = sig;
+    p->ctx.lr_usr = p->sig_tramp;
+    p->ctx.pc = action;
+    return 1;
+}
+
+/* Alarms whose tick has come: SIGALRM to their owners. */
+static void alarms_due(void)
+{
+    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+        struct k_proc *p = &s_procs[i];
+        if (p->state != K_PROC_FREE && p->state != K_PROC_ZOMBIE && p->alarm_tick != 0u &&
+            (int32_t)(s_ticks_total - p->alarm_tick) >= 0) {
+            p->alarm_tick = 0u;
+            k_proc_signal(i, K_SIG_ALRM);
+        }
+    }
+}
+
+/* Ticks until the nearest alarm (0: none). The idle loop asks, since an
+ * alarm is a deadline the sleeping processes do not carry. */
+static uint32_t alarm_next(void)
+{
+    uint32_t best = 0u;
+    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+        struct k_proc *p = &s_procs[i];
+        if (p->state != K_PROC_FREE && p->state != K_PROC_ZOMBIE && p->alarm_tick != 0u) {
+            uint32_t left = p->alarm_tick - s_ticks_total;
+            if (best == 0u || left < best) {
+                best = left;
+            }
+        }
+    }
+    return best;
 }
 
 /* The HAL hands over the registers of the program an interrupt hit;
@@ -602,8 +786,101 @@ bool hal_user_fault(uint32_t far, bool write)
 
 bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result)
 {
+    bool ok = syscall_handle(nr, a0, a1, a2, result);
+    struct k_proc *cur = proc_slot(s_current);
+    if (ok && cur && cur->state == K_PROC_RUNNING && (cur->sig_pending & ~cur->sig_mask) != 0u) {
+        /* A signal is pending and the call is about to return: the kernel
+         * delivers it first instead of returning. The registers are
+         * the call's return (the result in r0, the pc after the trap),
+         * and that is the context the handler interrupts; sigreturn
+         * brings the program back here, with the result. */
+        hal_user_ctx_save(&cur->ctx);
+        cur->ctx.r0 = *result;
+        hal_user_resume(HAL_USER_SUSPENDED, 0);
+    }
+    return ok;
+}
+
+static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *result)
+{
     struct k_proc *cur = proc_slot(s_current);
     switch (nr) {
+    case K_SYS_KILL: {
+        k_pid pid = a0;
+        uint32_t sig = a1;
+        if (!sig_valid(sig)) {
+            *result = (uint32_t)-1;
+            return true;
+        }
+        if (pid == 0u) {
+            /* Every process but the caller, as kill(0, sig) does. */
+            for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+                if (i != s_current) {
+                    k_proc_signal(i, sig);
+                }
+            }
+        } else {
+            struct k_proc *p = proc_slot(pid);
+            if (!p || p->state == K_PROC_FREE || p->state == K_PROC_ZOMBIE) {
+                *result = (uint32_t)-1;
+                return true;
+            }
+            k_proc_signal(pid, sig);
+        }
+        *result = 0;
+        return true;
+    }
+    case K_SYS_SIGACTION: {
+        uint32_t sig = a0;
+        if (!sig_valid(sig) || sig == K_SIG_KILL || (a1 != K_SIG_DFL && a1 != K_SIG_IGN && a2 == 0u)) {
+            *result = (uint32_t)-1;
+            return true;
+        }
+        if (cur) {
+            cur->sig_handler[sig] = a1;
+            cur->sig_tramp = a2;
+        }
+        *result = 0;
+        return true;
+    }
+    case K_SYS_SIGRETURN:
+        /* The handler returned into the trampoline, which called this:
+         * the interrupted context is the context again, and the blocked
+         * set is the one from before the handler. */
+        if (cur) {
+            cur->ctx = cur->sig_ctx;
+            cur->sig_mask = cur->sig_saved_mask;
+            hal_user_resume(HAL_USER_SUSPENDED, 0);
+        }
+        *result = 0;
+        return true;
+    case K_SYS_SIGPROCMASK: {
+        uint32_t old = cur ? cur->sig_mask : 0u;
+        uint32_t set = a1 & ~sig_bit(K_SIG_KILL);
+        if (cur) {
+            if (a0 == 0u) {
+                cur->sig_mask = set;
+            } else if (a0 == 1u) {
+                cur->sig_mask |= set;
+            } else {
+                cur->sig_mask &= ~set;
+            }
+        }
+        *result = old;
+        return true;
+    }
+    case K_SYS_ALARM: {
+        uint32_t old = 0u;
+        if (cur) {
+            int32_t left = (int32_t)(cur->alarm_tick - s_ticks_total);
+            if (cur->alarm_tick != 0u && left > 0) {
+                old = ((uint32_t)left + K_PROC_TICKS_PER_SECOND - 1u) / K_PROC_TICKS_PER_SECOND;
+            }
+            cur->alarm_tick = a0 != 0u ? s_ticks_total + a0 * K_PROC_TICKS_PER_SECOND : 0u;
+        }
+        *result = old;
+        return true;
+    }
     case K_SYS_GETPID:
         *result = s_current;
         return true;
@@ -746,6 +1023,7 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t
         t->arg = a1;
         t->exit_code = 0u;
         t->faulted = false;
+        sig_reset(t);
         ctx_thread(&t->ctx, a0, a1, a2, stack + K_PROC_THREAD_STACK_PAGES * K_PAGE);
         /* The table the CPU uses changed: the stack is mapped in it. */
         hal_mmu_tlb_flush();
@@ -796,6 +1074,12 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;
+        /* Signals: the child inherits the actions and the blocked set,
+         * and starts with nothing pending and no alarm of its own. */
+        sig_reset(child);
+        memcpy(child->sig_handler, cur->sig_handler, sizeof(child->sig_handler));
+        child->sig_mask = cur->sig_mask;
+        child->sig_tramp = cur->sig_tramp;
         /* The child starts where its parent called fork: the same
          * registers (its own copy of the stack they point at), r0 = 0,
          * which is fork's result there. The parent's fork returns the
@@ -874,6 +1158,7 @@ int k_proc_exec(const char *path, uint32_t arg)
         hal_panic("k_proc: exec %s: the ELF checked but did not load", path);
     }
     cur->name = file.name;
+    sig_exec(cur);
     cur->arg = arg;
     ctx_start(&cur->ctx, entry, arg, 0u, K_PROC_STACK_TOP);
     k_printf("[unix  ] proc %" PRIu32 " (%s): exec %" PRIu32 " bytes from %s\n",
@@ -931,6 +1216,7 @@ int k_proc_execve(const char *path, uint32_t argv)
     sp = (sp - (argc + 1u) * 4u) & ~3u;
     user_write(table, sp, ptrs, (argc + 1u) * 4u);
     cur->name = file.name;
+    sig_exec(cur);
     cur->arg = argc;
     ctx_start(&cur->ctx, entry, argc, sp, sp);
     k_printf("[unix  ] proc %" PRIu32 " (%s): exec %" PRIu32 " bytes from %s with %" PRIu32 " arguments\n",

@@ -38,6 +38,7 @@
 #include <unix/kernel/k_proc.h>
 
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <unistd.h>
@@ -58,7 +59,24 @@ static const char g_self[] = "/bin/user_hello";
 static const char g_ram_text[] = "written to /tmp\n";
 static const char g_posix_intro[] = "posix: dup, pipe, mmap, pthread\n";
 static const char g_pipe_text[] = "ping";
+static const char g_sig_alrm[] = "[signal] SIGALRM handler ran over the loop\n";
+static const char g_sig_usr1[] = "[signal] SIGUSR1 handler ran as raise returned\n";
+static const char g_sig_none[] = "[signal] no handler ran\n";
 static uint32_t g_thread_hits;   /* arg 7: the threads write it, the parent reads it */
+static volatile int g_alrm_hits; /* arg 11: what the SIGALRM handler counted */
+static volatile int g_usr1_hits;  /* arg 11: what the SIGUSR1 handler counted */
+
+/* A handler is a plain function of the signal's number. It runs over the
+ * code the signal interrupted, on the program's own stack, with every
+ * other signal blocked; when it returns, that code goes on. */
+static void on_signal(int sig)
+{
+    if (sig == SIGALRM) {
+        g_alrm_hits++;
+    } else {
+        g_usr1_hits++;
+    }
+}
 
 /* A thread's function: runs in the creator's address space, so it
  * writes the creator's variables. The stack it runs on is the kernel's
@@ -248,12 +266,15 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
      * the child's write wakes it. The child then closes its write end
      * and exits, the parent closed its own write end before reading,
      * so the next read is the end of the file: 0. A second pipe with
-     * its read end closed: the write is refused, -1, a broken pipe. The
+     * its read end closed: the write is refused, -1, a broken pipe,
+     * which the kernel also reports as SIGPIPE. A program that wants the
+     * -1 and not the signal ignores it first, as a shell does. The
      * report packs them: the bytes read (4), the end of file (0), the
      * broken pipe (1), and the parent exits with the child's code. */
     if (arg == 8u) {
         static char buf[64];
         int con = open(g_console, O_WRONLY);
+        signal(SIGPIPE, SIG_IGN);
         int fds[2];
         pipe(fds);
         pid_t child = fork();
@@ -372,6 +393,39 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
                          0u, 0u);
         close(con);
         hal_user_syscall(HAL_SYS_EXIT, 10u, 0u, 0u);
+    }
+
+    /* Lesson 11: signals. alarm(1) makes the kernel send SIGALRM a
+     * second later, while this code spins on the tick count: the
+     * handler runs over the loop, between two of its turns. raise() sends
+     * SIGUSR1 to this process itself, and the handler runs as the raise
+     * returns. Then the default action of SIGTERM: no handler, and the
+     * kernel ends the process, reporting it as killed by the signal. */
+    if (arg == 11u) {
+        int con = open(g_console, O_WRONLY);
+        signal(SIGALRM, on_signal);
+        signal(SIGUSR1, on_signal);
+        alarm(1);
+        uint32_t t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        while (g_alrm_hits == 0) {
+            /* Spinning: only the tick's interrupt, and the signal it
+             * brings, can get the kernel's attention for this program. */
+        }
+        uint32_t t1 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        write(con, g_sig_alrm, sizeof(g_sig_alrm) - 1u);
+        (void)raise(SIGUSR1);
+        if (g_usr1_hits != 0) {
+            write(con, g_sig_usr1, sizeof(g_sig_usr1) - 1u);
+        } else {
+            write(con, g_sig_none, sizeof(g_sig_none) - 1u);
+        }
+        hal_user_syscall(SYS_REPORT, (t1 - t0) * 10u + (uint32_t)g_alrm_hits, 0u, 0u);
+        signal(SIGTERM, SIG_DFL);
+        raise(SIGTERM);
+        /* Not reached: the default action of SIGTERM ends the process. */
+        write(con, g_sig_none, sizeof(g_sig_none) - 1u);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, 11u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

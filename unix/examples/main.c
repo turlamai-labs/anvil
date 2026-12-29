@@ -298,6 +298,14 @@ static void lesson_processes(void)
     k_proc_reap(heap);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)heap,
              code);
+
+    /* One that runs signal handlers over its own code and is then ended
+     * by a signal it does not catch (unix/examples, arg 11). */
+    k_pid signalled = k_proc_spawn(PROGRAM, 11u);
+    k_proc_run(signalled, &code, &faulted);
+    k_proc_reap(signalled);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)signalled,
+             code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

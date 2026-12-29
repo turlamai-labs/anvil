@@ -106,6 +106,50 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
 #define K_SYS_THREAD 27u
 #define K_PROC_TICKS_PER_SECOND 10u
 
+/* Signals. A signal is a number from 1 to 31; each process has a set of
+ * pending ones, a set it blocks and, per number, what happens on
+ * delivery: the default action (0: terminate, except SIGCHLD which is
+ * ignored), ignore (1), or the address of a handler. The handler runs
+ * on the process's own stack with the number in r0, with lr set to a
+ * trampoline the program provides (sigaction), and returns into that
+ * trampoline, which makes the sigreturn call: the interrupted context
+ * is then restored, with the r0 the interrupted call had or will have. */
+#define K_SIG_HUP 1u
+#define K_SIG_INT 2u
+#define K_SIG_QUIT 3u
+#define K_SIG_KILL 9u
+#define K_SIG_USR1 10u
+#define K_SIG_USR2 12u
+#define K_SIG_PIPE 13u
+#define K_SIG_ALRM 14u
+#define K_SIG_TERM 15u
+#define K_SIG_CHLD 17u
+#define K_SIG_MAX 31u
+#define K_SIG_DFL 0u
+#define K_SIG_IGN 1u
+/* kill: a0 is the process (0: every process but the caller), a1 the
+ * signal; -1 when the number or the process is not valid. SIGKILL
+ * cannot be caught, blocked or ignored. */
+#define K_SYS_KILL 33u
+/* sigaction: a0 the signal, a1 the handler (K_SIG_DFL or K_SIG_IGN or
+ * an address), a2 the address of the trampoline in the program. (34 is
+ * select, k_file.h.) */
+#define K_SYS_SIGACTION 35u
+/* sigreturn: the trampoline's call; restores the interrupted context.
+ * Never returns to the caller. */
+#define K_SYS_SIGRETURN 36u
+/* sigprocmask: a0 how (0: replace the blocked set, 1: add to it, 2:
+ * remove from it), a1 the set; returns the set before. */
+#define K_SYS_SIGPROCMASK 37u
+/* alarm: a0 seconds; the signal SIGALRM is sent to the caller when they
+ * have passed (0 cancels). Returns the seconds that were left before. */
+#define K_SYS_ALARM 38u
+
+/* Sends `sig` to process `pid` from inside the kernel (SIGPIPE from the
+ * pipe). SIGKILL makes the process runnable at once so that the kernel
+ * ends it; any other signal waits for the process to run again. */
+void k_proc_signal(k_pid pid, uint32_t sig);
+
 /* Where a process's anonymous memory starts and where thread stacks do;
  * each grows upward, one allocation after the other. */
 #define K_PROC_MMAP_VA 0x30000000u
