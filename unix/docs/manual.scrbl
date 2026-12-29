@@ -1830,6 +1830,61 @@ limit: a write to it is answered, with -1. One bit per check:
   @racket[struct timeval] is not here.}
 ]
 
+@section[#:tag "guide-unix-detach"]{Bellows: a detached thread}
+
+A thread (@secref["guide-unix-posix"]) was collected like a child:
+its creator waited for it (@racket[pthread_join], a @racket[wait]),
+and until then its slot was a zombie's. A thread that works on its own,
+with nobody to answer to, is a detached thread: milestone 26 gives
+@racket[pthread_detach] (@filepath{unix/compat/posix/pthread.h}),
+@racket[K_SYS_DETACH] in the kernel, and @racket[pthread_self], the
+thread's own id (a thread is a process, so @racket[getpid]).
+
+@bold{Reaped as it ends.} Nothing changes while the thread runs. When
+it ends (@racket[proc_exit]) its @racket[detached] flag is read after
+the line that says it ended: @racket[k_proc_reap] runs there and then,
+with no zombie between, so its block and stack pages go back at once
+and its slot is free for the next thread. A parent blocked in a wait
+for it is not woken: a wait never answers with a detached thread, and
+one that is already waiting for it by id stays waiting, as POSIX says
+it may.
+
+@bold{A wait on a free slot.} The slot keeps the parent it had
+(@racket[k_proc_reap] frees the state, the name and the space, not
+the parent), and a wait by id that found the slot not a zombie used to
+block: the case of a thread reaped as it ended was not there to
+think about. Both waits (@racket[K_SYS_WAIT], @racket[K_SYS_WAITPID])
+now answer -1 with ECHILD for a free slot, as for one that is not
+the caller's child.
+
+@bold{Who may detach.} Only the caller's own space: the thread is
+looked up by id and must share the caller's page table, so a process
+cannot detach a thread of another. The caller may be the thread
+itself (@racket[pthread_detach](@racket[pthread_self]())), the usual
+form. A process that is not a thread (the one that started the
+threads) is EINVAL; an id with no thread here is ESRCH.
+
+The twenty-sixth program (@filepath{unix/examples/user_hello.c})
+detaches a thread that leaves a mark, waits for the mark, and finds
+that @racket[pthread_join] answers -1 with ECHILD; asks to detach the
+process itself (EINVAL) and a thread that is not there (ESRCH); and
+starts a thread that detaches itself and finds it gone too. One bit
+per check:
+
+@verbatim{
+[unix  ] user reports 62
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} Detach moves the reap
+  from the parent's wait to the thread's own exit; everything else
+  about the thread is the same.}
+ @item{@bold{What is not here yet.} No detached attribute at creation
+  (a thread is detached by a call after it starts, which races with a
+  thread that ends first: then the call finds a free slot and answers
+  ESRCH), no @racket[pthread_cancel], no thread-local storage.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1993,10 +2048,11 @@ blocks for ten ticks. The report packs the facts: 4 bytes through the
 pipe, the mmap'd word (0x5a5a), two thread writes, ten ticks asleep
 (425140). Exit 8.
 
-@margin-note{Not here: detached threads, @tt{exec}
-from a thread (refused: its image is not its own to replace). Each
+@margin-note{Not here: @tt{exec}
+from a thread (refused: its image is not its own to replace). It
 needs something the kernel does not have yet; see docs/HISTORY.md.
-@tt{munmap} and @tt{mmap} of a file came with milestone 20
+Detached threads came with milestone 26
+(@secref["guide-unix-detach"]). @tt{munmap} and @tt{mmap} of a file came with milestone 20
 (@secref["guide-unix-mmap-file"]), mutexes and condition variables
 with milestone 21 (@secref["guide-unix-futex"]), errno and the thread's
 own block with milestone 23 (@secref["guide-unix-errno"]).}
@@ -2694,6 +2750,13 @@ as @racket[select], and gives up after @racket[ticks] of the kernel's
 tick (100 ms each) with 0 and both sets empty when nothing became ready
 in time; 0 is @racket[select]. The limit is the shortest at one tick:
 there is no call that only looks (@secref["guide-unix-timeout"]).}
+@defproc[(pthread_detach [thread pthread-t?]) exact-integer?]{@tt{pthread.h};
+detaches the thread (@racket[K_SYS_DETACH]): it is reaped as it ends
+and @racket[pthread_join] never finds it (-1, ECHILD). The thread may
+be the caller (@racket[pthread_self]). 0, or -1 (ESRCH: no such thread
+here; EINVAL: not a thread).}
+@defproc[(pthread_self) pthread-t?]{@tt{pthread.h}; the calling
+thread's id (@racket[getpid]: a thread is a process).}
 @defproc[(pthread_create [thread (box/c pthread-t?)] [fn procedure?] [arg any/c]) exact-integer?]{@tt{pthread.h};
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]
