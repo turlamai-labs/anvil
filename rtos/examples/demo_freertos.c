@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * Lesson 7: the same kernel through the FreeRTOS API.
+ * Lesson 9: the same kernel through the FreeRTOS API.
  *
  * Nothing new runs here. Every call below is a FreeRTOS name for a
- * primitive from lessons 1 to 6, translated by rtos/compat/freertos/. A reader
+ * primitive from lessons 1 to 8, translated by rtos/compat/freertos/. A reader
  * who knows FreeRTOS can start at this file and read the compat layer
  * backwards to see which anvil primitive each call lands on.
  *

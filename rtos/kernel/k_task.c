@@ -9,6 +9,7 @@
 #include <rtos/kernel/k_config.h>
 #include <rtos/kernel/k_sched.h>
 #include <rtos/kernel/k_task.h>
+#include <rtos/kernel/k_timer.h>
 
 static k_task s_pool[K_MAX_TASKS];
 static uint32_t s_idle_stack[K_IDLE_STACK_WORDS];
@@ -109,6 +110,7 @@ k_task *k_task_create(const char *name, uint8_t prio, void (*entry)(void *), voi
 
 void k_start(void)
 {
+    k_timer_task_create();
     k_task_create("idle", K_PRIO_LOWEST, idle_entry, NULL, s_idle_stack, K_IDLE_STACK_WORDS);
     k_cur = NULL;
     s_started = true;

@@ -25,7 +25,9 @@ void demo_event(void);
 void demo_pool(void);
 /* 7. sleeping without a tick: the idle task stops the tick and wakes on time */
 void demo_tickless(void);
-/* 8. the same kernel through the FreeRTOS API (rtos/compat/freertos) */
+/* 8. software timers: callbacks run by one kernel task */
+void demo_timer(void);
+/* 9. the same kernel through the FreeRTOS API (rtos/compat/freertos) */
 void demo_freertos(void);
-/* 9. the same kernel through the AUTOSAR OS API (rtos/compat/autosar); starts the scheduler */
+/* 10. the same kernel through the AUTOSAR OS API (rtos/compat/autosar); starts the scheduler */
 __attribute__((noreturn)) void demo_autosar(void);

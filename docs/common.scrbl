@@ -154,7 +154,8 @@ Each milestone ends with a working image under QEMU and a smoke test in
   semaphores, priority-inheriting mutexes, queues, event groups, memory
   pools, interrupt handlers. M3: the FreeRTOS API on the same kernel.
   M4: the AUTOSAR OS API on the same kernel. M5: tickless idle, the
-  tick stopped while the processor sleeps.}
+  tick stopped while the processor sleeps. M6: software timers, their
+  callbacks run by one kernel task.}
  @item{Bellows. M1: boot on Cortex-A7. M2: the interrupt path. M3:
   translation. M4: user mode. M5: kernel threads. M6: loading an ELF,
   processes. M7: files. M8: scheduling, directories, copy on write, a

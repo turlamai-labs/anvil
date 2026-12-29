@@ -16,6 +16,7 @@
 #include <hal/hal.h>
 #include <rtos/kernel/k_config.h>
 #include <rtos/kernel/k_sched.h>
+#include <rtos/kernel/k_timer.h>
 
 k_task *k_cur;
 
@@ -128,6 +129,9 @@ void k_sched_tick_n(uint32_t ticks)
         s_tick_hook(ticks);
     }
 
+    /* Kernel timers: expired ones go to the timer task. */
+    k_timer_tick();
+
     /* Time slicing: rotate the running task to the tail of its level. */
     if (k_cur != NULL && k_cur->next != NULL && s_ready[k_cur->prio] == k_cur) {
         if (--k_cur->slice_ticks == 0) {
@@ -200,6 +204,10 @@ uint32_t k_sched_next_wake(void)
         if (best == 0u || (uint32_t)left < best) {
             best = (uint32_t)left;
         }
+    }
+    uint32_t left = k_timer_next();
+    if (left != 0u && (best == 0u || left < best)) {
+        best = left;
     }
     if (s_wake_hook != NULL) {
         uint32_t left = s_wake_hook();

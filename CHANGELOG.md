@@ -19,6 +19,16 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Anvil software timers (`rtos/kernel/k_timer.c`): `k_timer_init`,
+  `k_timer_start` (one-shot or periodic, safe from interrupt handlers),
+  `k_timer_stop`, `k_timer_running`. Running timers are deadlines the
+  tickless idle honours; expired ones are handed to a kernel "timer"
+  task (priority `K_TIMER_PRIO`, just above idle) that runs their
+  callbacks in order of expiry, so a callback may block or stop a timer.
+  The task pool grew to 32 entries for the timer task. Lesson 8
+  (`rtos/examples/demo_timer.c`) runs a one-shot and a periodic timer
+  that stops itself; the manual has the chapter "RTOS: software
+  timers".
 - Anvil tickless idle: when nothing is ready, the idle task stops the
   1 kHz tick, loads SysTick once for the time until the next deadline
   and sleeps; on wake the HAL counts the ticks that passed and keeps the

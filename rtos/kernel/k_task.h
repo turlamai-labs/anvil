@@ -82,7 +82,8 @@ uint32_t k_ticks(void);
 /* Tickless idle statistics: how many times the idle task stopped the tick
  * to sleep (interrupts masked, through hal_tick_sleep) and how many ticks
  * passed while it was stopped. The difference across a sleep shows what
- * the sleep cost: one stop and no tick interrupt per tick. */
+ * the sleep cost: the ticks stopped plus the stops cover the sleep, and
+ * each stop stands for one wake-up instead of one interrupt per tick. */
 void k_idle_stats(uint32_t *sleeps, uint32_t *ticks_asleep);
 
 /* Currently running task. NULL before k_start(). */
