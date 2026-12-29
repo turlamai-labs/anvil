@@ -45,6 +45,7 @@ milestones additionally require a run on the real board.
 | M23 | errno and the thread's own block: the kernel's one word `k_errno`, set by a failing kernel function (`k_errno.h` names the numbers) and copied into the calling thread's block when the call returns -1 (`k_proc_call_result`); a page per thread under its stack, r9 pointing at it from the first instruction (`-ffixed-r9`), so errno is per thread and an lvalue; `errno.h` with `__errno_location`, `strerror`, `perror`; the lesson fails six ways, checks a success leaves errno, a thread's errno is its own, and prints with `perror`; guide chapter | done |
 | M24 | A file's size: the vnode's truncate takes the size (`k_vfs_truncate_fn`), the disk and RAM file systems free the blocks past it and zero the tail of the last block; `ftruncate` and `truncate` (`K_SYS_FTRUNCATE`, `K_SYS_TRUNCATE`) tell every open description the new size and drop the file's pages from the cache; `fsync` (`K_SYS_FSYNC`) answers 0 (writes go through); the lesson cuts a file mid-block, reads to the end, extends, cuts by path and checks a refusal; guide chapter | done |
 | M25 | A time limit on waiting: `select_timeout` (`K_SYS_SELECT` with the limit in ticks above `nfds` in the first argument) blocks with `k_proc_block_until`, which keeps the wake tick a sleep uses, so the tickless idle starts the tick for the nearest limit; the tick (`wake_sleepers`, shared with the idle path) makes the call again with a flag `k_proc_timed_out` takes, and the call answers 0 with empty sets only when nothing is ready; the lesson times out on a pipe nobody writes, answers at once with a byte, works again after a time ran out, and finds a broken write end ready at once; guide chapter | done |
+| M26 | A detached thread: `pthread_detach` (`K_SYS_DETACH`) marks a thread of the caller's space (the thread itself may call it, with `pthread_self`); `proc_exit` reaps a detached thread as it ends, so its block and stack go back then and no zombie is left; a wait by id on a free slot answers ECHILD (`K_SYS_WAIT`, `K_SYS_WAITPID`); the lesson detaches a thread and finds nothing to collect, asks for the process itself (EINVAL) and a thread not there (ESRCH), and detaches from inside the thread; guide chapter | done |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared
@@ -55,7 +56,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M25 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M26 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |

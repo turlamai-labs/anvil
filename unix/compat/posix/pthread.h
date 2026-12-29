@@ -18,11 +18,12 @@
  * work between threads of one process (one address space) and need no
  * kernel object.
  *
- * The subset: pthread_create, pthread_join, pthread_exit, mutexes
- * (lock, unlock, trylock, init, destroy), condition variables (wait,
- * signal, broadcast, init, destroy). Not here: detached threads,
- * recursive or error-checking mutexes, a timed wait, thread-local
- * storage, pthread_cancel, pthread_kill.
+ * The subset: pthread_create, pthread_join, pthread_exit, pthread_self,
+ * pthread_detach, mutexes (lock, unlock, trylock, init, destroy),
+ * condition variables (wait, signal, broadcast, init, destroy). Not
+ * here: detach as a thread attribute, recursive or error-checking
+ * mutexes, a timed wait, thread-local storage, pthread_cancel,
+ * pthread_kill.
  */
 
 #pragma once
@@ -33,6 +34,21 @@
 #include <unistd.h>
 
 typedef pid_t pthread_t;
+
+/* The calling thread's id: a thread is a process (K_SYS_GETPID). */
+static inline pthread_t pthread_self(void)
+{
+    return (pthread_t)getpid();
+}
+
+/* Detaches the thread: when it ends nobody collects it, its pages go
+ * back at once, and pthread_join never finds it (-1, ECHILD). The
+ * thread may be the caller itself. 0, or -1 (ESRCH: no such thread
+ * here; EINVAL: not a thread). */
+static inline int pthread_detach(pthread_t thread)
+{
+    return (int)hal_user_syscall(K_SYS_DETACH, (uint32_t)thread, 0u, 0u);
+}
 
 /* Where a thread starts: the function with its argument, then exit, so
  * a function that returns ends its thread instead of faulting on a

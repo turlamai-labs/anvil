@@ -7,6 +7,12 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 26: a detached thread. `pthread_detach`
+  (`K_SYS_DETACH`) marks a thread of the caller's space (the thread
+  itself may call it, with `pthread_self`); it is reaped as it ends,
+  its pages go back then, and `pthread_join` answers -1 with ECHILD.
+  A wait by id on a free slot answers ECHILD instead of blocking.
+  The twenty-sixth lesson; guide chapter.
 - Bellows milestone 25: a time limit on waiting. `select_timeout`
   (`sys/select.h`) is `select` with a limit in ticks of the kernel; the
   call blocks with `k_proc_block_until`, which keeps the tick the

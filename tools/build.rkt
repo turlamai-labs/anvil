@@ -255,6 +255,8 @@
              "gone with code 24"
              "user reports 15"
              "gone with code 25"
+             "user reports 62"
+             "gone with code 26"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"

@@ -71,6 +71,7 @@ struct k_proc {
     uint32_t futex_va;    /* blocked in futex wait: the user address it waits on (0 otherwise) */
     bool futex_woken;     /* a futex wake chose it: the restarted wait answers 0 at once */
     bool call_timed_out;  /* a blocking call with a time limit was woken by the tick, not by what it waited for */
+    bool detached;        /* a thread nobody will collect: reaped as it ends (k_proc_detach) */
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
@@ -390,6 +391,7 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->futex_va = 0u;
     p->futex_woken = false;
     p->call_timed_out = false;
+    p->detached = false;
     p->wait_status = 0u;
     p->thread_stack = 0u;
     strcpy(p->cwd, "/");
@@ -581,6 +583,14 @@ static void proc_exit(k_pid next, uint32_t code, bool faulted)
     } else {
         k_printf("[unix  ] proc %" PRIu32 " (%s) %s with code %" PRIu32 "\n", (uint32_t)next,
                  p->name, p->faulted ? "stopped by the kernel" : "exited", p->exit_code);
+    }
+    if (p->thread_stack != 0u && p->detached) {
+        /* A detached thread: nobody collects it, so it is reaped as it
+         * ends (its block and stack go back; the space stays for the
+         * processes still in it), and a parent blocked in wait is left
+         * waiting: there is nothing here for it. */
+        k_proc_reap(next);
+        return;
     }
         /* A parent blocked in wait for this one wakes with the code. The
          * wait does not run again (hal_user_resume does not return into
@@ -1252,7 +1262,9 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
     case K_SYS_WAIT: {
         k_pid pid = a0;
         struct k_proc *child = proc_slot(pid);
-        if (!child || child->parent != s_current) {
+        /* FREE too: a slot reaped as its thread ended (detached) still
+         * carries the parent it had. */
+        if (!child || child->state == K_PROC_FREE || child->parent != s_current) {
             k_errno_set(ECHILD);
             *result = (uint32_t)-1;
             return true;
@@ -1327,7 +1339,9 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
             suspend_current();
         }
         struct k_proc *child = proc_slot(pid);
-        if (!child || child->parent != s_current) {
+        /* FREE too: the slot of a thread reaped as it ended (detached),
+         * which still carries the parent it had. */
+        if (!child || child->state == K_PROC_FREE || child->parent != s_current) {
             k_errno_set(ECHILD);
             *result = (uint32_t)-1;
             return true;
@@ -1498,6 +1512,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         t->futex_va = 0u;
         t->futex_woken = false;
         t->call_timed_out = false;
+        t->detached = false;
         sig_reset(t);
         ctx_thread(&t->ctx, a0, a1, a2, stack + (K_PROC_THREAD_STACK_PAGES + 1u) * K_PAGE, tls);
         /* The table the CPU uses changed: the stack is mapped in it. */
@@ -1508,6 +1523,25 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         k_printf("[unix  ] proc %" PRIu32 " (%s): thread %" PRIu32 " at %#" PRIx32 "\n",
                  (uint32_t)s_current, cur->name, (uint32_t)pid, a0);
         *result = pid;
+        return true;
+    }
+    case K_SYS_DETACH: {
+        /* The thread a0 is detached: reaped as it ends, so wait never
+         * finds it. Only a thread of the caller's own space (the caller
+         * may be the thread itself: pthread_detach(pthread_self())). */
+        struct k_proc *t = (a0 < K_MAX_PROCS) ? &s_procs[a0] : NULL;
+        if (!cur || t == NULL || t->state == K_PROC_FREE || t->space != cur->space) {
+            k_errno_set(ESRCH);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        if (t->thread_stack == 0u) {
+            k_errno_set(EINVAL);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        t->detached = true;
+        *result = 0u;
         return true;
     }
     case K_SYS_FORK: {

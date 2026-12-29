@@ -106,7 +106,8 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * 0 on failure. */
 #define K_SYS_MMAP 26u
 /* A thread (a process in the caller's address space) started at a0 with
- * a1 and a2 in r0 and r1; returns its id, which wait collects. */
+ * a1 and a2 in r0 and r1; returns its id, which wait collects unless
+ * the thread is detached (K_SYS_DETACH). */
 #define K_SYS_THREAD 27u
 #define K_PROC_TICKS_PER_SECOND 10u
 
@@ -212,6 +213,11 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
 #define K_SYS_FTRUNCATE 51u
 #define K_SYS_TRUNCATE 52u
 #define K_SYS_FSYNC 53u
+
+/* Detaches the thread a0 (k_proc_detach): when it ends nobody collects
+ * it, its pages go back at once and wait never finds it. 0, or -1
+ * (ESRCH: no such thread here; EINVAL: not a thread). */
+#define K_SYS_DETACH 54u
 
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */

@@ -172,6 +172,24 @@ static void *thread_errno(void *arg)
     }
     return NULL;
 }
+
+/* Lesson 26: a detached thread leaves a mark and ends without anyone
+ * collecting it; one that detaches itself reports what the call said. */
+static volatile uint32_t g_mark26;
+static volatile int g_self_detach_rc = -100;
+static void *thread_mark(void *arg)
+{
+    (void)arg;
+    g_mark26 = 1u;
+    return NULL;
+}
+static void *thread_self_detach(void *arg)
+{
+    (void)arg;
+    g_self_detach_rc = pthread_detach(pthread_self());
+    return NULL;
+}
+
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
 static uint32_t g_zero;                   /* .bss: the kernel zeroes it */
 
@@ -1637,6 +1655,47 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         (void)close(pfd[1]);
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 25u, 0u, 0u);
+    }
+
+    /* Lesson 26: a detached thread. pthread_detach says nobody will
+     * collect the thread: it is reaped as it ends, so its pages go back
+     * then and pthread_join never finds it (ECHILD). The thread may
+     * detach itself. One bit per check, 62 when all pass. */
+    if (arg == 26u) {
+        uint32_t r = 0u;
+        pthread_t t;
+        uint32_t t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        if (pthread_create(&t, thread_mark, NULL) == 0 && pthread_detach(t) == 0) {
+            while (g_mark26 == 0u && hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u) - t0 < 20u) {
+                sched_yield();
+            }
+            if (g_mark26 == 1u) {
+                r += 2u;   /* it ran and ended */
+            }
+            errno = 0;
+            if (pthread_join(t, NULL) == -1 && errno == ECHILD) {
+                r += 4u;   /* nothing left to collect */
+            }
+        }
+        errno = 0;
+        if (pthread_detach(getpid()) == -1 && errno == EINVAL) {
+            r += 8u;   /* the process itself is not a thread */
+        }
+        errno = 0;
+        if (pthread_detach(7) == -1 && errno == ESRCH) {
+            r += 16u;  /* no such thread here */
+        }
+        if (pthread_create(&t, thread_self_detach, NULL) == 0) {
+            while (g_self_detach_rc == -100 && hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u) - t0 < 40u) {
+                sched_yield();
+            }
+            errno = 0;
+            if (g_self_detach_rc == 0 && pthread_join(t, NULL) == -1 && errno == ECHILD) {
+                r += 32u;  /* a thread detaches itself, and is gone */
+            }
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 26u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

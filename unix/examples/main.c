@@ -435,6 +435,11 @@ static void lesson_processes(void)
     k_proc_run(limited, &code, &faulted);
     k_proc_reap(limited);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)limited, code);
+    /* Lesson 26: a detached thread (unix/examples, arg 26). */
+    k_pid detached = k_proc_spawn(PROGRAM, 26u);
+    k_proc_run(detached, &code, &faulted);
+    k_proc_reap(detached);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)detached, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a
