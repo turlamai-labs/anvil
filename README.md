@@ -6,14 +6,18 @@ A two-profile teaching operating system that runs on real hardware: an RTOS
 for Cortex-M4 boards and a Unix-style kernel for Cortex-A7 boards, built from
 one tree with one hardware abstraction layer.
 
-**Status: RTOS milestone M3 complete, Unix milestone M1.** Both profiles
-build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU. The RTOS
-runs a fixed-priority pre-emptive scheduler with FPU-aware context
+**Status: RTOS milestone M4 complete, Unix milestone M9 complete.** Both
+profiles build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
+The RTOS runs a fixed-priority pre-emptive scheduler with FPU-aware context
 switches, counting semaphores, priority-inheriting mutexes, queues, event
 groups and fixed-size memory pools, and offers them under the FreeRTOS
 names through `compat/freertos` and under the AUTOSAR OS names through
-`compat/autosar`. No board is qualified yet; the first
-targets are STM32F4 (rtos) and i.MX6ULL (unix).
+`compat/autosar`. The Unix profile boots user programs from a ROM file
+system with processes (fork with copy on write, execve with arguments,
+waitpid), a round-robin scheduler with preemption, pipes, a writable RAM
+file system, `mmap`, `sbrk`, `select` and a small shell, reached through
+`compat/posix`. No board is qualified yet; the first targets are STM32F4
+(rtos) and i.MX6ULL (unix).
 
 ## First boot
 
@@ -42,7 +46,7 @@ hal/arm-m/   Cortex-M startup, SysTick, PendSV port
 hal/arm-a/   Cortex-A startup, exception stubs, GICv2, generic timer, MMU
 boards/      board drivers and linker scripts
 kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
-kernel/unix  kernel threads (cooperative round-robin), ELF loader, processes (fork/wait/exit/exec) with a round-robin scheduler (time slices, blocking wait, tick preemption), files (devices, VFS with directories, ROM fs); a writable fs (later milestones)
+kernel/unix  kernel threads, ELF loader, processes (fork with copy on write, execve, waitpid) with a round-robin scheduler (time slices, blocking wait, tick preemption), files (devices, VFS with directories, ROM fs, RAM fs, pipes), mmap, sbrk, select
 examples/    one lesson per file; the profile entry point lives here too
 compat/      FreeRTOS layer in FreeRTOS's header layout, AUTOSAR OS layer (one file per concept); POSIX layer (unistd, fcntl, pthread, sys/mman)
 lib/         freestanding string helpers

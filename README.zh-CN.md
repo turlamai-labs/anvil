@@ -6,10 +6,13 @@
 以及面向 Cortex-A7 开发板的 Unix 风格内核。两者来自同一棵源码树，共用一套硬件
 抽象层。
 
-**状态：RTOS 线里程碑 M3 完成，Unix 线 M1。** 两个 profile 均以
+**状态：RTOS 线里程碑 M4 完成，Unix 线 M9 完成。** 两个 profile 均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式
 调度器，上下文切换保存 FPU 帧，并提供计数信号量、优先级继承互斥、队列、事件组和
 固定大小内存池，还能通过 `compat/freertos` 以 FreeRTOS 的名字、通过 `compat/autosar` 以 AUTOSAR OS 的名字使用它们。
+Unix 线从 ROM 文件系统启动用户程序，有进程（写时复制的 fork、带参数的 execve、waitpid）、
+抢占式轮转调度器、管道、可写的 RAM 文件系统、`mmap`、`sbrk`、`select` 和一个小 shell，
+经 `compat/posix` 使用。
 尚未在任何开发板上验证；首批目标是 STM32F4（rtos）和 i.MX6ULL（unix）。
 
 ## 第一次启动
@@ -38,7 +41,7 @@ hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
 hal/arm-a/   Cortex-A 启动、异常桩、GICv2、通用定时器、MMU
 boards/      板级驱动与链接脚本
 kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
-kernel/unix  内核线程（协作式轮转）、ELF 加载器、进程（fork/wait/exit/exec）、文件（设备、VFS、ROM 文件系统）；后续里程碑：目录与可写文件系统
+kernel/unix  内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器（时间片、阻塞等待、tick 抢占）、文件（设备、VFS、ROM 与 RAM 文件系统、管道）、mmap、sbrk、select
 examples/    一课一个文件；两个 profile 的入口也在这里
 compat/      FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）、AUTOSAR OS 兼容层（一个概念一个文件）；POSIX 兼容层（unistd、fcntl、pthread、sys/mman）
 lib/         freestanding 字符串辅助函数
