@@ -30,7 +30,7 @@ cross-pin all of that for a one-person project.
 - Nothing under one track includes anything under the other; the layering
   check enforces it, so the shared boundary is a tested rule, not a
   convention.
-- The products are named Anvil RTOS and Bellows. "Unix" describes the
+- The products are named Anvil and Bellows. "Unix" describes the
   design of the second track and never appears in a product name.
 - Each track is distributed on its own as a source bundle
   (`racket tools/build.rkt dist <track>`), so a project that uses one

@@ -7,7 +7,7 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Changed
 
-- The tree is laid out by track: `rtos/` (Anvil RTOS) and `unix/`
+- The tree is laid out by track: `rtos/` (Anvil) and `unix/`
   (Bellows, the new name of the Unix-style kernel) each hold their
   kernel, compatibility layers, examples, board files and manual;
   `hal/`, `lib/`, `tools/` and `docs/` are shared. The layering check
@@ -20,7 +20,7 @@ All notable changes to Anvil are recorded here. The format is based on
 ### Added
 
 - `racket tools/build.rkt dist <track> --version X` packs one track into
-  a source bundle (`anvil-rtos-X.zip` or `bellows-X.zip`) with the HAL,
+  a source bundle (`anvil-X.zip` or `bellows-X.zip`) with the HAL,
   the library, the build tool, the shared manual chapters, `LICENSE` and
   a `MANIFEST.sha1`; only git-tracked files go in, so a project that
   uses one system never receives the other.

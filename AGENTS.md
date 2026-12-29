@@ -2,8 +2,8 @@
 
 ## Positioning
 
-A family of two operating systems for Arm boards, written to be read and
-meant to be production-shaped, not only taught from. Anvil RTOS (`rtos/`)
+Two operating systems for Arm boards, written to be read and
+meant to be production-shaped, not only taught from. Anvil (`rtos/`)
 is a fixed-priority pre-emptive RTOS for Cortex-M4 (STM32F4) exposed under
 the FreeRTOS and AUTOSAR OS names. Bellows (`unix/`) is a Unix-style
 kernel for Cortex-A7 (QEMU `virt`, then i.MX6ULL) with user mode, page
@@ -18,7 +18,7 @@ to teach one mechanism in the smallest code that runs on real hardware.
   context switch, MMU and user-mode interfaces (`hal.h`, `mmu.h`, `user.h`);
   no kernel code below it. `hal/arm-m/` and `hal/arm-a/` are the two ports.
 - `lib/` — freestanding string helpers.
-- `rtos/` — Anvil RTOS: `kernel/` (one file per primitive, no CPU code),
+- `rtos/` — Anvil: `kernel/` (one file per primitive, no CPU code),
   `compat/freertos` and `compat/autosar` (thin layers in the historical
   names), `examples/` (one lesson per file), `boards/stm32f4`, `docs/`.
 - `unix/` — Bellows: `kernel/` (threads, ELF loader, processes and
@@ -57,10 +57,12 @@ raco scribble --html --dest build/docs unix/docs/manual.scrbl
 - Author: Ji Ren (`turlamai`); source: `turlamai-labs/anvil`; license:
   MIT (see `LICENSE`). Package authorship, source and license rules:
   `tlai-product/references/policy.md` "身份与协议".
-- The product names are Anvil RTOS and Bellows; "Unix" describes the
+- The product names are Anvil and Bellows; "Unix" describes the
   second track's design and is never part of a product name (it is a
-  trademark of The Open Group). A dist archive is named after the product
-  (`anvil-rtos-X`, `bellows-X`), never after the profile (`unix`).
+  trademark of The Open Group). "Anvil" alone means the RTOS (the
+  repository carries its name); the pair is "Anvil and Bellows". A dist
+  archive is named after the product (`anvil-X`, `bellows-X`), never
+  after the profile (`unix`).
 - No dependency on Rivet, Glaze, Keel or any Racket package at run time;
   the build tool needs Racket, the Arm GNU Toolchain and `qemu-system-arm`.
 - Company projects never enter this repository (see the global AGENTS.md).

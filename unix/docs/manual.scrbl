@@ -5,7 +5,8 @@
 @author{Ji Ren}
 
 A Unix-style kernel for Cortex-A7 application processors, the second
-track of the Anvil family: kernel threads, page tables, user mode,
+of the two systems in this repository: kernel threads, page tables, user
+mode,
 system calls, ELF programs, pipes and a shell, each built on the one
 before it. The shared introduction, the kernel-versus-system chapter
 and the HAL reference are in @filepath{docs/common.scrbl}.
