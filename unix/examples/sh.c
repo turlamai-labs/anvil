@@ -33,6 +33,9 @@
  * foreground; a job in the background is collected later with
  * waitpid(-1, WNOHANG), which never blocks.
  *
+ * The commands of the shell itself: exit, cd, mkdir, rmdir, mv (rename)
+ * and ln (a second name for a file).
+ *
  * A line is at most LINE_MAX bytes, a command at most WORDS_MAX words,
  * a job at most CMDS_MAX programs, the environment at most ENV_MAX
  * strings of ENV_BYTES bytes each (a longer one is cut).
@@ -43,6 +46,7 @@
 #include <stdint.h>
 
 #include <fcntl.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -618,6 +622,20 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv, uint32_t 
         if (n == 1 && first[1] != NULL && word_is(first[0], "rmdir")) {
             if (rmdir(first[1]) != 0) {
                 say("sh: directory not removed\n");
+            }
+            continue;
+        }
+        /* mv and ln are two names for one file, or one name moved: the
+         * file system's rename and link. */
+        if (n == 1 && first[1] != NULL && first[2] != NULL && word_is(first[0], "mv")) {
+            if (rename(first[1], first[2]) != 0) {
+                say("sh: not moved\n");
+            }
+            continue;
+        }
+        if (n == 1 && first[1] != NULL && first[2] != NULL && word_is(first[0], "ln")) {
+            if (link(first[1], first[2]) != 0) {
+                say("sh: not linked\n");
             }
             continue;
         }

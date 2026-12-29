@@ -120,6 +120,11 @@ void k_file_exit(k_pid pid);
 int k_file_mkdir(const char *path, const char *cwd);
 int k_file_chdir(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u]);
 int k_file_unlink(const char *path, const char *cwd, bool directory);
+/* rename: moves the entry at `from` to `to` (k_vfs_rename); -1 as well
+ * when `to` names a file a descriptor still holds, which would be
+ * removed under it (the same reason as unlink). What `from` names may
+ * be open: it keeps its inode. */
+int k_file_rename(const char *from, const char *to, const char *cwd);
 
 /* What a path names: *kind is the vnode's kind (k_vfs.h: a device, a
  * file or a directory) and *size a file's bytes (0 for anything else).

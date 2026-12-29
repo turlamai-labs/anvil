@@ -42,6 +42,7 @@ static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t 
 static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
 static int ramfs_truncate(k_vnode *file);
 static bool ramfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
+static bool ramfs_rename(const char *from, const char *to);
 
 static struct k_ramfs_node *node_of(const k_vnode *v)
 {
@@ -270,6 +271,69 @@ static bool ramfs_remove(const char *path, bool directory)
     return true;
 }
 
+/* Moves an entry: the node keeps its pages (and what open descriptors
+ * hold), and gets a new parent and name. What `to` names is removed
+ * first, by the rules of remove (a directory is replaced by an empty
+ * directory alone). */
+static bool ramfs_rename(const char *from, const char *to)
+{
+    const char *flast;
+    const char *tlast;
+    size_t flen;
+    size_t tlen;
+    struct k_ramfs_node *fdir = parent_of(from, &flast, &flen);
+    struct k_ramfs_node *tdir = parent_of(to, &tlast, &tlen);
+    if (fdir == NULL || tdir == NULL || tlen == 0u || tlen > K_VFS_NAME_MAX ||
+        (tlen == 1u && tlast[0] == '.') || (tlen == 2u && tlast[0] == '.' && tlast[1] == '.')) {
+        return false;
+    }
+    struct k_ramfs_node *n = child_of(fdir, flast, flen);
+    if (n == NULL) {
+        return false;
+    }
+    if (n->dir) {
+        /* A directory does not go into itself: the directory of `to`
+         * must not be `n` or below it. */
+        for (const struct k_ramfs_node *d = tdir;; d = &s_nodes[d->parent]) {
+            if (d == n) {
+                return false;
+            }
+            if (d == &s_nodes[RAMFS_ROOT]) {
+                break;
+            }
+        }
+    }
+    struct k_ramfs_node *t = child_of(tdir, tlast, tlen);
+    if (t == n) {
+        return true;
+    }
+    if (t != NULL) {
+        if (t->dir != n->dir) {
+            return false;
+        }
+        if (t->dir) {
+            uint16_t parent = (uint16_t)(t - s_nodes);
+            for (uint32_t e = 1u; e < K_RAMFS_NODES; e++) {
+                if (s_nodes[e].used && s_nodes[e].parent == parent) {
+                    return false;   /* not empty */
+                }
+            }
+        } else {
+            for (uint32_t i = 0u; i < K_RAMFS_MAX_PAGES; i++) {
+                if (t->pages[i] != 0u) {
+                    (void)k_page_release(t->pages[i]);
+                }
+            }
+        }
+        memset(t, 0, sizeof(*t));
+    }
+    n->parent = (uint16_t)(tdir - s_nodes);
+    size_t copy = tlen < K_VFS_NAME_MAX ? tlen : K_VFS_NAME_MAX;
+    memcpy(n->name, tlast, copy);
+    n->name[copy] = '\0';
+    return true;
+}
+
 static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n)
 {
     struct k_ramfs_node *f = node_of(file);
@@ -363,5 +427,6 @@ void k_ramfs_mount(void)
     s_nodes[RAMFS_ROOT].dir = true;
     s_nodes[RAMFS_ROOT].parent = RAMFS_ROOT;
     strcpy(s_nodes[RAMFS_ROOT].name, K_RAMFS_MOUNT);
-    k_vfs_mount(K_RAMFS_MOUNT, ramfs_lookup, ramfs_create, ramfs_mkdir, ramfs_remove);
+    k_vfs_mount(K_RAMFS_MOUNT, ramfs_lookup, ramfs_create, ramfs_mkdir, ramfs_remove, NULL,
+                ramfs_rename);
 }

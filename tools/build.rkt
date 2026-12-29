@@ -233,7 +233,8 @@
              "user reports 21"
              "[unix  ] proc 1 (env): exec"
              "HOME=/disk"
-             "LESSON=18")))
+             "LESSON=18"
+             "user reports 1023")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 

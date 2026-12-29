@@ -204,3 +204,11 @@ static inline int rmdir(const char *path)
 {
     return (int)hal_user_syscall(K_SYS_RMDIR, (uint32_t)path, 0u, 0u);
 }
+
+/* link: a second name for a file, in the same file system (the disk file
+ * system counts the names of an inode; a file is gone when the last one
+ * goes). -1 when the file system has no links or the name is taken. */
+static inline int link(const char *existing, const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_LINK, (uint32_t)existing, (uint32_t)path, 0u);
+}

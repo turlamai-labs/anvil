@@ -961,6 +961,19 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         *result = (rc == 0) ? 0u : (uint32_t)-1;
         return true;
     }
+    case K_SYS_RENAME:
+    case K_SYS_LINK: {
+        char path[K_VFS_PATH_MAX + 1u];
+        char path2[K_VFS_PATH_MAX + 1u];
+        if (!cur || !k_user_str(path, a0, sizeof(path)) || !k_user_str(path2, a1, sizeof(path2))) {
+            *result = (uint32_t)-1;
+            return true;
+        }
+        int rc = (nr == K_SYS_RENAME) ? k_file_rename(path, path2, cur->cwd)
+                                      : (k_vfs_link(path, path2, cur->cwd) ? 0 : -1);
+        *result = (rc == 0) ? 0u : (uint32_t)-1;
+        return true;
+    }
     case K_SYS_STAT: {
         char path[K_VFS_PATH_MAX + 1u];
         if (!cur || !k_user_str(path, a0, sizeof(path))) {

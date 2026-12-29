@@ -162,6 +162,15 @@ int k_file_unlink(const char *path, const char *cwd, bool directory)
     return k_vfs_remove(path, cwd, directory) ? 0 : -1;
 }
 
+int k_file_rename(const char *from, const char *to, const char *cwd)
+{
+    k_vnode v;
+    if (k_vfs_lookup(to, cwd, &v) && v.kind == K_VNODE_FILE && file_is_open(&v)) {
+        return -1;
+    }
+    return k_vfs_rename(from, to, cwd) ? 0 : -1;
+}
+
 int k_file_dup(k_pid pid, int fd)
 {
     struct k_file *f = desc_get(pid, fd);
