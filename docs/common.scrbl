@@ -171,5 +171,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   directory listing, @tt{ls} and a heap over @tt{sbrk}. M15: a disk over
   virtio-blk, the block layer and @tt{lseek}. M16: a file system on the
   disk, its format written by the build tool and read by the kernel.
-  M17: a program on the disk, loaded through the vnode.}
+  M17: a program on the disk, loaded through the vnode. M18: the
+  environment, carried by execve and kept by the shell.}
 ]

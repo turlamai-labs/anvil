@@ -1037,6 +1037,44 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 17u, 0u, 0u);
     }
 
+    /* The environment: a NULL-ended array of "NAME=value" strings that
+     * execve copies onto the new program's stack, where it starts with
+     * the array's address in r2 and keeps it in environ (unistd.h). Here
+     * the lesson checks its own environ first (1: getenv finds a name,
+     * 20: a name that is not set gives NULL), then execs /bin/env, which
+     * writes what it was given: the two lines are in the test's log. */
+    if (arg == 18u) {
+        static char e0[] = "HOME=/disk";
+        static char e1[] = "LESSON=18";
+        static char *envp[3];
+        static char arg0[] = "env";
+        static char *argv[2];
+        static const char home[] = "HOME";
+        static const char missing[] = "NOT_SET";
+        uint32_t r = 0u;
+        envp[0] = e0;
+        envp[1] = e1;
+        envp[2] = NULL;
+        environ = envp;   /* the same array is this program's environment */
+        const char *v = getenv(home);
+        if (v != NULL && v[0] == '/' && v[1] == 'd') {
+            r += 1u;
+        }
+        if (getenv(missing) == NULL) {
+            r += 20u;
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        int con = open(g_console, O_WRONLY);
+        dup2(con, 1);
+        argv[0] = arg0;
+        argv[1] = NULL;
+        execve("/bin/env", argv, envp);
+        /* Only reached when the exec failed. */
+        write(con, "exec of /bin/env failed\n", 24);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, 18u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

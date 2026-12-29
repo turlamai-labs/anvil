@@ -62,10 +62,12 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
 /* exec: replaces the calling process with the file at the path (a0),
  * which starts with a1 in r0. Never returns to the caller on success. */
 #define K_SYS_EXEC 13u
-/* exec with arguments: a0 is the path, a1 a user address holding the
- * argument strings' addresses, one more than the arguments and ending
- * with a NULL; the new program starts with the count in r0 and the
- * address of the array on its stack in r1 (k_proc_execve). */
+/* exec with arguments and an environment: a0 is the path, a1 a user
+ * address holding the argument strings' addresses and a2 one holding the
+ * environment's, each one more than its strings and ending with a NULL
+ * (0 for none); the new program starts with the count in r0 and the
+ * address of its array on its stack in r1, the address of the
+ * environment's array in r2 (k_proc_execve). */
 #define K_SYS_EXECVE 29u
 /* waitpid: a0 is the child's id or K_PID_ANY (any child of the
  * caller), a1 a user address to write the exit code to (0 for none);
@@ -77,6 +79,8 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * cut); the array and the strings live on the new program's stack. */
 #define K_PROC_ARG_MAX 8u
 #define K_PROC_ARG_BYTES 64u
+/* At most this many environment strings, of the same length. */
+#define K_PROC_ENV_MAX 8u
 /* sbrk: a0 is a signed increment of the program's break; returns the
  * break before the change, or -1 when the pages cannot be had. */
 #define K_SYS_SBRK 32u
@@ -241,12 +245,14 @@ void k_proc_wake(k_pid pid);
  * loadable ELF. */
 int k_proc_exec(const char *path, uint32_t arg);
 
-/* exec with arguments: the file at `path` replaces the running process's
- * program, and the strings whose user addresses the NULL-ended array at
- * the user address `argv` holds are copied onto the new program's stack;
- * it starts with their count in r0 and the address of the array (on its
- * stack) in r1. The same never-returns / -1 contract as k_proc_exec. */
-int k_proc_execve(const char *path, uint32_t argv);
+/* exec with arguments and an environment: the file at `path` replaces the
+ * running process's program; the strings whose user addresses the
+ * NULL-ended array at the user address `argv` holds are copied onto the
+ * new program's stack, and so are those of `envp` (0 for none); it starts
+ * with the arguments' count in r0, the address of their array (on its
+ * stack) in r1 and the address of the environment's array in r2. The same
+ * never-returns / -1 contract as k_proc_exec. */
+int k_proc_execve(const char *path, uint32_t argv, uint32_t envp);
 
 /* The program's break: the end of its data, where sbrk's memory starts.
  * Moves it by `delta` bytes (either way; pages are mapped or given back

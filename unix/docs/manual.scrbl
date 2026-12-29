@@ -1310,9 +1310,65 @@ from the disk
   same loader serve a ROM image, a RAM file system and a disk.}
  @item{@bold{What is not here yet.} No page of a program is shared
   between processes or kept from a second run (a text page is a copy,
-  not a mapping of the file); the shell finds programs in @tt{/bin}
-  alone, so @tt{echo} without a path is still the one in the ROM image;
-  a program is read a buffer at a time, with no read-ahead.}
+  not a mapping of the file); a program is read a buffer at a time, with
+  no read-ahead. The shell's search for programs is in
+  @secref["guide-unix-env"].}
+]
+
+@section[#:tag "guide-unix-env"]{Bellows: the environment}
+
+A program knew its name and its arguments and nothing else about who
+asked for it. Unix gives a program one more thing, the @emph{environment}:
+an array of strings @tt{NAME=value}, ending in a NULL, which the shell
+keeps and hands to every program it starts. The kernel does not look
+inside the strings; it carries them, and that is the whole of the
+mechanism.
+
+@bold{Three arrays on the stack.} @racket[k_proc_execve] reads the
+strings whose addresses the caller's @racket[argv] and @racket[envp]
+arrays hold out of the old image, before the table is released, into
+kernel memory (@racket[strings_in], up to @racket[K_PROC_ARG_MAX] and
+@racket[K_PROC_ENV_MAX] strings of @racket[K_PROC_ARG_BYTES] bytes). It
+writes them onto the new stack, each array under its strings
+(@racket[strings_on_stack]), and starts the program with the count in
+r0, the arguments' array in r1 and the environment's in r2. A program
+keeps r2 in @racket[environ] (@tt{unistd.h}): there is no C runtime here
+to do it, so @racket[user_main] does. @racket[getenv] walks that array
+and returns the text after the @tt{=}; @racket[execv] is
+@racket[execve] with the program's own environment.
+
+@bold{The shell keeps one.} @filepath{unix/examples/sh.c} has a table
+of @racket[ENV_MAX] strings, rebuilt into the array it passes to every
+@racket[execve]. A command of the form @tt{NAME=value} (with or without
+@tt{export}) sets one; a @tt{$NAME} in a line is replaced by its value
+before the line is cut into words; and a program with no @tt{/} in its
+name is looked up in every directory of @tt{PATH} (the first one that
+holds a regular file of that name wins; @tt{/bin:/disk} when
+@tt{PATH} is not set), so @tt{echo} finds a copy on the disk.
+
+The eighteenth program (@filepath{unix/examples/user_hello.c}) makes
+an environment of two strings, keeps it in @racket[environ] (1:
+@racket[getenv] finds @tt{HOME}, 20: a name that is not set gives
+NULL),
+then execs @tt{/bin/env}, a program that writes what it was given:
+
+@verbatim{
+[unix  ] user reports 21
+[unix  ] proc 1 (env): exec 4480 bytes from /bin/env with 1 arguments
+HOME=/disk
+LESSON=18
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} The environment is a
+  convention between programs, carried by the kernel as opaque strings
+  on the stack, next to the arguments. Nothing in the kernel knows
+  @tt{PATH}; the shell does.}
+ @item{@bold{What is not here yet.} A name set before a program
+  (@tt{NAME=value prog}) is the shell's, not that job's alone;
+  @tt{$NAME} is expanded inside quotes too; there is no @tt{unset},
+  @tt{set} or @tt{export -n}; @racket[environ] is what the program was
+  given, not what it has set since (there is no @racket[setenv]).}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
@@ -1807,7 +1863,8 @@ scheduler takes the CPU away at the next tick; 2.}
 @defthing[K_PID_ANY uint32?]{All ones: @tt{waitpid} for any child of
 the caller.}
 @defthing[K_PROC_ARG_MAX uint32?]{Strings @tt{execve} passes to the new
-program: 8, each up to @racket[K_PROC_ARG_BYTES] (64) bytes.}
+program: 8 arguments and @racket[K_PROC_ENV_MAX] (8) environment strings,
+each up to @racket[K_PROC_ARG_BYTES] (64) bytes.}
 
 @defproc[(k_proc_spawn [path string?] [arg exact-nonnegative-integer?]) pid?]{Loads
 the ELF file at @racket[path] (through @racket[k_vfs_lookup]) as a new
@@ -1822,14 +1879,18 @@ it, and suspends the process; the scheduler runs the new program at the
 process's next turn, with its open files kept; never returns then.
 Returns -1, the program going on, when the path is not a loadable ELF.}
 
-@defproc[(k_proc_execve [path string?] [argv exact-nonnegative-integer?]) exact-integer?]{The
-same with an argument vector: @racket[argv] is a user address of an
-array of user addresses of NUL-terminated strings ending in a NULL
-pointer (up to @racket[K_PROC_ARG_MAX] of @racket[K_PROC_ARG_BYTES]
-bytes, the rest dropped). The strings are copied into kernel memory
-before the old table is released and written onto the new program's
-stack, the array under them; the program starts with the count in r0
-and the array's address in r1. -1 as for @racket[k_proc_exec].}
+@defproc[(k_proc_execve [path string?] [argv exact-nonnegative-integer?] [envp exact-nonnegative-integer?]) exact-integer?]{The
+same with an argument vector and an environment: @racket[argv] and
+@racket[envp] are user addresses of arrays of user addresses of
+NUL-terminated strings ending in a NULL pointer (up to
+@racket[K_PROC_ARG_MAX] and @racket[K_PROC_ENV_MAX] strings of
+@racket[K_PROC_ARG_BYTES] bytes, the rest dropped; @racket[envp] may be
+0 for none). The strings are copied into kernel memory before the old
+table is released and written onto the new program's stack, each array
+under its strings, the environment's above the arguments'; the program
+starts with the count in r0, the arguments' array in r1 and the
+environment's in r2. -1 as for @racket[k_proc_exec].
+(@secref["guide-unix-env"])}
 
 @defproc[(k_proc_sbrk [delta exact-integer?]) exact-integer?]{Moves the
 end of the running process's data by @racket[delta] bytes: pages are
@@ -2138,8 +2199,10 @@ same file has @racket[read], @racket[write], @racket[close],
 @racket[dup], @racket[dup2], @racket[pipe], @racket[fork],
 @racket[waitpid] (a pid, or -1 for any child; the code goes to the
 second argument; the third is @racket[WNOHANG]: return 0 when no child
-has ended, -1 when there is none), @racket[getpid], @racket[_exit],
-@racket[execv] (a program and its argument vector) and @racket[sleep]
+has ended, -1 when there is none), @racket[getpid], @racket[_exit], @racket[execv] (a program and its
+argument vector), @racket[execve] (the same and an environment),
+@racket[environ] (the array the program started with, r2) and
+@racket[getenv] (@secref["guide-unix-env"])} and @racket[sleep]
 (seconds, rounded to whole ticks); @racket[sbrk] moves the end of the
 data and returns the old end.}
 @defproc[(select [nfds exact-nonnegative-integer?] [readfds (or/c false/c fd-set?)] [writefds (or/c false/c fd-set?)]) exact-integer?]{@tt{sys/select.h};

@@ -7,6 +7,16 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 18: the environment. `execve` takes an environment
+  as well as an argument vector (`k_proc_execve` reads both out of the old
+  image and writes them onto the new stack; the program starts with the
+  environment's array in r2); `unistd.h` has `environ`, `getenv` and
+  `execve`, and `execv` passes the program's own environment. The shell
+  keeps a table of names (`NAME=value`, with or without `export`), expands
+  `$NAME` before cutting a line, and looks a program without a `/` up in
+  every directory of `PATH` (`/bin:/disk` when not set). `/bin/env` writes
+  what it was given. The eighteenth lesson; guide chapter.
+
 - Bellows milestone 17: a program on the disk. The ELF loader reads a
   program through a vnode (`k_elf_load_file`, `k_elf_check_file`: the
   headers through a reader into one page, every segment handed its place

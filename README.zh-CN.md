@@ -14,7 +14,7 @@
 就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。仓库用的是第一个
 系统的名字：单说「Anvil」指 RTOS，「Anvil 和 Bellows」指两者。
 
-**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M17 完成。** 两条线均以
+**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M18 完成。** 两条线均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
 首批目标是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。
 
@@ -67,7 +67,7 @@ unix/            Bellows
   kernel/          内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器、
                    文件（设备、VFS、ROM 与 RAM 文件系统、管道）、mmap、sbrk、select、signal、mkdir
   compat/          POSIX 兼容层（unistd、fcntl、pthread、sys/mman、sys/select、signal、sys/stat）
-  examples/        课例程序、shell、echo、cat 与 ls
+  examples/        课例程序、shell、echo、cat、ls 与 env
   boards/          virt 板级驱动与链接脚本
   docs/            Bellows 手册
 ```
@@ -111,7 +111,7 @@ racket tools/build.rkt dist unix --version 0.1.0
 | unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004）；用户页表通过 HAL 池里的二级页表映射 4 KB 页（`HAL_MMU_L2_TABLES`） | 无大页、无 ASID（切进程即刷 TLB） |
 | unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无写时复制（M8） |
 | unix ELF | 程序是独立于内核构建的 ELF 文件（`unix/boards/virt/user.ld`）；`k_elf_load` 解析，内核逐页映射并拷入（`k_page`） | 无动态链接 |
-| unix 进程 | 最多 8 个进程，各自有地址空间；fork（写时复制：共享页只读，首次写入只拷那一 4 KB 页）、wait、exit，父进程回收僵尸进程，`waitpid` 等任意子进程，`execve` 带参数向量从文件换程序，ROM 镜像就地装入，RAM 或磁盘上的文件经 vnode 读入；sleep 若干 tick、mmap 匿名零页、sbrk 按需映射页、线程即共享一个地址空间的进程（`k_space`）、管道即文件 vnode（`k_pipe`：读空管道会阻塞，直到有写入或最后一个写端关闭——即文件结束；无人读时写入被拒绝）、dup、dup2、对一组描述符的 `select`、shell（`/bin/sh` 运行 `/bin/echo` 与 `/bin/cat`：支持引号、`<`、`>`、最多三个程序之间的 `|`、`&`，内建 `exit`、`cd`、`mkdir`、`rmdir`；`waitpid` 带 `WNOHANG` 回收后台任务）、`stat`（类型与大小）、`opendir`/`readdir`/`closedir`、`/bin/ls`、基于 `sbrk` 的 `malloc`/`free`/`calloc`/`realloc`、对打开文件或磁盘的 `lseek`（`SEEK_SET`、`SEEK_CUR`、`SEEK_END`）；每页记录映射它的表数（`k_page.c`） | 无优先级、无文件映射、无互斥锁（两个线程从不同时运行）、shell 无变量、无通配符、无 `>>`，也不报告后台任务结束，`ls` 不排序、无长格式，空闲块不合并 |
+| unix 进程 | 最多 8 个进程，各自有地址空间；fork（写时复制：共享页只读，首次写入只拷那一 4 KB 页）、wait、exit，父进程回收僵尸进程，`waitpid` 等任意子进程，`execve` 带参数向量和环境从文件换程序（`environ`、`getenv`），ROM 镜像就地装入，RAM 或磁盘上的文件经 vnode 读入；sleep 若干 tick、mmap 匿名零页、sbrk 按需映射页、线程即共享一个地址空间的进程（`k_space`）、管道即文件 vnode（`k_pipe`：读空管道会阻塞，直到有写入或最后一个写端关闭——即文件结束；无人读时写入被拒绝）、dup、dup2、对一组描述符的 `select`、shell（`/bin/sh` 运行 `/bin/echo`、`/bin/cat` 与 `/bin/env`：支持引号、`<`、`>`、最多三个程序之间的 `|`、`&`，内建 `exit`、`cd`、`mkdir`、`rmdir`、`NAME=value`（可带 `export`）与 `$NAME`，不带 `/` 的程序在 `PATH` 的每个目录里找；`waitpid` 带 `WNOHANG` 回收后台任务）、`stat`（类型与大小）、`opendir`/`readdir`/`closedir`、`/bin/ls`、基于 `sbrk` 的 `malloc`/`free`/`calloc`/`realloc`、对打开文件或磁盘的 `lseek`（`SEEK_SET`、`SEEK_CUR`、`SEEK_END`）；每页记录映射它的表数（`k_page.c`） | 无优先级、无文件映射、无互斥锁（两个线程从不同时运行）、shell 除环境外无变量（无 `unset`，程序前设置的名字归 shell），无通配符、无 `>>`，也不报告后台任务结束，`ls` 不排序、无长格式，空闲块不合并 |
 | unix posix | `unix/compat/posix`：`unistd.h`、`fcntl.h`、`pthread.h`、`sys/mman.h`、`sys/select.h`、`signal.h`、`sys/stat.h`，全部是包在系统调用上的 static inline（open、read、write、lseek、close、dup、dup2、pipe、fork、waitpid、getpid、execv、sbrk、sleep、mmap、select、pthread_create/join/exit、signal、raise、kill、alarm、sigprocmask、mkdir、chdir、unlink、rmdir、`opendir`/`readdir`/`closedir`、`stat`、`malloc`/`free`/`calloc`/`realloc`） | 无 errno、无分离线程、`select` 无超时、无 `sigaction` 结构体、`stat` 无 inode、属主、时间与权限 |
 | unix 信号 | 十个信号沿用 POSIX 编号（`K_SIG_*`），每个进程一个 pending 字和一个阻塞字，切入进程时或系统调用返回时投递（`signal_take`），handler 以 r0 带信号号进入、经用户态 trampoline（`K_SYS_SIGRETURN`）恢复保存的寄存器，默认或忽略两种处置，`kill` 单个进程或其余全部进程，`sigprocmask`，以秒计的 `alarm` 由 tick 或 tickless 唤醒投递，`SIGKILL` 立即结束阻塞中的进程，向无人读的管道写入会发出 `SIGPIPE`，handler 随 fork 继承、被 exec 重置 | handler 不嵌套（运行期间其余信号全部阻塞）、无 `EINTR`（带 handler 的信号不打断阻塞调用）、被 kill 的父进程留下的孤儿仍是僵尸 |
 | unix 调度 | 在 RUNNING 进程间轮转的调度循环（`k_proc_run`），进程可主动让出，或在 wait 等待仍在运行的子进程时阻塞（`K_SYS_YIELD`、`K_SYS_WAIT`，状态 BLOCKED），tick 中断在两个 tick 后抢占（`hal_user_preempt`），tick 计数可作系统调用读取（`K_SYS_TICKS`） | 无优先级、无 sleep、无定时唤醒（M8） |
