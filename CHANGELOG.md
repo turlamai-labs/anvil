@@ -7,6 +7,25 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 20: a file in memory. `mmap` of a descriptor
+  (`K_SYS_MMAPFILE`) keeps a record of the mapping in the address
+  space (a copy of the vnode, the range, the offset, shared or private;
+  four per space) and maps nothing until the page is touched: the fault
+  handler reads the page through the vnode and maps it. A private
+  mapping is read-only and copies on write; a shared mapping is written
+  back to the file page by page at `munmap` (`K_SYS_MUNMAP`) and when
+  the space is released, within what the file had when it was mapped.
+  `sys/mman.h` takes the POSIX form (`MAP_SHARED`, `MAP_PRIVATE`,
+  `MAP_ANONYMOUS`, `MAP_FAILED`, `munmap`). fork copies the space's
+  break, next mapping address and mapping records. The twentieth
+  lesson; guide chapter.
+
+- `tools/build.rkt test` matches the expected lines in order: a
+  lesson's report that repeats an earlier lesson's value no longer
+  passes for it. The nineteenth lesson's two checks that read through a
+  descriptor opened before a removal or a rename (both refused by the
+  kernel) open it after; the lesson reports 1023 as its text says.
+
 - Bellows milestone 19: names of a file. `link` makes a second
   directory entry for an inode of the disk file system and counts it;
   the file's blocks go back when the last name does. `rename` moves an

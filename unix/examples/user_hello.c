@@ -282,7 +282,7 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         write(out, "pipe: ", 6u);
         write(out, buf, (size_t)got);
         write(out, "\n", 1u);
-        volatile uint32_t *heap = mmap(NULL, 8192u);
+        volatile uint32_t *heap = mmap(NULL, 8192u, 0, MAP_ANONYMOUS, -1, 0);
         heap[2047] = 0x5a5au;
         pthread_t t1 = 0, t2 = 0;
         pthread_create(&t1, thread_body, NULL);
@@ -1115,9 +1115,12 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(fd);
         /* The descriptor is open across the rename. */
         int kept = open(a, O_RDONLY);
-        if (rename(a, b) == 0 && open(a, O_RDONLY) < 0 && open(b, O_RDONLY) >= 0) {
+        int moved = rename(a, b);
+        int probe = open(b, O_RDONLY);
+        if (moved == 0 && open(a, O_RDONLY) < 0 && probe >= 0) {
             r += 1u;
         }
+        close(probe);
         if (read(kept, buf, 5u) == 5 && same(buf, text, 5u)) {
             r += 2u;
         }
@@ -1133,11 +1136,16 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
             r += 8u;   /* refused: a descriptor holds a name of the file */
         }
         close(via_c);
-        int chk = open(c, O_RDONLY);
-        if (unlink(b) == 0 && read(chk, buf, 5u) == 5 && same(buf, text, 5u)) {
-            r += 16u;
+        /* The last name goes only when no descriptor holds the file:
+         * the check reads through a descriptor opened after the
+         * removal, which finds the file through its other name. */
+        if (unlink(b) == 0) {
+            int chk = open(c, O_RDONLY);
+            if (read(chk, buf, 5u) == 5 && same(buf, text, 5u)) {
+                r += 16u;
+            }
+            close(chk);
         }
-        close(chk);
         int over = open(d, O_WRONLY | O_CREAT | O_TRUNC);
         (void)write(over, "x", 1u);
         close(over);
@@ -1146,23 +1154,98 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
             r += 32u;   /* refused: what the new name names is open */
         }
         close(held);
-        int after = open(d, O_RDONLY);
-        if (rename(c, d) == 0 && read(after, buf, 5u) == 5 && same(buf, text, 5u) &&
-            open(c, O_RDONLY) < 0) {
-            r += 64u;
+        if (rename(c, d) == 0 && open(c, O_RDONLY) < 0) {
+            int after = open(d, O_RDONLY);
+            if (read(after, buf, 5u) == 5 && same(buf, text, 5u)) {
+                r += 64u;
+            }
+            close(after);
         }
-        close(after);
         if (mkdir(dir) == 0 && rename(dir, inside) != 0) {
             r += 128u;
         }
-        if (rename(d, other) != 0 && open(d, O_RDONLY) >= 0) {
+        probe = open(d, O_RDONLY);
+        if (rename(d, other) != 0 && probe >= 0) {
             r += 256u;
         }
+        close(probe);
         if (link(dir, c) != 0) {
             r += 512u;
         }
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 19u, 0u, 0u);
+    }
+
+    /* Lesson 20: a file in memory. The ten bytes of a file are mapped
+     * shared, read through the mapping, changed through it, and the
+     * change is in the file after munmap (written back page by page). A
+     * private mapping's change stays in the process. A page past the
+     * end of the file reads as zero. The mapping names the file, not
+     * the descriptor: the pages are touched after the descriptor is
+     * closed. A space holds four mappings (K_SPACE_FMAPS): the fifth is
+     * refused, and is accepted after one is unmapped. An offset that is
+     * not a multiple of the page size is refused. One bit per check,
+     * 255 when all pass. */
+    if (arg == 20u) {
+        static const char path[] = "/disk/mapped20";
+        static const char text[] = "0123456789";
+        static char buf[16];
+        uint32_t r = 0u;
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+        (void)write(fd, text, 10u);
+        close(fd);
+        fd = open(path, O_RDWR);
+        volatile char *shared = mmap(NULL, 4096u, 0, MAP_SHARED, fd, 0);
+        if (shared != MAP_FAILED && shared[0] == '0' && shared[9] == '9') {
+            r += 1u;
+        }
+        shared[0] = 'X';
+        (void)munmap((void *)shared, 4096u);
+        if (lseek(fd, 0, 0) == 0 && read(fd, buf, 10u) == 10 && buf[0] == 'X' && buf[1] == '1' && buf[9] == '9') {
+            r += 2u;
+        }
+        volatile char *priv = mmap(NULL, 4096u, 0, MAP_PRIVATE, fd, 0);
+        priv[1] = 'Y';
+        (void)munmap((void *)priv, 4096u);
+        if (lseek(fd, 0, 0) == 0 && read(fd, buf, 10u) == 10 && buf[1] == '1') {
+            r += 4u;
+        }
+        volatile char *tail = mmap(NULL, 8192u, 0, MAP_SHARED, fd, 0);
+        if (tail != MAP_FAILED && tail[4096] == 0 && tail[8191] == 0) {
+            r += 8u;
+        }
+        (void)munmap((void *)tail, 8192u);
+        /* The descriptor goes before the pages are touched: the mapping
+         * keeps the file's own identity, not the open descriptor. */
+        volatile char *late = mmap(NULL, 4096u, 0, MAP_SHARED, fd, 0);
+        close(fd);
+        late[2] = 'Z';
+        (void)munmap((void *)late, 4096u);
+        fd = open(path, O_RDONLY);
+        if (lseek(fd, 0, 0) == 0 && read(fd, buf, 10u) == 10 && buf[2] == 'Z') {
+            r += 16u;
+        }
+        close(fd);
+        if (mmap(NULL, 4096u, 0, MAP_SHARED, 0, 1) == MAP_FAILED) {
+            r += 128u;   /* the offset is not a multiple of the page size */
+        }
+        fd = open(path, O_RDONLY);
+        void *four[4];
+        unsigned made = 0u;
+        for (unsigned i = 0u; i < 4u; i++) {
+            four[i] = mmap(NULL, 4096u, 0, MAP_PRIVATE, fd, 0);
+            if (four[i] != MAP_FAILED) {
+                made++;
+            }
+        }
+        if (made == 4u && mmap(NULL, 4096u, 0, MAP_PRIVATE, fd, 0) == MAP_FAILED) {
+            r += 32u;   /* the fifth: the space has four mapping records */
+        }
+        if (munmap(four[2], 4096u) == 0 && mmap(NULL, 4096u, 0, MAP_PRIVATE, fd, 0) != MAP_FAILED) {
+            r += 64u;
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 20u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

@@ -102,6 +102,11 @@ int k_file_lseek(k_pid pid, int fd, int32_t offset, uint32_t whence, uint32_t *p
  * Returns 0, or -1 on a bad descriptor. */
 int k_file_close(k_pid pid, int fd);
 
+/* Copies the vnode of the descriptor into *out; false on a bad
+ * descriptor. The copy is what a mapping of the file keeps (k_proc.c):
+ * it names the file for as long as the mapping does, open or not. */
+bool k_file_vnode(k_pid pid, int fd, k_vnode *out);
+
 /* Makes the child's descriptors the parent's, sharing the descriptions. */
 void k_file_fork(k_pid parent, k_pid child);
 

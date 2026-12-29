@@ -1310,7 +1310,9 @@ from the disk
   same loader serve a ROM image, a RAM file system and a disk.}
  @item{@bold{What is not here yet.} No page of a program is shared
   between processes or kept from a second run (a text page is a copy,
-  not a mapping of the file); a program is read a buffer at a time, with
+  not a mapping of the file; a program could be loaded the way
+  @secref["guide-unix-mmap-file"] maps a file, with the pages read at
+  the fault); a program is read a buffer at a time, with
   no read-ahead. The shell's search for programs is in
   @secref["guide-unix-env"].}
 ]
@@ -1430,6 +1432,84 @@ refusals; one bit per check:
   (@racket[unlink] refuses it, and @racket[k_file_rename] refuses a
   rename whose new name is an open file), because Bellows has no
   ``unlinked but open'' file: an inode is given back at once.}
+]
+
+@section[#:tag "guide-unix-mmap-file"]{Bellows: a file in memory}
+
+@tt{mmap} of a file is the one call that makes the address space and the
+file system meet: a range of the program's addresses is the file's bytes,
+and a store through the pointer is a write to the file. Milestone 20
+adds it to Bellows with the two mappings POSIX has, and without the one
+thing every production system puts between them.
+
+@bold{The record, not the pages.} A mapping is a record in the address
+space (@racket[k_space], four of them, @racket[K_SPACE_FMAPS]): a copy of
+the file's vnode, where the pages go, how many, which byte of the file
+is the first, and whether it is shared. The system call
+(@racket[K_SYS_MMAPFILE]) reserves the range and maps nothing. A page is
+mapped at its first touch: the fault handler finds the record
+(@racket[fmap_at]), reads that page of the file through the vnode into a
+new page (@racket[fmap_fill]), and maps it. So a program that maps a
+large file and reads ten bytes pays for one page, and the kernel never
+copies what the program does not touch.
+
+@bold{Private and shared.} A shared mapping's pages are mapped writable,
+and what the program wrote goes back to the file at @tt{munmap}
+(@racket[space_unmap]) and when the space is released (@racket[fmaps_release]:
+at exit, and at @tt{exec}), page by page through the vnode's write
+(@racket[fmap_writeback]). A private mapping is a shared one mapped
+read-only: the first store faults, and the fault is the same fault fork
+has (@secref["guide-unix-cow"]), so the page is copied for the writer and
+the file is never touched (@racket[cow_page] with one table left makes the
+page the writer's own). Private cost nothing beyond the shared case.
+
+@bold{The three simplifications.} (1) No page cache: every page is read
+from the file when touched and written back whole, so a file mapped by
+two processes is read twice, and a shared page goes back even if it was
+not written. (2) The write-back covers what the file had when it was
+mapped: a page past the end of the file reads as zero and is not written
+(@racket[fmap_bytes]), and a shared mapping does not make the file
+longer. (3) A record holds a copy of the vnode, not an open descriptor:
+closing the descriptor does not end the mapping, and the mapping does
+not keep the file. If the last name of the file is removed while it is
+mapped, the inode may be given out again, and the write-back lands in
+whatever file holds that number then. Bellows has no ``unlinked but
+open'' file (@secref["guide-unix-links"]), so this is the honest limit.
+
+@bold{What fork does to a mapping.} The record is copied with the rest of
+the space's bookkeeping (the break, where the next mapping and the next
+thread stack go), and the pages are shared as every page of a fork is,
+read-only in both. So a shared mapping is private after a fork: the
+child's stores are copies, and only the parent's go back to the file.
+This is the one place Bellows is narrower than POSIX, which keeps a
+shared mapping shared between parent and child.
+
+The twentieth program (@filepath{unix/examples/user_hello.c}) writes ten
+bytes to a file, maps them shared, reads them through the mapping,
+changes the first byte, and reads the file back after @tt{munmap}: the
+change is there. A private mapping's change is not. A page past the
+end reads as zero. The mapping is touched after its descriptor is
+closed. The fifth mapping of the space is refused, and accepted after
+one is unmapped; an offset that is not a multiple of the page size is
+refused. One bit per check:
+
+@verbatim{
+[unix  ] proc 1 (user_hello): maps 1 pages of mapped20 at 0x30000000, shared
+[unix  ] proc 1 (user_hello): page 0 of the file at 0x30000000
+[unix  ] proc 1 (user_hello): unmapped mapped20, 1 pages written back
+[unix  ] user reports 255
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A mapping is a record;
+  the pages are made on demand at the fault, and the fault handler is
+  the only code that runs between the two. Private versus shared is
+  one bit: whether the page is mapped writable, or left to copy on
+  write.}
+ @item{@bold{What is not here yet.} No page cache (one copy of a file's
+  page for all who map or read it), no @tt{MAP_FIXED}, no @tt{msync},
+  no protection bits (a private mapping is read and write), no shared
+  mapping across a fork, no mapping of a device.}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
@@ -1562,7 +1642,8 @@ small file or one more case:
  a system call runs with them masked).}
  @item{@bold{mmap} (@racket[K_SYS_MMAP]): @racket[k_proc_space_map] maps
  zeroed pages at the address space's next free address
- (@racket[K_PROC_MMAP_VA]); a program's heap, with no file behind it.}
+ (@racket[K_PROC_MMAP_VA]); a program's heap, with no file behind it.
+ A file behind it is milestone 20 (@secref["guide-unix-mmap-file"]).}
  @item{@bold{pthread} (@racket[K_SYS_THREAD]): a thread is a process
  that runs in the caller's @deftech{address space}. The table moved out
  of the process into a @racket[k_space] (the table, a count of the
@@ -1597,9 +1678,11 @@ pipe, the mmap'd word (0x5a5a), two thread writes, ten ticks asleep
 
 @margin-note{Not here: mutexes and condition variables (no two threads
 run at once, so a write is never interrupted by another thread's
-write), thread-local storage, detached threads, @tt{munmap}, @tt{exec}
+write), thread-local storage, detached threads, @tt{exec}
 from a thread (refused: its image is not its own to replace). Each
-needs something the kernel does not have yet; see docs/HISTORY.md.}
+needs something the kernel does not have yet; see docs/HISTORY.md.
+@tt{munmap} and @tt{mmap} of a file came with milestone 20
+(@secref["guide-unix-mmap-file"]).}
 
 @section[#:tag "guide-unix-wait"]{Bellows: waiting for the other side}
 
@@ -2282,9 +2365,21 @@ many, or -1. No timeout here; the sets may be NULL.}
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]
 (@racket[waitpid] on the thread) and @racket[pthread_exit].}
-@defproc[(mmap [addr any/c] [len exact-nonnegative-integer?]) bytes?]{@tt{sys/mman.h};
-zeroed pages for @racket[len] bytes at the address space's next free
-address (@racket[K_SYS_MMAP]); @racket[addr] is ignored.}
+@defproc[(mmap [addr any/c] [len exact-nonnegative-integer?] [prot exact-integer?]
+ [flags exact-integer?] [fd exact-integer?] [offset exact-integer?]) bytes?]{@tt{sys/mman.h};
+@racket[MAP_ANONYMOUS]: zeroed pages for @racket[len] bytes at the address
+space's next free address (@racket[K_SYS_MMAP]). Otherwise the pages of
+descriptor @racket[fd] from byte @racket[offset] (a multiple of the page
+size), read in when first touched (@racket[K_SYS_MMAPFILE]): private
+(@racket[MAP_PRIVATE], the default: writes stay in the process) or
+shared (@racket[MAP_SHARED]: writes go back to the file at @racket[munmap]
+and at exit). @racket[addr] and @racket[prot] are ignored;
+@racket[MAP_FAILED] when it is refused.}
+@defproc[(munmap [addr any/c] [len exact-nonnegative-integer?]) exact-integer?]{@tt{sys/mman.h};
+unmaps the pages in @racket[addr] to @racket[addr] + @racket[len] and
+gives them back; a shared file mapping that starts at @racket[addr] is
+written to its file first. 0, or -1 when no page of the range was
+mapped (@racket[K_SYS_MUNMAP]).}
 @defproc[(signal [sig exact-integer?] [fn (or/c false/c procedure?)]) (or/c false/c procedure?)]{@tt{signal.h};
 asks for @racket[fn] to run on @racket[sig] (@racket[SIG_DFL] resets the
 default, @racket[SIG_IGN] ignores; the handler is called with the signal

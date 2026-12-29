@@ -28,6 +28,19 @@ typedef enum {
  * run in it. A process of its own counts one; a thread (k_proc_thread)
  * runs in its creator's space, which counts one more, so the pages are
  * given back when the last of them exits, not before. */
+/* A file mapped into a space: the vnode (a copy), where the pages are,
+ * which page of the file the first one is, and whether writes go back
+ * to the file (shared) or stay in the space (private). */
+struct k_fmap {
+    k_vnode file;
+    uint32_t start;
+    uint32_t pages;
+    uint32_t offset;
+    bool shared;
+    bool used;
+};
+#define K_SPACE_FMAPS 4u
+
 struct k_space {
     uint32_t table[HAL_MMU_L1_ENTRIES] __attribute__((aligned(HAL_MMU_L1_ALIGN)));
     uint32_t refs;
@@ -35,6 +48,14 @@ struct k_space {
     uint32_t stack_next;  /* where the next thread stack goes */
     uint32_t brk;         /* the program's break: the end of sbrk's memory */
     uint32_t brk_end;     /* the end of the last page mapped for it */
+    /* Files mapped into the space (mmap of a descriptor): the pages
+     * are read from the file when they are first touched (hal_user_fault,
+     * fmap_fill); a private mapping's writes stay in this space (the page
+     * is read-only, and the write fault copies it as fork's pages are
+     * copied), a shared mapping's pages are written back through the
+     * vnode at munmap and when the space is released. A record does not
+     * keep its file: it holds a copy of the vnode, and nothing else. */
+    struct k_fmap fmaps[K_SPACE_FMAPS];
 };
 
 struct k_proc {
@@ -771,6 +792,133 @@ void k_proc_wake(k_pid pid)
  * One table left (the other side copied first): the page is the
  * writer's own, made writable where it is. False when the page is not
  * the process's to write (not mapped, or not from the arena). */
+/* ---------------------------------------------------------- files in memory */
+
+/* The mapping of the space that holds the page at `va`, NULL for none. */
+static struct k_fmap *fmap_at(struct k_space *space, uint32_t va)
+{
+    for (unsigned i = 0u; i < K_SPACE_FMAPS; i++) {
+        struct k_fmap *m = &space->fmaps[i];
+        if (m->used && va >= m->start && va < m->start + m->pages * K_PAGE) {
+            return m;
+        }
+    }
+    return NULL;
+}
+
+/* How many bytes of the file page `i` of the mapping holds: a page,
+ * less at the end of the file (the file's size when it was mapped), 0
+ * past it (the page reads as zero and is not written back). */
+static uint32_t fmap_bytes(const struct k_fmap *m, uint32_t i)
+{
+    uint32_t pos = m->offset + i * K_PAGE;
+    if (pos >= m->file.size) {
+        return 0u;
+    }
+    uint32_t left = m->file.size - pos;
+    return (left < K_PAGE) ? left : K_PAGE;
+}
+
+/* Reads page `i` of the mapping from the file into a new page and maps
+ * it at the page's address: writable for a shared mapping (the write
+ * goes back to the file at munmap), read-only for a private one (the
+ * write fault then copies it, as a page of a fork is copied). False when
+ * the page is already mapped or the file does not answer. */
+static bool fmap_fill(struct k_proc *cur, struct k_fmap *m, uint32_t i)
+{
+    uint32_t va = m->start + i * K_PAGE;
+    uintptr_t pa;
+    bool writable;
+    if (hal_mmu_user_page(cur->space->table, va, &pa, &writable)) {
+        return false;
+    }
+    uint32_t page = k_page_alloc();
+    uint32_t n = fmap_bytes(m, i);
+    if (n != 0u && m->file.read(&m->file, m->offset + i * K_PAGE, k_page_kernel_va(page), n) < 0) {
+        (void)k_page_release(page);
+        return false;
+    }
+    hal_mmu_user_map(cur->space->table, va, page, K_PAGE);
+    hal_mmu_user_protect(cur->space->table, va, K_PAGE, m->shared);
+    hal_mmu_tlb_flush();
+    k_printf("[unix  ] proc %" PRIu32 " (%s): page %" PRIu32 " of the file at %#" PRIx32 "\n",
+             (uint32_t)s_current, cur->name, i, va);
+    return true;
+}
+
+/* Writes every page of a shared mapping that is mapped back to the
+ * file, page by page (what the file had at the end of the mapping is
+ * not made longer); returns how many pages went back. */
+static uint32_t fmap_writeback(struct k_space *space, struct k_fmap *m)
+{
+    uint32_t pages = 0u;
+    if (!m->shared) {
+        return 0u;
+    }
+    for (uint32_t i = 0u; i < m->pages; i++) {
+        uintptr_t pa;
+        bool writable;
+        uint32_t n = fmap_bytes(m, i);
+        if (n != 0u && hal_mmu_user_page(space->table, m->start + i * K_PAGE, &pa, &writable)) {
+            (void)m->file.write(&m->file, m->offset + i * K_PAGE, k_page_kernel_va((uint32_t)pa), n);
+            pages++;
+        }
+    }
+    return pages;
+}
+
+/* Gives every mapping of the space back: the shared pages are written
+ * to their files, the records are cleared (the pages go with the table).
+ * Called when the table is released: exec, and the last exit. */
+static void fmaps_release(struct k_space *space)
+{
+    for (unsigned i = 0u; i < K_SPACE_FMAPS; i++) {
+        if (space->fmaps[i].used) {
+            fmap_writeback(space, &space->fmaps[i]);
+            space->fmaps[i].used = false;
+        }
+    }
+}
+
+/* munmap: the pages in [va, va + len) are unmapped and given back; a
+ * file mapping that starts at va is written back first and forgotten.
+ * 0, or -1 when nothing is mapped at va. */
+static int space_unmap(struct k_space *space, uint32_t va, uint32_t len)
+{
+    if (len == 0u) {
+        return -1;
+    }
+    bool any = false;
+    for (unsigned i = 0u; i < K_SPACE_FMAPS; i++) {
+        struct k_fmap *m = &space->fmaps[i];
+        if (m->used && m->start == va) {
+            uint32_t back = fmap_writeback(space, m);
+            k_printf("[unix  ] proc %" PRIu32 " (%s): unmapped %s, %" PRIu32 " pages written back\n",
+                     (uint32_t)s_current, proc_slot(s_current)->name, m->file.name, back);
+            m->used = false;
+            any = true;
+        }
+    }
+    uint32_t end = va + len;
+    for (uint32_t page = va & ~(K_PAGE - 1u); page < end && page >= va; page += K_PAGE) {
+        uintptr_t pa;
+        bool writable;
+        if (hal_mmu_user_page(space->table, page, &pa, &writable)) {
+            (void)k_page_release((uint32_t)pa);
+            any = true;
+        }
+        hal_mmu_user_unmap(space->table, page, K_PAGE);
+    }
+    hal_mmu_tlb_flush();
+    return any ? 0 : -1;
+}
+
+/* Copy on write (see fork) for one page the current process maps, which
+ * it is about to write: a write to a page more than one table maps. A
+ * new page holds the copy for the writer, the shared one loses a table.
+ * One table left (the other side copied first): the page is the
+ * writer's own, made writable where it is. False when the page is not
+ * the process's to write (not mapped, or not from the arena). */
 static bool cow_page(struct k_proc *cur, uint32_t va)
 {
     uintptr_t pa;
@@ -826,15 +974,30 @@ void k_proc_user_writable(uint32_t va, uint32_t n)
     }
 }
 
-/* A write fault of the program: copy on write for the page, and the
- * instruction is retried. */
+/* A fault of the program: a page of a mapped file that was not touched
+ * yet is read in (a read fault, or the write of a private mapping, which
+ * is then copied as below); a write to a page another table maps is
+ * copy on write; the instruction is retried. */
 bool hal_user_fault(uint32_t far, bool write)
 {
     struct k_proc *cur = proc_slot(s_current);
-    if (!cur || !write || far >= 0x80000000u) {
+    if (!cur || far >= 0x80000000u) {
         return false;
     }
-    return cow_page(cur, far & ~(HAL_MMU_PAGE - 1u));
+    uint32_t page = far & ~(HAL_MMU_PAGE - 1u);
+    struct k_fmap *m = fmap_at(cur->space, page);
+    if (m != NULL) {
+        uintptr_t pa;
+        bool writable;
+        if (!hal_mmu_user_page(cur->space->table, page, &pa, &writable) &&
+            fmap_fill(cur, m, (page - m->start) / K_PAGE)) {
+            return true;
+        }
+    }
+    if (!write) {
+        return false;
+    }
+    return cow_page(cur, page);
 }
 
 /* fork, wait, yield --------------------------------------------------------- */
@@ -1115,6 +1278,48 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         *result = (cur && pages != 0u) ? k_proc_space_map(cur->space, pages) : 0u;
         return true;
     }
+    case K_SYS_MMAPFILE: {
+        /* A file in memory: the descriptor's vnode is copied into a
+         * record of the space, the pages are mapped when touched. */
+        *result = (uint32_t)-1;
+        if (!cur || a1 == 0u || (a2 & (K_PAGE - 1u)) != 0u) {
+            return true;
+        }
+        k_vnode file;
+        if (!k_file_vnode(s_current, (int)a0, &file) || file.kind != K_VNODE_FILE ||
+            file.read == NULL || file.stream) {
+            return true;
+        }
+        struct k_space *space = cur->space;
+        struct k_fmap *m = NULL;
+        for (unsigned i = 0u; i < K_SPACE_FMAPS; i++) {
+            if (!space->fmaps[i].used) {
+                m = &space->fmaps[i];
+                break;
+            }
+        }
+        uint32_t pages = (a1 + K_PAGE - 1u) / K_PAGE;
+        if (m == NULL || pages == 0u) {
+            return true;
+        }
+        m->file = file;
+        /* The range is reserved, not mapped: a page is read from the
+         * file and mapped at its first touch (hal_user_fault). */
+        m->start = space->mmap_next;
+        space->mmap_next += pages * K_PAGE;
+        m->pages = pages;
+        m->offset = a2 & 0x7fffffffu;
+        m->shared = (a2 & 0x80000000u) != 0u;
+        m->used = true;
+        k_printf("[unix  ] proc %" PRIu32 " (%s): maps %" PRIu32 " pages of %s at %#" PRIx32 "%s\n",
+                 (uint32_t)s_current, cur->name, pages, file.name, m->start,
+                 m->shared ? ", shared" : ", private");
+        *result = m->start;
+        return true;
+    }
+    case K_SYS_MUNMAP:
+        *result = (uint32_t)space_unmap(cur->space, a0, a1);
+        return true;
     case K_SYS_THREAD: {
         /* A thread: a process in the caller's address space (the same
          * table, so the same memory), with a stack of its own mapped at
@@ -1202,6 +1407,16 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;
+        /* The space's bookkeeping is the parent's: the break, where the
+         * next mapping and thread stack go, and the files mapped into
+         * the space. A shared mapping is mapped in both as every page
+         * of a fork is, read-only: the child's writes to it are copies
+         * (a shared mapping is private after a fork). */
+        child->space->brk = cur->space->brk;
+        child->space->brk_end = cur->space->brk_end;
+        child->space->mmap_next = cur->space->mmap_next;
+        child->space->stack_next = cur->space->stack_next;
+        memcpy(child->space->fmaps, cur->space->fmaps, sizeof(child->space->fmaps));
         /* Signals: the child inherits the actions and the blocked set,
          * and starts with nothing pending and no alarm of its own. */
         sig_reset(child);
@@ -1276,6 +1491,7 @@ void k_proc_reap(k_pid pid)
          * exited first): the memory is theirs. */
         p->space->refs--;
     } else {
+        fmaps_release(p->space);
         table_release(p->space->table);
         p->space->refs = 0u;
     }
@@ -1295,6 +1511,7 @@ int k_proc_exec(const char *path, uint32_t arg)
     }
     /* The old image is gone only once the new one is known to be an ELF:
      * a failed exec leaves the calling program running, as in Unix. */
+    fmaps_release(cur->space);
     table_release(cur->space->table);
     uint32_t entry = 0u;
     if (!proc_load(cur, &file, &entry)) {
@@ -1372,6 +1589,7 @@ int k_proc_execve(const char *path, uint32_t argv, uint32_t envp)
     uint32_t argc = strings_in(argv, args, K_PROC_ARG_MAX);
     uint32_t envc = strings_in(envp, envs, K_PROC_ENV_MAX);
     /* Then the image is replaced as exec does. */
+    fmaps_release(cur->space);
     table_release(cur->space->table);
     uint32_t entry = 0u;
     if (!proc_load(cur, &file, &entry)) {

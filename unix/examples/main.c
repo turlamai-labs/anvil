@@ -376,6 +376,12 @@ static void lesson_processes(void)
     k_proc_run(renamed, &code, &faulted);
     k_proc_reap(renamed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)renamed, code);
+    /* Lesson 20: a file mapped into memory, shared and private
+     * (unix/examples, arg 20). */
+    k_pid mapped = k_proc_spawn(PROGRAM, 20u);
+    k_proc_run(mapped, &code, &faulted);
+    k_proc_reap(mapped);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)mapped, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a
