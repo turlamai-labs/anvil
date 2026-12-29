@@ -9,10 +9,10 @@
 **状态：RTOS 线里程碑 M4 完成，Unix 线 M9 完成。** 两个 profile 均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式
 调度器，上下文切换保存 FPU 帧，并提供计数信号量、优先级继承互斥、队列、事件组和
-固定大小内存池，还能通过 `compat/freertos` 以 FreeRTOS 的名字、通过 `compat/autosar` 以 AUTOSAR OS 的名字使用它们。
+固定大小内存池，还能通过 `rtos/compat/freertos` 以 FreeRTOS 的名字、通过 `rtos/compat/autosar` 以 AUTOSAR OS 的名字使用它们。
 Unix 线从 ROM 文件系统启动用户程序，有进程（写时复制的 fork、带参数的 execve、waitpid）、
 抢占式轮转调度器、管道、可写的 RAM 文件系统、`mmap`、`sbrk`、`select` 和一个小 shell，
-经 `compat/posix` 使用。
+经 `unix/compat/posix` 使用。
 尚未在任何开发板上验证；首批目标是 STM32F4（rtos）和 i.MX6ULL（unix）。
 
 ## 第一次启动
@@ -40,8 +40,8 @@ hal/         HAL：控制台、中断、时间、panic、上下文切换；MMU �
 hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
 hal/arm-a/   Cortex-A 启动、异常桩、GICv2、通用定时器、MMU
 boards/      板级驱动与链接脚本
-kernel/rtos  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
-kernel/unix  内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器（时间片、阻塞等待、tick 抢占）、文件（设备、VFS、ROM 与 RAM 文件系统、管道）、mmap、sbrk、select
+rtos/kernel  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
+unix/kernel  内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器（时间片、阻塞等待、tick 抢占）、文件（设备、VFS、ROM 与 RAM 文件系统、管道）、mmap、sbrk、select
 examples/    一课一个文件；两个 profile 的入口也在这里
 compat/      FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）、AUTOSAR OS 兼容层（一个概念一个文件）；POSIX 兼容层（unistd、fcntl、pthread、sys/mman）
 lib/         freestanding 字符串辅助函数
@@ -60,15 +60,15 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | rtos 启动 | QEMU netduinoplus2，USART1 控制台 | 未配置时钟树（PLL），仅使用 HSI |
 | rtos 调度器 | 固定优先级、时间片轮转、`k_sleep`、保存 FPU 帧的 PendSV 切换 | 无 tickless 空闲 |
 | rtos 同步 | 信号量、优先级继承互斥、队列、事件组、内存池、tick 超时、ISR 安全的 give、中断注册 | 尚无软件定时器（M5） |
-| rtos compat | `compat/freertos`：任务、队列、信号量、互斥、事件组，仅静态分配 | 无软件定时器、流缓冲；无递归互斥（有意为之） |
-| rtos compat | `compat/autosar`：声明式任务、事件、资源、闹钟、自旋锁、中断控制、钩子，X-macro 配置 | 无调度表、无多重激活、无任务切换钩子 |
+| rtos compat | `rtos/compat/freertos`：任务、队列、信号量、互斥、事件组，仅静态分配 | 无软件定时器、流缓冲；无递归互斥（有意为之） |
+| rtos compat | `rtos/compat/autosar`：声明式任务、事件、资源、闹钟、自旋锁、中断控制、钩子，X-macro 配置 | 无调度表、无多重激活、无任务切换钩子 |
 | unix 启动 | QEMU virt，PL011 控制台，通用计数器作时基 | 程序以进程运行（M6），不再链接进镜像 |
 | unix 中断 | GICv2 distributor 与 CPU interface、通用定时器 tick、软件触发中断、handler 注册 | handler 不嵌套；尚无线程可唤醒 |
 | unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004）；用户页表通过 HAL 池里的二级页表映射 4 KB 页（`HAL_MMU_L2_TABLES`） | 无大页、无 ASID（切进程即刷 TLB） |
 | unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无写时复制（M8） |
-| unix ELF | 程序是独立于内核构建的 ELF 文件（`boards/virt/user.ld`）；`k_elf_load` 解析，内核逐页映射并拷入（`k_page`） | 无动态链接 |
+| unix ELF | 程序是独立于内核构建的 ELF 文件（`unix/boards/virt/user.ld`）；`k_elf_load` 解析，内核逐页映射并拷入（`k_page`） | 无动态链接 |
 | unix 进程 | 最多 8 个进程，各自有地址空间；fork（写时复制：共享页只读，首次写入只拷那一 4 KB 页）、wait、exit，父进程回收僵尸进程，`waitpid` 等任意子进程，`execve` 带参数向量从文件换程序；sleep 若干 tick、mmap 匿名零页、sbrk 按需映射页、线程即共享一个地址空间的进程（`k_space`）、管道即文件 vnode（`k_pipe`：读空管道会阻塞，直到有写入或最后一个写端关闭——即文件结束；无人读时写入被拒绝）、dup、dup2、对一组描述符的 `select`、两个程序组成的 shell（`/bin/sh` 运行 `/bin/echo`）；每页记录映射它的表数（`k_page.c`） | 无优先级、无文件映射、无互斥锁（两个线程从不同时运行）、shell 不支持引号、重定向和管道 |
-| unix posix | `compat/posix`：`unistd.h`、`fcntl.h`、`pthread.h`、`sys/mman.h`、`sys/select.h`，全部是包在系统调用上的 static inline（open、read、write、close、dup、dup2、pipe、fork、waitpid、getpid、execv、sbrk、sleep、mmap、select、pthread_create/join/exit） | 无 errno、无分离线程、`select` 无超时 |
+| unix posix | `unix/compat/posix`：`unistd.h`、`fcntl.h`、`pthread.h`、`sys/mman.h`、`sys/select.h`，全部是包在系统调用上的 static inline（open、read、write、close、dup、dup2、pipe、fork、waitpid、getpid、execv、sbrk、sleep、mmap、select、pthread_create/join/exit） | 无 errno、无分离线程、`select` 无超时 |
 | unix 调度 | 在 RUNNING 进程间轮转的调度循环（`k_proc_run`），进程可主动让出，或在 wait 等待仍在运行的子进程时阻塞（`K_SYS_YIELD`、`K_SYS_WAIT`，状态 BLOCKED），tick 中断在两个 tick 后抢占（`hal_user_preempt`），tick 计数可作系统调用读取（`K_SYS_TICKS`） | 无优先级、无 sleep、无定时唤醒（M8） |
 | unix 文件 | 字符设备（`k_dev`，控制台即 `/dev/console`），路径由拥有它的文件系统逐段解析（`k_vfs`），目录用 read 逐项列出（`k_vfs_readdir`），打开文件描述在 fork 间共享（`k_file`），构建工具打包的 ROM 文件系统挂在 `/bin`（目录是记录套记录），exec 从中装入；可写的 RAM 文件系统挂在 `/tmp`（`k_ramfs`，文件按页存放，`K_OPEN_CREAT` 建文件） | 无 "." 和 ".."、无 unlink、无磁盘（M8） |
 | unix 线程 | 协作式轮转内核线程，静态数组，调用方提供栈，栈切换用汇编实现（`hal_ctx_switch`） | 无抢占（下一步：定时器触发让出） |

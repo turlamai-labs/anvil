@@ -7,7 +7,7 @@
  * extended (FP) frame, {s16-s31} onto the outgoing task's PSP. Then asks the
  * scheduler for the next task and restores its frames.
  *
- * Contract with kernel/rtos/k_task.c:
+ * Contract with rtos/kernel/k_task.c:
  *   - k_task.sp is the first field of struct k_task (zero offset).
  *   - The initial frame laid out by k_task_create() ends with EXC_RETURN
  *     below r4, so `ldmia {r4-r11, lr}` restores LR = EXC_RETURN.

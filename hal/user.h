@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Ji Ren
  *
  * The user program's side of a system call. Included by user programs
- * (examples/unix/user_hello.c); the kernel never calls these.
+ * (unix/examples/user_hello.c); the kernel never calls these.
  *
  * This is the one place outside hal/arm-a with a CPU instruction in it,
  * and the reason it is a header: the trap instruction has to be in the

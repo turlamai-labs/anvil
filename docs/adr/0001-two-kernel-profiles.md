@@ -15,13 +15,13 @@ in their core model, not just in features:
 
 ## Decision
 
-The repository holds two kernels, `kernel/rtos` and `kernel/unix`, built as
+The repository holds two kernels, `rtos/kernel` and `unix/kernel`, built as
 two profiles from the same tree. Both use one hardware abstraction layer
 (`hal/`) and one build tool. They share no scheduler, no synchronisation code
 and no memory model.
 
-Each kernel has a compatibility layer under `compat/` (`compat/freertos`,
-`compat/posix`). The native kernel API stays clean; the compat layer is where
+Each kernel has a compatibility layer under `compat/` (`rtos/compat/freertos`,
+`unix/compat/posix`). The native kernel API stays clean; the compat layer is where
 historical API shape lives, with a comment on every wart.
 
 ## Consequences

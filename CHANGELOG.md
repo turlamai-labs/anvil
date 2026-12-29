@@ -14,11 +14,11 @@ All notable changes to Anvil are recorded here. The format is based on
   woken caller's own tables (the call is restarted, as a pipe wake
   does); `dup2` (k_file_dup2) makes one descriptor a second name for
   another; `sbrk` (k_proc_sbrk) maps or unmaps pages at the end of the
-  data; `select` (k_file_select, compat/posix/sys/select.h) waits on a
+  data; `select` (k_file_select, unix/compat/posix/sys/select.h) waits on a
   set of descriptors through the vnode's `ready` and `wait` hooks,
-  which replace the `block` hook. New programs examples/unix/sh.c
+  which replace the `block` hook. New programs unix/examples/sh.c
   (reads commands from its standard input, runs them under /bin) and
-  examples/unix/echo.c. Descriptors per process 8, open descriptions
+  unix/examples/echo.c. Descriptors per process 8, open descriptions
   16. The lesson's ninth and tenth runs exercise them. Manual chapter
   "Unix: a shell, a heap, and select".
 - Unix: blocking pipes (Milestone 9 (1)). A read on an empty pipe blocks
@@ -26,7 +26,7 @@ All notable changes to Anvil are recorded here. The format is based on
   returns 0, the end of the file); a write that does not fit blocks until
   a read makes room; a write with no read end open is refused. A process
   blocked in a call is restarted, not resumed: k_proc_block and
-  k_proc_wake (kernel/unix/k_proc.c) back the saved pc up to the svc
+  k_proc_wake (unix/kernel/k_proc.c) back the saved pc up to the svc
   instruction (hal_user_ctx_restart) so the call is made again when the
   process runs. Vnodes gained hooks (k_vfs.h: opened, closed, and
   the wait hook that `ready` joined below) and K_VFS_WOULD_BLOCK as
@@ -52,7 +52,7 @@ All notable changes to Anvil are recorded here. The format is based on
   table let the kernel through, would have written into the page the
   other process reads. k_proc_user_writable copies the page first; the
   kernel's write is the program's write.
-- Unix: the POSIX layer (compat/posix: unistd.h, fcntl.h, pthread.h,
+- Unix: the POSIX layer (unix/compat/posix: unistd.h, fcntl.h, pthread.h,
   sys/mman.h), static inline calls on the system calls: open, read,
   write, close, dup, pipe, fork, waitpid, getpid, sleep, mmap,
   pthread_create, pthread_join, pthread_exit. New in the kernel for
@@ -63,7 +63,7 @@ All notable changes to Anvil are recorded here. The format is based on
   with its own stack; exec is refused for a thread. The lesson's
   seventh run uses all of them. Manual chapter "Unix: the POSIX
   layer"; Milestone 8 (5) done.
-- Unix: a writable RAM file system (kernel/unix/k_ramfs.c, at
+- Unix: a writable RAM file system (unix/kernel/k_ramfs.c, at
   /tmp): flat, eight files of up to eight pages. A file vnode now
   reads and writes through functions (k_vfs_read_fn, k_vfs_write_fn;
   the ROM image reads from its bytes in place and has no write), a
@@ -79,7 +79,7 @@ All notable changes to Anvil are recorded here. The format is based on
 - Unix: second-level pages. A user table maps 4 KB pages: each level-1
   entry points at a level-2 table of 256 small pages (`hal/mmu.c`),
   taken from a pool of `HAL_MMU_L2_TABLES` and given back by
-  `hal_mmu_user_table_clear`. `kernel/unix/k_page.c` allocates the
+  `hal_mmu_user_table_clear`. `unix/kernel/k_page.c` allocates the
   arena in pages and counts the tables that map each. The ELF loader
   maps a segment page by page, the stack is `K_PROC_STACK_PAGES` pages,
   and copy on write copies one page (`copy on write at 0x20f000` in
@@ -135,7 +135,7 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
-- Unix: files. `kernel/unix/k_dev.{h,c}` is the character device model
+- Unix: files. `unix/kernel/k_dev.{h,c}` is the character device model
   and `k_console.c` its first driver (the HAL UART as `/dev/console`);
   `k_vfs.{h,c}` resolves paths through a mount table; `k_file.{h,c}`
   holds open file descriptions shared by descriptors across fork;
@@ -147,7 +147,7 @@ All notable changes to Anvil are recorded here. The format is based on
   open files; sections are tracked in a bitmap and given back on exit
   or exec. User ELFs are linked stripped. Manual: "Unix: files" chapter,
   files reference; Milestone 7 done.
-- Unix: processes. `kernel/unix/k_proc.{h,c}` gives a program an address
+- Unix: processes. `unix/kernel/k_proc.{h,c}` gives a program an address
   space of its own (a level-1 table per process, sections from a fixed
   arena) and the system calls fork, wait and getpid; exit stays the
   HAL's. Fork copies every section of the parent into the child's own,
@@ -159,16 +159,16 @@ All notable changes to Anvil are recorded here. The format is based on
   frame, r0 to r12 and the user sp/lr), `hal_user_ctx_load` and
   `hal_user_enter_ctx`. Manual: "Unix: processes" chapter, HAL and
   process reference; Milestone 6 done.
-- Unix: ELF loader. `kernel/unix/k_elf.{h,c}` reads a 32-bit ARM
+- Unix: ELF loader. `unix/kernel/k_elf.{h,c}` reads a 32-bit ARM
   executable and hands each loadable segment to a callback; the caller
   maps one 1 MB section per segment from a simple arena, copies the file
   bytes and zeroes `.bss`. User programs are no longer part of the
   kernel image: `tools/build.rkt` compiles each program in a profile's
-  `user-programs` on its own, links it with `boards/virt/user.ld` and
-  carries the ELF into the kernel as a byte array. `boards/virt/virt.ld`
+  `user-programs` on its own, links it with `unix/boards/virt/user.ld` and
+  carries the ELF into the kernel as a byte array. `unix/boards/virt/virt.ld`
   loses its user sections. Manual: "Unix: loading an ELF" chapter, ELF
   reference.
-- Unix: kernel threads. `kernel/unix/k_thread.{h,c}` is a cooperative
+- Unix: kernel threads. `unix/kernel/k_thread.{h,c}` is a cooperative
   round-robin scheduler over a static array of up to eight threads with
   caller-provided stacks; `k_thread_start` runs them until every one has
   exited and returns to its caller (thread 0). The Cortex-A swap is
@@ -178,7 +178,7 @@ All notable changes to Anvil are recorded here. The format is based on
   three threads that yield and a thread that runs the user program.
   Manual: "Unix: kernel threads" chapter, HAL and thread reference.
 - Unix: user mode. The kernel is linked in the high half of the address
-  space (`KVA_OFFSET`, `boards/virt/virt.ld`) and `hal/arm-a/startup.S`
+  space (`KVA_OFFSET`, `unix/boards/virt/virt.ld`) and `hal/arm-a/startup.S`
   bootstraps it: `.text.boot` runs on physical addresses, maps its own
   section under both addresses of the one level-1 table, sets
   `TTBCR.N = 1`, TTBR0 = TTBR1 = table, and turns the MMU and caches on
@@ -189,7 +189,7 @@ All notable changes to Anvil are recorded here. The format is based on
   of a system call (`svc #0`), `hal_svc_entry` and the kernel's
   `hal_user_syscall_handler` the other. A fault in a program is
   reported and the program is stopped; the kernel continues. Lesson 4:
-  `examples/unix/user_hello.c`. Manual: "Unix: user mode" chapter, MMU
+  `unix/examples/user_hello.c`. Manual: "Unix: user mode" chapter, MMU
   and user-mode reference. ADR 0004 updated to the implemented model.
 - Unix: translation. `hal/mmu.h` (the contract: the board lists RAM and
   device ranges, the HAL maps them and returns the kernel's address) and
@@ -202,7 +202,7 @@ All notable changes to Anvil are recorded here. The format is based on
   a write).
 - Cortex-A: `startup.S` zeroes `.bss`; RAM is not zero on a real board
   and the page table must start as all faults.
-- Unix: lesson 3, the end of `examples/unix/main.c`: a read of an
+- Unix: lesson 3, the end of `unix/examples/main.c`: a read of an
   unmapped address becomes a data abort with the address in it.
 - Manual: a milestone 3 chapter for the unix profile and the MMU
   reference.
@@ -216,7 +216,7 @@ All notable changes to Anvil are recorded here. The format is based on
   contract as on Cortex-M.
 - HAL: `hal_board_irq_init`, the board's hook for its interrupt
   controller; `hal_irq_init` calls it on Cortex-A.
-- Unix: lesson 2, `examples/unix/main.c`: ticks from the generic timer
+- Unix: lesson 2, `unix/examples/main.c`: ticks from the generic timer
   and an SGI pended from thread mode.
 - Manual: a milestone 2 chapter for the unix profile (what a GIC is,
   the three files, the HAL contract, what the port leaves out) and the
@@ -225,7 +225,7 @@ All notable changes to Anvil are recorded here. The format is based on
 ### Changed
 
 - Unix: the QEMU machine is `virt` (`-cpu cortex-a7`), replacing
-  `raspi2b`; `boards/raspi2` is removed and `boards/virt` added (ADR
+  `raspi2b`; `boards/raspi2` is removed and `unix/boards/virt` added (ADR
   0002, amended).
 
 ### Fixed
@@ -233,7 +233,7 @@ All notable changes to Anvil are recorded here. The format is based on
 - Cortex-A: the exception vector table was not 32-byte aligned, so VBAR
   ignored its low bits and every exception entered the prefetch-abort
   handler. Milestone 1 never took an exception and did not notice.
-- RTOS: `compat/autosar`, the AUTOSAR OS (ISO 17356-3) API on top of
+- RTOS: `rtos/compat/autosar`, the AUTOSAR OS (ISO 17356-3) API on top of
   the kernel: tasks declared with `OS_TASK_DEF`/`TASK` and activated,
   terminated, chained; events for extended tasks; resources (kernel
   priority inheritance behind the standard's ceiling); counters and
@@ -249,7 +249,7 @@ All notable changes to Anvil are recorded here. The format is based on
 - Manual: a milestone 4 chapter with the service-to-primitive mapping
   table, the list of what the port leaves out and why, and the
   reference for every service and configuration macro.
-- RTOS: `compat/freertos`, the FreeRTOS API on top of the kernel:
+- RTOS: `rtos/compat/freertos`, the FreeRTOS API on top of the kernel:
   `xTaskCreateStatic`, `vTaskDelay`, `vTaskDelete`, nested
   `taskENTER_CRITICAL`, `xQueueCreateStatic`/`xQueueSend`/`xQueueReceive`
   (copying semantics rebuilt from two semaphores and a ring),
@@ -280,9 +280,9 @@ All notable changes to Anvil are recorded here. The format is based on
 - `K_MAX_TASKS` is 24 (was 16): the FreeRTOS lesson adds five tasks.
 - One idea per file: the synchronisation primitives are `k_sem`, `k_mutex`,
   `k_queue`, `k_event` and `k_pool`, each built on the kernel-private wait
-  list in `k_wait.c`. The demos moved to `examples/rtos/`, one lesson per
-  file, and both profile entry points (`examples/rtos/main.c`,
-  `examples/unix/main.c`) live next to them, so `kernel/` knows nothing
+  list in `k_wait.c`. The demos moved to `rtos/examples/`, one lesson per
+  file, and both profile entry points (`rtos/examples/main.c`,
+  `unix/examples/main.c`) live next to them, so `kernel/` knows nothing
   about a board.
 - `racket tools/build.rkt check` enforces the layering: a directory may
   include only what the layers beneath it provide, and no inline assembly

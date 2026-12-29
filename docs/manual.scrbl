@@ -36,23 +36,23 @@ introduced.
  @item{@secref["guide-rtos-m1"]: @filepath{hal/arm-m/startup.S} brings the
   chip to C, @filepath{hal/hal.h} is the whole interface the kernel is
   allowed to see, and @filepath{hal/arm-m/port.S} switches stacks.}
- @item{@filepath{kernel/rtos/k_task.h}: the task control block. Every
+ @item{@filepath{rtos/kernel/k_task.h}: the task control block. Every
   blocking state is a field here, so read it before anything that blocks.}
- @item{@filepath{kernel/rtos/k_sched.c}: ready lists, the tick and the
+ @item{@filepath{rtos/kernel/k_sched.c}: ready lists, the tick and the
   choice of the next task.}
- @item{@filepath{kernel/rtos/k_wait.c}: wait lists and deadlines. This is
+ @item{@filepath{rtos/kernel/k_wait.c}: wait lists and deadlines. This is
   the one mechanism every primitive below is built from; it is kernel
-  private and nothing outside @filepath{kernel/rtos} includes it.}
+  private and nothing outside @filepath{rtos/kernel} includes it.}
  @item{One primitive per file, shortest first: @filepath{k_sem.c},
   @filepath{k_mutex.c}, @filepath{k_queue.c}, @filepath{k_event.c},
-  @filepath{k_pool.c} under @filepath{kernel/rtos/}. Each header states
+  @filepath{k_pool.c} under @filepath{rtos/kernel/}. Each header states
   the rule the primitive adds on top of @filepath{k_wait.c}.}
- @item{@filepath{examples/rtos/}: one lesson per file, in the order
+ @item{@filepath{rtos/examples/}: one lesson per file, in the order
   @filepath{demos.h} lists them. @filepath{main.c} only starts them.}
- @item{@filepath{compat/freertos/}: the FreeRTOS names for everything
+ @item{@filepath{rtos/compat/freertos/}: the FreeRTOS names for everything
   above, one header and one source file each. Read it last, or first if
   you already know FreeRTOS.}
- @item{@filepath{compat/autosar/}: the AUTOSAR OS (ISO 17356-3) names for
+ @item{@filepath{rtos/compat/autosar/}: the AUTOSAR OS (ISO 17356-3) names for
   everything above, one concept per file. Read it after FreeRTOS; the
   two together show what a legacy API costs and what it buys.}
 ]
@@ -86,9 +86,9 @@ Sources to read, in order:
   @tt{.bss} clear, FPU enable, call to @racket[kmain].}
  @item{@filepath{hal/arm-m/arm-m.c}: SysTick as the kernel tick and the
   millisecond time base.}
- @item{@filepath{kernel/rtos/k_sched.c}: one ready list per priority,
+ @item{@filepath{rtos/kernel/k_sched.c}: one ready list per priority,
   priority scan, time slicing, waking of sleeping tasks.}
- @item{@filepath{kernel/rtos/k_task.c}: static task pool and the initial
+ @item{@filepath{rtos/kernel/k_task.c}: static task pool and the initial
   exception frame laid out by @racket[k_task_create].}
  @item{@filepath{hal/arm-m/port.S}: the PendSV handler that saves and restores
   the software frame and the floating-point frame.}
@@ -105,7 +105,7 @@ Sources to read, in order:
   taken in and returns with @tt{movs pc, lr}, which reloads CPSR from that
   mode's SPSR.}
  @item{@filepath{hal/arm-a/arm-a.c}: HAL for ARMv7-A and fault reporting.}
- @item{@filepath{boards/virt/board.c}: PL011 console, the GIC's base
+ @item{@filepath{unix/boards/virt/board.c}: PL011 console, the GIC's base
   addresses and the generic counter as the time base.}
 ]
 
@@ -143,7 +143,7 @@ SysTick and the controller is the CPU; on Cortex-A the line is PPI 27
 and the controller is a board device, which is why
 @racket[hal_board_irq_init] exists only on this side.
 
-@filepath{examples/unix/main.c} is the whole demo: count ticks in
+@filepath{unix/examples/main.c} is the whole demo: count ticks in
 @racket[hal_tick_isr], attach a handler to SGI 0, sleep in
 @racket[hal_wait_for_interrupt] and pend the SGI from thread mode.
 The SGI path is the one a core uses to poke another core; with one core
@@ -195,7 +195,7 @@ Read, in order:
   silent write into some peripheral.}
 ]
 
-@filepath{boards/virt/board.c} describes its memory in three calls,
+@filepath{unix/boards/virt/board.c} describes its memory in three calls,
 before it touches a single register, and every register access from then
 on goes through the address the mapping returned.
 
@@ -283,7 +283,7 @@ prints anything.
 
 @subsubsection{What the lesson shows}
 
-@filepath{examples/unix/user_hello.c} runs twice. With argument 0 it
+@filepath{unix/examples/user_hello.c} runs twice. With argument 0 it
 also reads the kernel's text; that read is a section permission fault
 with the address in it, the HAL stops the program, and the kernel
 continues at the next line. With argument 1 it exits through the system
@@ -296,7 +296,7 @@ program, load a program from a file, and map anything finer than 1 MB.
 @subsection[#:tag "guide-unix-m5"]{Unix: kernel threads}
 
 A kernel thread is a function with a stack of its own. The scheduler in
-@filepath{kernel/unix/k_thread.c} is a short file on purpose: an array of
+@filepath{unix/kernel/k_thread.c} is a short file on purpose: an array of
 threads, an index into it, and a round-robin walk to the next runnable
 one. Read it with these three facts in mind.
 
@@ -334,7 +334,7 @@ do since milestone 8 (@secref["guide-unix-m8"]); kernel threads do not.
 Pre-emption adds a timer-driven yield and per-thread interrupt masks; it
 changes who calls @racket[k_thread_yield], not the swap.}
 
-@filepath{examples/unix/main.c} creates four threads: three that print a
+@filepath{unix/examples/main.c} creates four threads: three that print a
 round number and yield, and one that runs the user program of the
 previous chapter twice. The user program runs on the thread's stack: a
 system call enters the kernel in SVC mode on that stack, and returns to
@@ -343,21 +343,21 @@ returns to its caller, which is thread 0 and never switched.
 
 @subsection[#:tag "guide-unix-m6"]{Unix: loading an ELF}
 
-From here on a program is a file. @filepath{examples/unix/user_hello.c}
+From here on a program is a file. @filepath{unix/examples/user_hello.c}
 is no longer linked into the kernel image: the build tool compiles it on
-its own and links it with @filepath{boards/virt/user.ld}, which places
+its own and links it with @filepath{unix/boards/virt/user.ld}, which places
 text, rodata, data and bss at the user address the program expects. The
 kernel cannot read a disk yet, so the build tool hands the ELF to the
 kernel as a C byte array (@tt{g_user_hello}) that it compiles against:
 the kernel knows the program only as bytes, which is exactly what a file
 system will hand it later.
 
-@filepath{kernel/unix/k_elf.c} reads those bytes. It defines the two
+@filepath{unix/kernel/k_elf.c} reads those bytes. It defines the two
 structures it needs from the ELF format (the file header and one program
 header, 32-bit little-endian), checks that the file says of itself what
 the kernel relies on (an executable for ARM, every segment inside the
 file), and hands each loadable segment to a callback. The loader does
-not know about page tables; the caller in @filepath{kernel/unix/k_proc.c}
+not know about page tables; the caller in @filepath{unix/kernel/k_proc.c}
 maps a page per page of the segment (@racket[load_segment]); at this
 milestone a whole section), copies the file
 bytes through the kernel's mapping of those pages, and zeroes the rest
@@ -375,14 +375,14 @@ incremented.
 @subsection[#:tag "guide-unix-proc"]{Unix: processes}
 
 A process is a program plus an address space of its own.
-@filepath{kernel/unix/k_proc.c} keeps at most eight of them in a static
+@filepath{unix/kernel/k_proc.c} keeps at most eight of them in a static
 array: a name, a state (@tt{FREE}, @tt{RUNNING}, @tt{BLOCKED} or
 @tt{ZOMBIE}), the parent's id, the child a blocked process waits for,
 the entry and stack the program starts with, the exit code, a saved
 user context and a level-1 page table of 16 KB. The pages that back
 the table come from a fixed arena of physical memory
 (@racket[0x41000000] to @racket[0x43000000]), handed out by
-@filepath{kernel/unix/k_page.c} (@secref["guide-unix-cow"]).
+@filepath{unix/kernel/k_page.c} (@secref["guide-unix-cow"]).
 
 @racket[k_proc_spawn] loads the file's ELF into a fresh table and
 @racket[k_proc_run] enters the program from the registers the spawn
@@ -420,7 +420,7 @@ has had every register, so the kernel code at the resume point tells
 the compiler so (an empty @tt{asm} with every register clobbered): the
 faults this avoids are subtle, see docs/HISTORY.md.
 
-The lesson runs @filepath{examples/unix/user_hello.c} four times
+The lesson runs @filepath{unix/examples/user_hello.c} four times
 (@secref["guide-unix-m8"] has the last two). The first process
 (argument 0) reads a kernel address and is stopped by the kernel: a
 fault in one process ends that process and nothing else. The second
@@ -445,13 +445,13 @@ bits [19:12] of the address as the index into that table. The level-2
 tables come from a pool the HAL keeps, 32 of them, one taken for each
 megabyte a table maps and given back when the table is cleared
 (@racket[hal_mmu_user_table_clear]). The pages the entries point at
-come from @filepath{kernel/unix/k_page.c}: the same arena of physical
+come from @filepath{unix/kernel/k_page.c}: the same arena of physical
 memory as before (@racket[0x41000000] to @racket[0x43000000]), now in
 8192 pages, one bit per page saying allocated and one byte per page
 counting the tables that map it. The loader maps a page per page of a
 segment (@racket[load_segment]), and the stack is 16 pages.
 
-@bold{fork} (@filepath{kernel/unix/k_proc.c}) walks the parent's table
+@bold{fork} (@filepath{unix/kernel/k_proc.c}) walks the parent's table
 with @racket[hal_mmu_user_next_page], maps every page at the same user
 address into the child with the same physical address
 (@racket[hal_mmu_user_map]), and then marks the entry read-only in both
@@ -468,7 +468,7 @@ still writes the page through its own table and only a program's
 store faults: a data abort with the write bit set. The abort handler
 (@racket[abort_fault]) asks the kernel first, with a hook like the
 preemption one: @racket[hal_user_fault(far, write)]. The kernel
-(@filepath{kernel/unix/k_proc.c}) looks up the page for the faulting
+(@filepath{unix/kernel/k_proc.c}) looks up the page for the faulting
 address in the running process's table (@racket[hal_mmu_user_page]);
 if it maps a page of the arena read-only and more than one table maps
 it (@racket[k_page_refs]), it allocates a page, copies the 4 KB through
@@ -509,27 +509,27 @@ closes; it is started from @tt{/bin/user_hello}, a file; and it can
 the files depend on each other in one direction:
 
 @itemize[
- @item{@filepath{kernel/unix/k_dev.c}: a @bold{character device} is a
+ @item{@filepath{unix/kernel/k_dev.c}: a @bold{character device} is a
  name and two functions, read and write, between a kernel buffer and
  the device. @filepath{k_console.c} is the first driver: the HAL's UART
  as @tt{/dev/console}. A write to it is the plain bytes, no prefix: the
  kernel's own @racket[k_printf] and the program's output share the port
  without knowing of each other.}
- @item{@filepath{kernel/unix/k_vfs.c}: the @bold{virtual file system}
+ @item{@filepath{unix/kernel/k_vfs.c}: the @bold{virtual file system}
  turns a path into a vnode, one of a few kinds of thing (a device, a
  file, a directory), through a mount table keyed by the first component
  of the path; the rest of the path belongs to the file system, which
  resolves it one component at a time (@secref["guide-unix-dir"]).
  @tt{/dev} is the device table; @tt{/bin} is a ROM file system.}
- @item{@filepath{kernel/unix/k_romfs.c}: the @bold{ROM file system} reads
+ @item{@filepath{unix/kernel/k_romfs.c}: the @bold{ROM file system} reads
  an image the build tool made: each program's ELF as a record of name
  and bytes, and a directory as a record whose bytes are records. The
  image is what a disk will hold; the kernel reads it in place.}
- @item{@filepath{kernel/unix/k_file.c}: an @bold{open file} is a vnode
+ @item{@filepath{unix/kernel/k_file.c}: an @bold{open file} is a vnode
  and a position, shared by every descriptor that refers to it. Each
  process has four descriptors; fork copies the table, so parent and
  child share the open files (and the position); exit closes them.}
- @item{@filepath{kernel/unix/k_user.c}: the copies between a user
+ @item{@filepath{unix/kernel/k_user.c}: the copies between a user
  address and a kernel buffer. Every byte that crosses a system call goes
  through here, bounded by the kernel.}
 ]
@@ -552,7 +552,7 @@ back when a process exits (its parent reaps it) or execs. Before, a
 process that exited left its sections behind; now the lesson runs
 three processes in a row out of the same slot and the same memory.
 
-The lesson runs @filepath{examples/unix/user_hello.c} three times from
+The lesson runs @filepath{unix/examples/user_hello.c} three times from
 @tt{/bin/user_hello}. The first (argument 0) faults as before. The
 second (argument 1) forks as before, writing through a descriptor this
 time. The third (argument 2) execs @tt{/bin/user_hello} with argument 3
@@ -567,7 +567,7 @@ Until milestone 8 a process ran until it called the kernel, fork ran
 the child to its exit inside the parent's fork, and a program that never
 called the kernel ran forever. Milestone 8 gives the unix profile the
 one thing that makes it feel like a Unix: the kernel decides who runs.
-Everything is in @filepath{kernel/unix/k_proc.c}, in three parts.
+Everything is in @filepath{unix/kernel/k_proc.c}, in three parts.
 
 @bold{The loop.} @racket[k_proc_run] is the scheduler. It picks the next
 @tt{RUNNING} process after the one that ran last, round robin over the
@@ -662,7 +662,7 @@ name the entry. Milestone 8 (2) makes the rest of the path the file
 system's business, and a directory a thing a program can read.
 
 @bold{A directory is a list of names.} In the ROM image
-(@filepath{kernel/unix/k_romfs.h}) a record is now a file (@tt{'R'}) or
+(@filepath{unix/kernel/k_romfs.h}) a record is now a file (@tt{'R'}) or
 a directory (@tt{'D'}); a directory's bytes are a record stream of its
 own, its entries, ending with the zero record like the image itself.
 So @tt{/bin} is the image, @tt{/bin/etc} is the record @tt{etc} whose
@@ -712,7 +712,7 @@ points. Each is a lesson of its own; see docs/HISTORY.md.}
 @subsection[#:tag "guide-unix-ramfs"]{Unix: a writable file system}
 
 A ROM image can be read and that is all it can do. Milestone 8 (4)
-adds @filepath{kernel/unix/k_ramfs.c}, a file system a program can
+adds @filepath{unix/kernel/k_ramfs.c}, a file system a program can
 write, mounted at @tt{/tmp}: eight files of up to eight pages each, no
 directories below the mount point, no unlink, gone at reset. It is
 small on purpose; the lesson is in what had to change for a write to
@@ -724,8 +724,8 @@ be possible at all, and nothing of it is in the RAM file system.
  (@racket[k_vfs_read_fn], @racket[k_vfs_write_fn]): the ROM file system
  answers a read with a copy out of the image and has no write; the RAM
  file system keeps each file as an array of page pointers
- (@filepath{kernel/unix/k_page.c}) and fills a page as the write
- reaches it. @filepath{kernel/unix/k_file.c} reads and writes through
+ (@filepath{unix/kernel/k_page.c}) and fills a page as the write
+ reaches it. @filepath{unix/kernel/k_file.c} reads and writes through
  the functions and moves the position by what came back; it does not
  know where the bytes are. A file whose bytes are in one array keeps
  @racket[data] for them; one that keeps them elsewhere sets
@@ -753,7 +753,7 @@ refused write and 1 for the refused create (1611). Exit 7.
 
 A Unix program does not call @racket[hal_user_syscall]; it calls
 @tt{open}, @tt{read}, @tt{fork}. Milestone 8 (5) gives it those names:
-@filepath{compat/posix} is a set of headers (@tt{unistd.h},
+@filepath{unix/compat/posix} is a set of headers (@tt{unistd.h},
 @tt{fcntl.h}, @tt{pthread.h}, @tt{sys/mman.h}) in which every function
 is a @tt{static inline} wrapper on one system call, with C types around
 it. Nothing in the kernel knows the layer exists: the kernel's ABI stays
@@ -770,7 +770,7 @@ small file or one more case:
  @item{@bold{dup} (@racket[k_file_dup]): a second descriptor for the
  same open file description, so the same position. A description
  already counted its descriptors; dup adds one.}
- @item{@bold{pipe} (@filepath{kernel/unix/k_pipe.c}): a ring of 64 bytes
+ @item{@bold{pipe} (@filepath{unix/kernel/k_pipe.c}): a ring of 64 bytes
  with a read function and a write function, which makes it a file
  vnode (@secref["guide-unix-ramfs"]) and nothing more: the rest of the
  kernel has no pipe case. @tt{pipe(fds)} gets two descriptors, one
@@ -916,8 +916,8 @@ section adds @tt{select}.}
 Milestone 9 (2) to (4) put the pieces a program needs to start other
 programs on top of the pipes of the last section: @tt{execve} with
 arguments, @tt{waitpid} for any child, @tt{dup2}, @tt{sbrk} and
-@tt{select}. The lesson is a two-program shell, @filepath{examples/unix/sh.c},
-that runs @filepath{examples/unix/echo.c}.
+@tt{select}. The lesson is a two-program shell, @filepath{unix/examples/sh.c},
+that runs @filepath{unix/examples/echo.c}.
 
 @bold{Arguments across an exec.} @tt{exec} took one number in r0; a
 program that starts others needs a vector of strings. The strings live
@@ -966,7 +966,7 @@ it. The pages start at the next page boundary
 
 @bold{select.} A process with two pipes waits for whichever is ready.
 An @tt{fd_set} is one word, a bit per descriptor
-(@racket[K_FD_SET_MAX] 32; @filepath{compat/posix/sys/select.h}).
+(@racket[K_FD_SET_MAX] 32; @filepath{unix/compat/posix/sys/select.h}).
 @racket[k_file_select] asks each vnode through its @racket[ready] hook
 (1 answered now, 0 would block; NULL is always ready, a file or a
 device); if anything asked about is ready, the sets are reduced to what
@@ -1012,7 +1012,7 @@ both); @tt{execve} has no environment, and a fault on a bad
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
 Milestone 2 adds the primitives every RTOS is built from. Start with
-@filepath{kernel/rtos/k_wait.c}: the wait-list helpers come first and
+@filepath{rtos/kernel/k_wait.c}: the wait-list helpers come first and
 every primitive is expressed through them.
 
 @itemize[
@@ -1046,12 +1046,12 @@ every primitive is expressed through them.
   returns.}
 ]
 
-The lessons in @filepath{examples/rtos/} run all six in a deterministic
+The lessons in @filepath{rtos/examples/} run all six in a deterministic
 order; @tt{racket tools/build.rkt test} asserts that order.
 
 @subsection[#:tag "guide-rtos-m3"]{RTOS: the same kernel through the FreeRTOS API}
 
-@filepath{compat/freertos/} is the one directory where history is welcome.
+@filepath{rtos/compat/freertos/} is the one directory where history is welcome.
 It gives the FreeRTOS names to the primitives of milestone 2 so that a
 reader who already knows FreeRTOS can start from what they know and read
 backwards, and so that code written for FreeRTOS compiles against a kernel
@@ -1060,7 +1060,7 @@ small enough to read in an afternoon. The headers mirror FreeRTOS's own
 @filepath{semphr.h}, @filepath{event_groups.h}); each has one
 @filepath{.c} file.
 
-The mapping, in the order the demo @filepath{examples/rtos/demo_freertos.c}
+The mapping, in the order the demo @filepath{rtos/examples/demo_freertos.c}
 uses it:
 
 @tabular[#:sep @hspace[2]
@@ -1111,7 +1111,7 @@ never run.
 
 @subsection[#:tag "guide-rtos-m4"]{RTOS: the same kernel through the AUTOSAR OS API}
 
-@filepath{compat/autosar/} is the second place where history is welcome,
+@filepath{rtos/compat/autosar/} is the second place where history is welcome,
 and it is a different kind of history. FreeRTOS is what people write;
 AUTOSAR OS (ISO 17356-3, OSEK with extensions) is what car makers
 certify. Its model is static to the point of being configured rather
@@ -1122,7 +1122,7 @@ ceiling; alarms on a counter activate tasks or set events. Every
 object is written the way a generator would write it, as a list
 expanded by X macros in the application's configuration.
 
-The demo @filepath{examples/rtos/demo_autosar.c} is one configuration
+The demo @filepath{rtos/examples/demo_autosar.c} is one configuration
 block and three task bodies. It uses one-shot and periodic alarms, an
 ISR that sets an event, an extended task that waits twice, a resource
 and a spinlock. The mapping:
@@ -1265,13 +1265,13 @@ standard's own error for the rest.
  tables of 4 KB pages (@racket[hal_mmu_user_map] on a page,
  @racket[hal_mmu_user_next_page] to walk one, @racket[hal_mmu_user_table_clear]
  to empty one), a page allocator with a count of tables per page
- (@filepath{kernel/unix/k_page.c}), and makes fork lazy: the child
+ (@filepath{unix/kernel/k_page.c}), and makes fork lazy: the child
  maps the parent's pages, read-only in both tables, and a write fault
  copies just that page (@racket[hal_user_fault],
  @racket[hal_mmu_user_protect], @racket[hal_mmu_user_page]).}
  @item{@secref["guide-unix-posix"] gives programs the POSIX names
- (@filepath{compat/posix}): @tt{dup}, a pipe as a vnode whose read and
- write functions are a ring of bytes (@filepath{kernel/unix/k_pipe.c}),
+ (@filepath{unix/compat/posix}): @tt{dup}, a pipe as a vnode whose read and
+ write functions are a ring of bytes (@filepath{unix/kernel/k_pipe.c}),
  @tt{sleep} with a tick to wake on, @tt{mmap} at the space's next free
  address, and threads: processes that share an address space
  (@racket[k_space]).}
@@ -1391,7 +1391,7 @@ program: @racket[saved] holds the program's registers. The kernel
 returns true when it keeps them (the process has used its time slice) and
 the HAL then returns from the interrupt as from a suspended system call;
 false when the program is to go on. Defined in
-@filepath{kernel/unix/k_proc.c}; never asked while the kernel is in a
+@filepath{unix/kernel/k_proc.c}; never asked while the kernel is in a
 system call, since a call is never interrupted by a switch.}
 
 @defproc[(hal_user_fault [far exact-nonnegative-integer?] [write boolean?]) boolean?]{Cortex-A,
@@ -1402,9 +1402,9 @@ table so that the access can be retried (copy on write,
 @secref["guide-unix-cow"]: a shared read-only page is copied, or
 made writable when the writer is its only user); false when the
 program is at fault and is to be stopped. Defined in
-@filepath{kernel/unix/k_proc.c}.}
+@filepath{unix/kernel/k_proc.c}.}
 
-@subsection{User tables: @filepath{hal/mmu.h}, @filepath{kernel/unix/k_page.h}}
+@subsection{User tables: @filepath{hal/mmu.h}, @filepath{unix/kernel/k_page.h}}
 
 @defproc[(hal_mmu_user_map [table bytes?] [va exact-nonnegative-integer?] [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
 @racket[size] bytes of normal memory at user address @racket[va] to
@@ -1434,7 +1434,7 @@ reaped); the caller flushes the TLB afterwards.}
 @defproc[(hal_mmu_tlb_flush) void?]{Forgets the cached translations;
 needed after a change to a table the CPU is using.}
 
-@subsection{Pages: @filepath{kernel/unix/k_page.h}}
+@subsection{Pages: @filepath{unix/kernel/k_page.h}}
 
 @defproc[(k_page_alloc) exact-nonnegative-integer?]{A free page of the
 arena (@racket[K_PAGE_ARENA_PA] to @racket[K_PAGE_ARENA_END], 8192 of 4
@@ -1466,7 +1466,7 @@ across the call.}
 
 @section[#:tag "ref-threads"]{Kernel threads (unix)}
 
-Defined in @filepath{kernel/unix/k_thread.h}. Cooperative: a thread runs
+Defined in @filepath{unix/kernel/k_thread.h}. Cooperative: a thread runs
 until it yields or exits.
 
 @defproc[(k_thread_create [name string?] [fn procedure?] [arg any/c] [stack vector?] [stack-size exact-nonnegative-integer?]) thread?]{Registers
@@ -1493,7 +1493,7 @@ far, not counting thread 0.}
 
 @section[#:tag "ref-elf"]{ELF loader (unix)}
 
-Defined in @filepath{kernel/unix/k_elf.h}.
+Defined in @filepath{unix/kernel/k_elf.h}.
 
 @defproc[(k_elf_check [image bytes?] [size exact-nonnegative-integer?] [info (or/c false? (box/c k_elf-info?))]) boolean?]{Checks
 that @racket[image] is an ELF @racket[k_elf_load] would load: a 32-bit
@@ -1513,7 +1513,7 @@ false.}
 
 @section[#:tag "ref-proc"]{Processes (unix)}
 
-Defined in @filepath{kernel/unix/k_proc.h}. System calls:
+Defined in @filepath{unix/kernel/k_proc.h}. System calls:
 @racket[K_SYS_FORK] (10), @racket[K_SYS_WAIT] (11), @racket[K_SYS_GETPID]
 (12), @racket[K_SYS_EXEC] (13), @racket[K_SYS_TICKS] (14),
 @racket[K_SYS_YIELD] (15), @racket[K_SYS_EXECVE] (29),
@@ -1610,7 +1610,7 @@ kernel's @racket[hal_user_syscall_handler] through the functions below,
 with the program's bytes copied in and out by @racket[k_user_in] and
 @racket[k_user_out].
 
-@subsection{Devices: @filepath{kernel/unix/k_dev.h}}
+@subsection{Devices: @filepath{unix/kernel/k_dev.h}}
 
 @defproc[(k_dev_register [dev k_dev?]) boolean?]{Puts the device in the
 table under its name; false when the table is full or the name is taken.
@@ -1619,9 +1619,9 @@ both between a kernel buffer and the device.}
 @defproc[(k_dev_find [name string?]) (or/c false? k_dev?)]{The device with
 that name.}
 @defproc[(k_console_init) void?]{Registers the HAL's UART as the device
-@tt{console} (@filepath{kernel/unix/k_console.c}).}
+@tt{console} (@filepath{unix/kernel/k_console.c}).}
 
-@subsection{Paths: @filepath{kernel/unix/k_vfs.h}}
+@subsection{Paths: @filepath{unix/kernel/k_vfs.h}}
 
 @defproc[(k_vfs_mount [prefix string?] [lookup procedure?] [create (or/c procedure? #f)]) boolean?]{Mounts
 a file system at @tt{/<prefix>}: @racket[(lookup path out)] answers for
@@ -1677,7 +1677,7 @@ type of a file's write function: @racket[n] bytes at @racket[pos],
 extending the file's size in the vnode; -1 when the file system has
 no room.}
 
-@subsection{Open files: @filepath{kernel/unix/k_file.h}}
+@subsection{Open files: @filepath{unix/kernel/k_file.h}}
 
 @defproc[(k_file_open [pid pid?] [path string?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
 the path for the process: a new open file description (the vnode and a
@@ -1717,7 +1717,7 @@ descriptors are the parent's, sharing the descriptions.}
 @defproc[(k_file_exit [pid pid?]) void?]{Closes every descriptor of the
 process.}
 
-@subsection{The ROM file system: @filepath{kernel/unix/k_romfs.h}}
+@subsection{The ROM file system: @filepath{unix/kernel/k_romfs.h}}
 
 @defproc[(k_romfs_mount [image bytes?] [size exact-nonnegative-integer?]) boolean?]{Mounts
 the image at @tt{/bin}, read-only. The format is a sequence of 4-byte aligned
@@ -1729,16 +1729,16 @@ its entries. The build tool writes it (@racket[build-romfs] in
 @filepath{tools/build.rkt}); a file named @tt{dir/name} in its file list
 becomes the record @tt{name} in the directory @tt{dir}.}
 
-@subsection{The RAM file system: @filepath{kernel/unix/k_ramfs.h}}
+@subsection{The RAM file system: @filepath{unix/kernel/k_ramfs.h}}
 
 @defproc[(k_ramfs_mount) void?]{Mounts a writable file system at
 @tt{/tmp}: @racket[K_RAMFS_FILES] files, flat, each up to
-@racket[K_RAMFS_MAX_PAGES] pages of @racket[K_PAGE] (@filepath{kernel/unix/k_page.h}),
+@racket[K_RAMFS_MAX_PAGES] pages of @racket[K_PAGE] (@filepath{unix/kernel/k_page.h}),
 made by @racket[k_file_open] with @racket[K_OPEN_CREAT], gone at reset. A
 read or write goes a page at a time; a page the file never reached
 reads as zero.}
 
-@subsection{Pipes: @filepath{kernel/unix/k_pipe.h}}
+@subsection{Pipes: @filepath{unix/kernel/k_pipe.h}}
 
 @defproc[(k_pipe_create [rd (box/c k_vnode?)] [wr (box/c k_vnode?)]) boolean?]{Makes
 a pipe (a ring of @racket[K_PIPE_BYTES] bytes, at most @racket[K_PIPE_MAX]
@@ -1749,7 +1749,7 @@ write end is closed (0); a write that does not fit blocks until a read
 makes room, returns -1 with no read end open, and is refused when it is
 longer than the pipe.}
 
-@subsection{The POSIX layer: @filepath{compat/posix}}
+@subsection{The POSIX layer: @filepath{unix/compat/posix}}
 
 The layer is four headers of static inline functions, one system call
 each; the manual gives them here as the program sees them.
@@ -1776,7 +1776,7 @@ the caller's address space; with @racket[pthread_join]
 zeroed pages for @racket[len] bytes at the address space's next free
 address (@racket[K_SYS_MMAP]); @racket[addr] is ignored.}
 
-@subsection{User memory: @filepath{kernel/unix/k_user.h}}
+@subsection{User memory: @filepath{unix/kernel/k_user.h}}
 
 @defproc[(k_user_in [dst bytes?] [src exact-nonnegative-integer?] [n exact-nonnegative-integer?]) void?]{Copies
 @racket[n] bytes from a user address into a kernel buffer; the caller
@@ -1936,7 +1936,7 @@ blocks.}
 @section[#:tag "ref-compat"]{FreeRTOS compatibility}
 
 The signatures follow FreeRTOS; the types are the ones defined in
-@filepath{compat/freertos/FreeRTOS.h}. Every function below is a direct
+@filepath{rtos/compat/freertos/FreeRTOS.h}. Every function below is a direct
 call into the RTOS API above; see @secref["guide-rtos-m3"] for the
 mapping and the differences.
 
@@ -1974,8 +1974,8 @@ for bits; returns the bits that satisfied the wait, 0 on timeout.}
 @section[#:tag "ref-autosar"]{AUTOSAR OS compatibility}
 
 The names and return codes follow ISO 17356-3; the types are the ones
-defined in @filepath{compat/autosar/Os.h} and
-@filepath{compat/autosar/Std_Types.h}. Every service returns a
+defined in @filepath{rtos/compat/autosar/Os.h} and
+@filepath{rtos/compat/autosar/Std_Types.h}. Every service returns a
 @racket[StatusType]: @racket[E_OK] or one of the standard's
 @racket[E_OS_*] codes. See @secref["guide-rtos-m4"] for the mapping.
 

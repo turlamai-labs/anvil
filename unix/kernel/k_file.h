@@ -1,0 +1,96 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ji Ren
+ *
+ * Open files for the unix profile. Two layers, as in Unix:
+ *
+ *   An open file description (struct k_file) is one opening of a file:
+ *   the vnode and the position in it. It lives in a kernel-wide table,
+ *   and is shared by every descriptor that refers to it.
+ *
+ *   A descriptor is a small number per process (K_MAX_FDS of them) that
+ *   points at a description. fork copies the table, so parent and child
+ *   share the descriptions: a read by the child moves the position the
+ *   parent sees. That is what makes "|"-style sharing between processes
+ *   work later.
+ *
+ * A description is freed when its last descriptor closes or its owner
+ * exits. There is no dup or pipe yet; both are small additions to this
+ * file. Reads and writes take kernel buffers: the system call layer
+ * (k_user.h) copies between the program and these.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <unix/kernel/k_proc.h>
+#include <unix/kernel/k_vfs.h>
+
+#define K_MAX_FDS 8u      /* descriptors per process */
+#define K_OPEN_MAX 16u    /* open file descriptions in the kernel */
+#define K_FD_NONE (-1)
+#define K_FD_SET_MAX 32u  /* descriptors a select set can hold (one word) */
+
+/* dup2 (k_file_dup2). */
+#define K_SYS_DUP2 31u
+/* select: a0 the number of descriptors to look at, a1 and a2 user
+ * addresses of the read and write sets (a word of bits, 0 for none);
+ * the sets are rewritten with the descriptors ready, the result is
+ * how many are (k_file_select). */
+#define K_SYS_SELECT 34u
+
+/* Flags of k_file_open, the same values as POSIX's O_*
+ * (unix/compat/posix/fcntl.h). */
+#define K_OPEN_RDONLY 0u
+#define K_OPEN_WRONLY 1u
+#define K_OPEN_RDWR 2u
+#define K_OPEN_CREAT 4u   /* make the file when it is not there (k_ramfs) */
+
+/* Opens the path for the process and returns its descriptor (the lowest
+ * free one), or K_FD_NONE when the path does not resolve, the process
+ * has no descriptor left or the table of descriptions is full. With
+ * K_OPEN_CREAT a missing file is made in the file system mounted there
+ * (false from the file system when it is read-only: /bin, /dev). */
+int k_file_open(k_pid pid, const char *path, uint32_t flags);
+
+/* Opens a vnode the kernel already has (a pipe's end, k_pipe.h) under
+ * the flags; K_FD_NONE when no descriptor or description is free. */
+int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags);
+
+/* A new descriptor for the same open file description (the same
+ * position): POSIX dup. K_FD_NONE when nothing is free or fd is bad. */
+int k_file_dup(k_pid pid, int fd);
+
+/* dup2: makes `newfd` a descriptor for the same description as `oldfd`
+ * (closing what `newfd` held, if anything). Returns newfd, or
+ * K_FD_NONE when newfd is out of range or oldfd is bad. */
+int k_file_dup2(k_pid pid, int oldfd, int newfd);
+
+/* select: for every descriptor below `nfds` that is set in *readfds or
+ * *writefds, whether a read (a write) would be answered now. When none
+ * would, the process is put among the waiters of every vnode it asked
+ * about and blocked until one is ready (k_proc_block); the call is made
+ * again then. The two words are rewritten with the descriptors that are
+ * ready; the return value is how many are, or -1 on a bad descriptor. */
+int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefds);
+
+/* Reads up to n bytes into the kernel buffer buf; returns the number of
+ * bytes read (0 at end of file), or -1 on a bad descriptor or a
+ * descriptor opened for writing only. */
+int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n);
+
+/* Writes n bytes from the kernel buffer buf; returns the number written,
+ * or -1 on a bad descriptor, a descriptor opened for reading only, or a
+ * vnode that cannot be written. */
+int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n);
+
+/* Closes the descriptor (the description when that was its last one).
+ * Returns 0, or -1 on a bad descriptor. */
+int k_file_close(k_pid pid, int fd);
+
+/* Makes the child's descriptors the parent's, sharing the descriptions. */
+void k_file_fork(k_pid parent, k_pid child);
+
+/* Closes every descriptor of the process: the process has exited. */
+void k_file_exit(k_pid pid);

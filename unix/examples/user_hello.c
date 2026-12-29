@@ -1,0 +1,424 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ji Ren
+ *
+ * The user program of the unix profile. The build tool links it as an
+ * ELF of its own (unix/boards/virt/user.ld) and hands the bytes to the kernel,
+ * which loads it (unix/kernel/k_elf.c) into a process (k_proc.c). Nothing
+ * of the program is inside the kernel image; the kernel knows only its
+ * file, its exit code and the fact that it forked.
+ *
+ * The program does what a Unix program does: it opens a file, writes to
+ * it, forks, waits and exits, and with arg 2 it execs itself to become
+ * the image with arg 3. Its output goes through "/dev/console", a
+ * character device the kernel registered (k_console.c), found by the
+ * path (k_vfs.c) and held open as a descriptor (k_file.c): there is no
+ * "print" system call, only write. The program itself is a file,
+ * /bin/user_hello in the ROM file system (k_romfs.c). The trap under
+ * all of it is hal_user_syscall (hal/user.h), the one instruction of
+ * the kernel's ABI that lives in user code.
+ *
+ * With arg == 0 it also tries to read the kernel, which is what the
+ * lesson is about: the read faults, and the kernel gets a precise report
+ * with the address instead of a corrupted kernel. With arg == 1 it
+ * forks: the child inherits the open console and its own copy of the
+ * data; both write, both yield, and the kernel's lines show whose turn
+ * it is. The child exits with 7; the parent waits for that code (which
+ * blocks it, since the child still runs when it asks) and exits with it.
+ * never calls yield: it asks for the tick count and spins for ten ticks,
+ * and only the kernel's preemption gives anything else a turn. With
+ * arg == 5 it lists the directories "/bin" and "/dev" (one name per
+ * read) and reads "/bin/etc/motd", a file below a directory.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <hal/user.h>
+#include <unix/kernel/k_file.h>
+#include <unix/kernel/k_proc.h>
+
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/select.h>
+#include <unistd.h>
+
+#define SYS_REPORT 2u
+#define BAD_FD (-1)
+
+static const char g_greeting[] = "hello from user mode\n";
+static const char g_child[] = "hello from the child\n";
+static const char g_parent[] = "hello again from the parent\n";
+static const char g_parent_first[] = "hello from the parent\n";
+static const char g_child_again[] = "hello from the child again\n";
+static const char g_parent_again[] = "hello from the parent again\n";
+static const char g_execed[] = "hello from the exec'd image\n";
+static const char g_console[] = "/dev/console";
+static const char g_missing[] = "/dev/nothing";
+static const char g_self[] = "/bin/user_hello";
+static const char g_ram_text[] = "written to /tmp\n";
+static const char g_posix_intro[] = "posix: dup, pipe, mmap, pthread\n";
+static const char g_pipe_text[] = "ping";
+static uint32_t g_thread_hits;   /* arg 7: the threads write it, the parent reads it */
+
+/* A thread's function: runs in the creator's address space, so it
+ * writes the creator's variables. The stack it runs on is the kernel's
+ * mapping for the thread; its address is one thing two threads never
+ * share. */
+static void *thread_body(void *arg)
+{
+    (void)arg;
+    g_thread_hits = g_thread_hits + 1u;
+    return NULL;
+}
+static uint32_t g_own = 0x1234u;          /* .data: in the file */
+static uint32_t g_zero;                   /* .bss: the kernel zeroes it */
+
+static uint32_t str_len(const char *s)
+{
+    uint32_t n = 0u;
+    while (s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+/* The program's libc: the kernel's calls with C types around them. */
+static int open_file(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, K_OPEN_RDWR, 0u);
+}
+
+/* open with O_CREAT: the file is made when it is not there. */
+static int open_create(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_OPEN, (uint32_t)path, K_OPEN_RDWR | K_OPEN_CREAT, 0u);
+}
+
+static uint32_t write_file(int fd, const char *s)
+{
+    return hal_user_syscall(K_SYS_WRITE, (uint32_t)fd, (uint32_t)s, str_len(s));
+}
+
+static uint32_t close_file(int fd)
+{
+    return hal_user_syscall(K_SYS_CLOSE, (uint32_t)fd, 0u, 0u);
+}
+
+static int exec_file(const char *path, uint32_t arg)
+{
+    return (int)hal_user_syscall(K_SYS_EXEC, (uint32_t)path, arg, 0u);
+}
+
+static int read_file(int fd, char *buf, uint32_t n)
+{
+    return (int)hal_user_syscall(K_SYS_READ, (uint32_t)fd, (uint32_t)buf, n);
+}
+
+/* Lists a directory: each read returns one name, 0 ends the list. */
+static void list_dir(int con, const char *title, const char *path)
+{
+    static char buf[64];
+    write_file(con, title);
+    int dir = open_file(path);
+    int n;
+    while ((n = read_file(dir, buf, sizeof buf)) > 0) {
+        write_file(con, "  ");
+        write_file(con, buf);
+        write_file(con, "\n");
+    }
+    close_file(dir);
+}
+
+/* Entry: r0 = arg, from the kernel: spawn's argument, or exec's. */
+__attribute__((noreturn)) void user_main(uint32_t arg)
+{
+    /* arg 3 is the image exec'd below: the same file, a new program. Its
+     * descriptor 0 is the console the previous image opened: exec keeps
+     * open files, so the new program writes through the old one's fd. */
+    if (arg == 3u) {
+        write_file(0, g_execed);
+        hal_user_syscall(SYS_REPORT, 4242u, 0u, 0u);
+        close_file(0);
+        hal_user_syscall(HAL_SYS_EXIT, 5u, 0u, 0u);
+    }
+
+    /* arg 4: a program that never yields. It asks for the tick count
+     * (a system call) and spins for ten ticks otherwise; only the
+     * kernel's preemption gives anything else a turn, and the kernel's
+     * own lines show it happening. */
+    if (arg == 4u) {
+        uint32_t start = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        while (hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u) - start < 10u) {
+        }
+        hal_user_syscall(SYS_REPORT, 4444u, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 5u, 0u, 0u);
+    }
+
+    /* arg 5: directories. "/bin" and "/dev" are directories: reading one
+     * returns a name per call and 0 at the end. A file below a directory
+     * is a path with more than one component, which the kernel resolves
+     * one component at a time. */
+    if (arg == 5u) {
+        static char buf[64];
+        int con = open_file(g_console);
+        list_dir(con, "dir /bin:\n", "/bin");
+        list_dir(con, "dir /dev:\n", "/dev");
+        int motd = open_file("/bin/etc/motd");
+        int n = read_file(motd, buf, sizeof buf);
+        write_file(con, "motd: ");
+        write_file(con, buf);
+        close_file(motd);
+        hal_user_syscall(SYS_REPORT, (uint32_t)n, 0u, 0u);
+        close_file(con);
+        hal_user_syscall(HAL_SYS_EXIT, 6u, 0u, 0u);
+    }
+
+    /* arg 6: a writable file. "/tmp/hello" is made by the open (the
+     * flag K_OPEN_CREAT), written, closed; opened again it reads back
+     * what was written, as a file should. The same open on /bin makes
+     * nothing (the ROM image is read-only) and a write to a file there
+     * returns -1. */
+    if (arg == 6u) {
+        static char buf[64];
+        int con = open_file(g_console);
+        int fd = open_create("/tmp/hello");
+        write_file(fd, g_ram_text);
+        close_file(fd);
+        fd = open_file("/tmp/hello");
+        int got = read_file(fd, buf, sizeof buf);
+        close_file(fd);
+        write_file(con, "tmp: ");
+        write_file(con, buf);
+        /* Writing the ROM image is refused with -1, and so is making a
+         * file in it: the counts in the report are 1 for each refusal. */
+        int rom = open_file("/bin/etc/motd");
+        int refused = (int)write_file(rom, g_ram_text);
+        int nofile = open_create("/bin/none");
+        hal_user_syscall(SYS_REPORT, (uint32_t)got * 100u + (refused == -1 ? 10u : 0u) +
+                                        (nofile == BAD_FD ? 1u : 0u), 0u, 0u);
+        close_file(rom);
+        close_file(con);
+        hal_user_syscall(HAL_SYS_EXIT, 7u, 0u, 0u);
+    }
+
+    /* arg 7: the POSIX layer (unix/compat/posix), with its names. dup makes
+     * a second descriptor for the console; a pipe carries bytes from
+     * one descriptor to another; mmap gives pages the program did not
+     * have; a thread runs in this address space and so sees this
+     * program's variables; sleep blocks for a second. The report packs
+     * the facts: the dup'd fd (1), the pipe's length, the mmap'd word,
+     * the thread's writes (2), the slept ticks. */
+    if (arg == 7u) {
+        static char buf[16];
+        int con = open(g_console, O_WRONLY);
+        int out = dup(con);
+        write(out, g_posix_intro, sizeof g_posix_intro - 1u);
+        int fds[2];
+        pipe(fds);
+        write(fds[1], g_pipe_text, 4u);
+        int got = read(fds[0], buf, sizeof buf);
+        write(out, "pipe: ", 6u);
+        write(out, buf, (size_t)got);
+        write(out, "\n", 1u);
+        volatile uint32_t *heap = mmap(NULL, 8192u);
+        heap[2047] = 0x5a5au;
+        pthread_t t1 = 0, t2 = 0;
+        pthread_create(&t1, thread_body, NULL);
+        pthread_create(&t2, thread_body, NULL);
+        pthread_join(t1, NULL);
+        pthread_join(t2, NULL);
+        uint32_t t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        sleep(1u);
+        uint32_t slept = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u) - t0;
+        write(out, "thread: ", 8u);
+        buf[0] = (char)('0' + g_thread_hits);
+        buf[1] = '\n';
+        write(out, buf, 2u);
+        hal_user_syscall(SYS_REPORT, (uint32_t)got * 100000u + heap[2047] + g_thread_hits * 1000u +
+                                        slept, 0u, 0u);
+        close(fds[0]);
+        close(fds[1]);
+        close(con);
+        close(out);
+        hal_user_syscall(HAL_SYS_EXIT, 8u, 0u, 0u);
+    }
+
+    /* arg 8: a pipe between two processes. The child sleeps first, so
+     * the parent's read finds the pipe empty and waits (k_proc_block);
+     * the child's write wakes it. The child then closes its write end
+     * and exits, the parent closed its own write end before reading,
+     * so the next read is the end of the file: 0. A second pipe with
+     * its read end closed: the write is refused, -1, a broken pipe. The
+     * report packs them: the bytes read (4), the end of file (0), the
+     * broken pipe (1), and the parent exits with the child's code. */
+    if (arg == 8u) {
+        static char buf[64];
+        int con = open(g_console, O_WRONLY);
+        int fds[2];
+        pipe(fds);
+        pid_t child = fork();
+        if (child == 0) {
+            close(fds[0]);
+            sleep(1u);
+            write(fds[1], g_pipe_text, 4u);
+            close(fds[1]);
+            _exit(3);
+        }
+        close(fds[1]);
+        int got = read(fds[0], buf, sizeof buf);      /* waits for the child */
+        write(con, "pipe: ", 6u);
+        write(con, buf, (size_t)got);
+        write(con, " after a wait\n", 14u);
+        int end = read(fds[0], buf, sizeof buf);       /* 0: no writer is left */
+        int other[2];
+        pipe(other);
+        close(other[0]);
+        int broken = write(other[1], "x", 1u) == -1;
+        int status = 0;
+        waitpid(child, &status);
+        hal_user_syscall(SYS_REPORT, (uint32_t)got * 100u + (end == 0 ? 10u : 0u) +
+                                        (broken ? 1u : 0u) + (uint32_t)status * 1000u, 0u, 0u);
+        close(fds[0]);
+        close(other[1]);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, (uint32_t)status, 0u, 0u);
+    }
+
+    /* arg 9: a shell. /bin/sh reads its commands from descriptor 0, so
+     * the pipe's read end is dup2'd onto 0 for the child before it
+     * execs the shell with one argument. The shell runs echo (three
+     * words of arguments reach it), fails to find "nothing" in /bin,
+     * and exits on "exit". The parent waits for any child (waitpid with
+     * -1), and its report packs the child's id and the shell's code. */
+    if (arg == 9u) {
+        static char sh_name[] = "sh";
+        int con = open(g_console, O_WRONLY);
+        int out = dup(con);
+        int fds[2];
+        pipe(fds);
+        pid_t child = fork();
+        if (child == 0) {
+            dup2(fds[0], 0);
+            close(fds[0]);
+            close(fds[1]);
+            char *sh_args[2];
+            sh_args[0] = sh_name;
+            sh_args[1] = NULL;
+            execv("/bin/sh", sh_args);
+            _exit(127);
+        }
+        close(fds[0]);
+        write(fds[1], "echo one two\n", 13u);
+        write(fds[1], "nothing\n", 8u);
+        write(fds[1], "exit\n", 5u);
+        close(fds[1]);
+        int status = 0;
+        pid_t done = waitpid(-1, &status);
+        write(out, "shell: done\n", 12u);
+        hal_user_syscall(SYS_REPORT, (uint32_t)done * 10u + (uint32_t)status, 0u, 0u);
+        close(con);
+        close(out);
+        hal_user_syscall(HAL_SYS_EXIT, 9u, 0u, 0u);
+    }
+
+    /* arg 10: a heap and select. sbrk gives two pages above the
+     * program's data; both ends of them take a write. Two pipes: the
+     * second has a byte in it, so a select on both names it alone. The
+     * byte is read, and the parent lets the child go through a third
+     * pipe (the child waits for that, so the order is fixed); the child
+     * writes into the first, and the select that finds nothing blocks
+     * (k_proc_block) until the write wakes it, and names the first alone.
+     * The report packs the facts. */
+    if (arg == 10u) {
+        int con = open(g_console, O_WRONLY);
+        char *heap = sbrk(0);
+        (void)sbrk(8192);
+        heap[0] = 7;
+        heap[8191] = 9;
+        int a[2], b[2], go[2];
+        pipe(a);
+        pipe(b);
+        pipe(go);
+        pid_t writer = fork();
+        if (writer == 0) {
+            char turn;
+            (void)read(go[0], &turn, 1u);   /* the parent's turn is over */
+            write(a[1], "y", 1u);
+            _exit(1);
+        }
+        write(b[1], "x", 1u);
+        fd_set readers;
+        FD_ZERO(&readers);
+        FD_SET(a[0], &readers);
+        FD_SET(b[0], &readers);
+        int first = select(8, &readers, NULL);
+        int b_first = (int)FD_ISSET(b[0], &readers);
+        int a_first = (int)FD_ISSET(a[0], &readers);
+        char drained;
+        (void)read(b[0], &drained, 1u);   /* b is empty now */
+        write(go[1], "g", 1u);            /* the child may write */
+        FD_ZERO(&readers);
+        FD_SET(a[0], &readers);
+        FD_SET(b[0], &readers);
+        int second = select(8, &readers, NULL);   /* waits for the child */
+        int a_second = (int)FD_ISSET(a[0], &readers);
+        int b_second = (int)FD_ISSET(b[0], &readers);
+        int status = 0;
+        waitpid(writer, &status);
+        hal_user_syscall(SYS_REPORT,
+                         (uint32_t)first * 1000u + (uint32_t)second * 100u + (uint32_t)b_first * 10u +
+                             (uint32_t)a_first + (uint32_t)heap[0] + (uint32_t)heap[8191] * 10000u +
+                             (uint32_t)(a_second + 100u * b_second) * 100000u,
+                         0u, 0u);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, 10u, 0u, 0u);
+    }
+
+    /* A path that is not there: the kernel says so with -1. */
+    int missing = open_file(g_missing);
+    hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);
+
+    int con = open_file(g_console);
+    write_file(con, g_greeting);
+    g_own = g_own + 1u;
+    g_zero = g_own + 1u;
+    hal_user_syscall(SYS_REPORT, g_zero, 0u, 0u);
+    if (arg == 0u) {
+        /* The kernel's text is mapped privileged only: this is a fault. */
+        uint32_t stolen = *(volatile uint32_t *)0xc0081000u;
+        hal_user_syscall(SYS_REPORT, stolen, 0u, 0u);
+    }
+    if (arg == 2u) {
+        /* exec: this image ends here. The file replaces it, and the
+         * descriptor it opened carries over: exec keeps open files.
+         * Only a failed exec comes back. */
+        int r = exec_file(g_self, 3u);
+        hal_user_syscall(SYS_REPORT, r == -1 ? 2u : 0u, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 9u, 0u, 0u);
+    }
+    uint32_t pid = hal_user_syscall(K_SYS_FORK, 0u, 0u, 0u);
+    if (pid == 0u) {
+        /* The child: its own copy of the data, on its own pages. It
+         * writes, gives up the CPU, and writes again: the scheduler
+         * runs its parent in between, because both are RUNNING. */
+        write_file(con, g_child);
+        g_own = g_own + 100u;
+        hal_user_syscall(SYS_REPORT, g_own, 0u, 0u);
+        hal_user_syscall(K_SYS_YIELD, 0u, 0u, 0u);
+        write_file(con, g_child_again);
+        hal_user_syscall(HAL_SYS_EXIT, 7u, 0u, 0u);
+    }
+    /* The parent: its copy is unchanged. It writes, yields (the child's
+     * turn), writes again, then waits: the child is still RUNNING, so
+     * the wait blocks the parent until the child has exited. */
+    write_file(con, g_parent_first);
+    hal_user_syscall(SYS_REPORT, g_own, 0u, 0u);
+    hal_user_syscall(K_SYS_YIELD, 0u, 0u, 0u);
+    write_file(con, g_parent_again);
+    uint32_t code = hal_user_syscall(K_SYS_WAIT, pid, 0u, 0u);
+    write_file(con, g_parent);
+    close_file(con);
+    hal_user_syscall(HAL_SYS_EXIT, code, 0u, 0u);
+    for (;;) {
+    }
+}

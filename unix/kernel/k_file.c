@@ -1,0 +1,324 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Ji Ren
+ *
+ * The two tables. A description counts its descriptors (refs); the last
+ * close frees it. The per-process table is a two-dimensional array of
+ * pointers: the process ids are small and static, like everything else
+ * in the kernel, and a real descriptor table would be one of the things
+ * a process owns and frees on exit. The vnode is held by value: what a
+ * file is does not change while it is open.
+ */
+
+#include <lib/string.h>
+
+#include <unix/kernel/k_file.h>
+
+struct k_file {
+    k_vnode vnode;
+    bool used;
+    uint32_t pos;   /* files only: where the next read starts */
+    uint32_t refs; /* descriptors referring to this description */
+    uint32_t flags; /* K_OPEN_*: what the descriptors may do with it */
+};
+
+static struct k_file s_open[K_OPEN_MAX];
+static struct k_file *s_fds[K_MAX_PROCS][K_MAX_FDS];
+
+static bool pid_ok(k_pid pid)
+{
+    return pid > K_PID_NONE && pid < K_MAX_PROCS;
+}
+
+static struct k_file *desc_get(k_pid pid, int fd)
+{
+    if (!pid_ok(pid) || fd < 0 || (uint32_t)fd >= K_MAX_FDS) {
+        return NULL;
+    }
+    return s_fds[pid][fd];
+}
+
+static int fd_free(k_pid pid)
+{
+    for (int i = 0; (uint32_t)i < K_MAX_FDS; i++) {
+        if (s_fds[pid][i] == NULL) {
+            return i;
+        }
+    }
+    return K_FD_NONE;
+}
+
+static void desc_put(struct k_file *f)
+{
+    f->refs--;
+    if (f->refs == 0u) {
+        /* The last descriptor of the description is gone: a vnode that
+         * counts its open ends (a pipe) is told. */
+        if (f->vnode.closed != NULL) {
+            f->vnode.closed(&f->vnode);
+        }
+        f->used = false;
+    }
+}
+
+int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags)
+{
+    if (!pid_ok(pid)) {
+        return K_FD_NONE;
+    }
+    int fd = fd_free(pid);
+    struct k_file *f = NULL;
+    for (unsigned i = 0; fd != K_FD_NONE && i < K_OPEN_MAX; i++) {
+        if (!s_open[i].used) {
+            f = &s_open[i];
+            break;
+        }
+    }
+    if (f == NULL) {
+        return K_FD_NONE;
+    }
+    f->vnode = *vnode;
+    f->used = true;
+    f->pos = 0u;
+    f->refs = 1u;
+    f->flags = flags;
+    s_fds[pid][fd] = f;
+    if (f->vnode.opened != NULL) {
+        f->vnode.opened(&f->vnode);
+    }
+    return fd;
+}
+
+int k_file_open(k_pid pid, const char *path, uint32_t flags)
+{
+    k_vnode vnode;
+    if (!pid_ok(pid)) {
+        return K_FD_NONE;
+    }
+    if (!k_vfs_lookup(path, &vnode)) {
+        if ((flags & K_OPEN_CREAT) == 0u || !k_vfs_create(path, &vnode)) {
+            return K_FD_NONE;
+        }
+    }
+    return k_file_open_vnode(pid, &vnode, flags);
+}
+
+int k_file_dup(k_pid pid, int fd)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL) {
+        return K_FD_NONE;
+    }
+    int copy = fd_free(pid);
+    if (copy == K_FD_NONE) {
+        return K_FD_NONE;
+    }
+    f->refs++;
+    s_fds[pid][copy] = f;
+    return copy;
+}
+
+int k_file_dup2(k_pid pid, int oldfd, int newfd)
+{
+    struct k_file *f = desc_get(pid, oldfd);
+    if (f == NULL || !pid_ok(pid) || newfd < 0 || (uint32_t)newfd >= K_MAX_FDS) {
+        return K_FD_NONE;
+    }
+    if (newfd == oldfd) {
+        return newfd;
+    }
+    if (s_fds[pid][newfd] != NULL) {
+        desc_put(s_fds[pid][newfd]);
+    }
+    f->refs++;
+    s_fds[pid][newfd] = f;
+    return newfd;
+}
+
+/* Whether a read (write) on the description would be answered now, from
+ * the vnode (k_vfs.h); a vnode with no answer to give is always ready. */
+static int desc_ready(const struct k_file *f, bool write)
+{
+    if (f->vnode.ready == NULL) {
+        return 1;
+    }
+    return f->vnode.ready(&f->vnode, f->pos, write);
+}
+
+int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefds)
+{
+    if (!pid_ok(pid)) {
+        return -1;
+    }
+    uint32_t wanted_r = *readfds, wanted_w = *writefds;
+    for (;;) {
+        uint32_t ready_r = 0u, ready_w = 0u;
+        uint32_t count = 0u;
+        bool can_wait = false;
+        for (uint32_t fd = 0; fd < nfds && fd < K_FD_SET_MAX; fd++) {
+            uint32_t bit = 1u << fd;
+            struct k_file *f = desc_get(pid, (int)fd);
+            if (((wanted_r | wanted_w) & bit) != 0u && f == NULL) {
+                return -1;
+            }
+            if (f == NULL) {
+                continue;
+            }
+            if ((wanted_r & bit) != 0u) {
+                int r = desc_ready(f, false);
+                if (r > 0) {
+                    ready_r |= bit;
+                    count++;
+                } else if (f->vnode.wait != NULL) {
+                    can_wait = true;
+                }
+            }
+            if ((wanted_w & bit) != 0u) {
+                int r = desc_ready(f, true);
+                if (r > 0) {
+                    ready_w |= bit;
+                    count++;
+                } else if (f->vnode.wait != NULL) {
+                    can_wait = true;
+                }
+            }
+        }
+        /* Something is ready, or nothing asked about can ever become
+         * ready (so waiting would be forever): answer now. */
+        if (count != 0u || !can_wait) {
+            *readfds = ready_r;
+            *writefds = ready_w;
+            return (int)count;
+        }
+        /* Nothing yet: wait on every vnode asked about that is not
+         * ready, then block; the first of them to be ready wakes the
+         * process (the others' bits stay until their side is woken,
+         * which can only mean a call made again that blocks again). */
+        for (uint32_t fd = 0; fd < nfds && fd < K_FD_SET_MAX; fd++) {
+            uint32_t bit = 1u << fd;
+            struct k_file *f = desc_get(pid, (int)fd);
+            if (f == NULL) {
+                continue;
+            }
+            if ((wanted_r & bit & ~ready_r) != 0u && desc_ready(f, false) == 0 && f->vnode.wait != NULL) {
+                f->vnode.wait(&f->vnode, false);
+            }
+            if ((wanted_w & bit & ~ready_w) != 0u && desc_ready(f, true) == 0 && f->vnode.wait != NULL) {
+                f->vnode.wait(&f->vnode, true);
+            }
+        }
+        k_proc_block();
+    }
+}
+
+int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL || (f->flags & K_OPEN_WRONLY) == K_OPEN_WRONLY) {
+        return -1;
+    }
+    if (f->vnode.kind == K_VNODE_DEV) {
+        return (int)f->vnode.dev->read(buf, n);
+    }
+    if (f->vnode.kind == K_VNODE_FILE && f->vnode.read != NULL) {
+        /* A file ends at its size; a stream (a pipe) ends when its read
+         * function says so, and has no position to keep. */
+        if (!f->vnode.stream && f->pos > f->vnode.size) {
+            return 0;
+        }
+        int got = f->vnode.read(&f->vnode, f->pos, buf, n);
+        if (got == K_VFS_WOULD_BLOCK) {
+            /* Nothing now, later maybe (a pipe): the process waits on the
+             * vnode, and the call is made again from its start when it is
+             * woken, so the position is not moved here. */
+            if (f->vnode.wait == NULL) {
+                return -1;
+            }
+            f->vnode.wait(&f->vnode, false);
+            k_proc_block();
+        }
+        if (got > 0 && !f->vnode.stream) {
+            f->pos += (uint32_t)got;
+        }
+        return got;
+    }
+    if (f->vnode.kind == K_VNODE_DIR) {
+        /* One read, one entry: the next name, NUL-terminated; 0 at the
+         * end of the directory. The position is the entry's index. */
+        const char *name;
+        if (!k_vfs_readdir(&f->vnode, f->pos, &name)) {
+            return 0;
+        }
+        uint32_t len = (uint32_t)strlen(name) + 1u;
+        if (n < len) {
+            return -1;
+        }
+        memcpy(buf, name, len);
+        f->pos++;
+        return (int)len;
+    }
+    return -1;
+}
+
+int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL || (f->flags & (K_OPEN_WRONLY | K_OPEN_RDWR)) == 0u) {
+        return -1;   /* bad, or opened for reading only */
+    }
+    if (f->vnode.kind == K_VNODE_DEV) {
+        return f->vnode.dev->write == NULL ? -1 : (int)f->vnode.dev->write(buf, n);
+    }
+    /* A file: through its file system, which says how much it took. The
+     * position moves with it; a read-only file system has no write. */
+    if (f->vnode.kind != K_VNODE_FILE || f->vnode.write == NULL) {
+        return -1;
+    }
+    int wrote = f->vnode.write(&f->vnode, f->pos, buf, n);
+    if (wrote == K_VFS_WOULD_BLOCK) {
+        if (f->vnode.wait == NULL) {
+            return -1;
+        }
+        f->vnode.wait(&f->vnode, true);
+        k_proc_block();
+    }
+    if (wrote > 0 && !f->vnode.stream) {
+    }
+    return wrote;
+}
+
+int k_file_close(k_pid pid, int fd)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL) {
+        return -1;
+    }
+    s_fds[pid][fd] = NULL;
+    desc_put(f);
+    return 0;
+}
+
+void k_file_fork(k_pid parent, k_pid child)
+{
+    if (!pid_ok(parent) || !pid_ok(child)) {
+        return;
+    }
+    for (unsigned fd = 0; fd < K_MAX_FDS; fd++) {
+        s_fds[child][fd] = s_fds[parent][fd];
+        if (s_fds[child][fd] != NULL) {
+            s_fds[child][fd]->refs++;
+        }
+    }
+}
+
+void k_file_exit(k_pid pid)
+{
+    if (!pid_ok(pid)) {
+        return;
+    }
+    for (unsigned fd = 0; fd < K_MAX_FDS; fd++) {
+        if (s_fds[pid][fd] != NULL) {
+            desc_put(s_fds[pid][fd]);
+            s_fds[pid][fd] = NULL;
+        }
+    }
+}

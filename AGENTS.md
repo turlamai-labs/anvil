@@ -21,10 +21,10 @@ C and bare-metal work.
 - `hal/arm-m/`, `hal/arm-a/` — the two ports (Cortex-M with SysTick and
   PendSV; Cortex-A with GICv2, generic timer, page tables).
 - `boards/` — board drivers and linker scripts (`stm32f4`, `virt`).
-- `kernel/rtos/` — one file per primitive (scheduler, tick, semaphores,
+- `rtos/kernel/` — one file per primitive (scheduler, tick, semaphores,
   mutexes with priority inheritance, queues, event groups, pools);
   no CPU code.
-- `kernel/unix/` — kernel threads, ELF loader, processes and scheduler,
+- `unix/kernel/` — kernel threads, ELF loader, processes and scheduler,
   pages and copy on write, files (devices, VFS, ROM fs, RAM fs, pipes),
   user memory; one file per concept.
 - `compat/` — FreeRTOS, AUTOSAR OS and POSIX layers as thin headers.
