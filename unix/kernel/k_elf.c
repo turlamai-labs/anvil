@@ -9,8 +9,11 @@
 #include <inttypes.h>
 
 #include <unix/kernel/k_elf.h>
+#include <unix/kernel/k_page.h>
 
 #include <hal/hal.h>
+
+#include <lib/string.h>
 
 #define ELF_MAGIC 0x464c457fu      /* the four bytes 7f 45 4c 46 ("\x7fELF") */
 #define ELF_CLASS32 1u
@@ -125,12 +128,13 @@ bool k_elf_check(const uint8_t *image, size_t size, k_elf_info *info)
     return true;
 }
 
-bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, void *ctx,
-                k_elf_info *info)
+/* Walks the program headers of an image whose headers are in `image` and
+ * hands every loadable segment to `segment`: its bytes in memory when
+ * `read` is NULL (the whole image is `image`), or its place in the file
+ * when the bytes come through `read`. */
+static bool load_segments(const uint8_t *image, k_elf_read_fn read, k_elf_segment_fn segment,
+                          void *ctx)
 {
-    if (!k_elf_check(image, size, info)) {
-        return false;
-    }
     uint32_t phoff = le32(image + 28);
     uint16_t phentsize = le16(image + 42);
     uint16_t phnum = le16(image + 44);
@@ -143,9 +147,60 @@ bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, voi
         uint32_t vaddr = le32(ph + 8);
         uint32_t filesz = le32(ph + 16);
         uint32_t memsz = le32(ph + 20);
-        if (!segment(ctx, vaddr, image + offset, filesz, memsz)) {
+        const uint8_t *src = (read == NULL) ? image + offset : NULL;
+        if (!segment(ctx, vaddr, offset, src, filesz, memsz)) {
             return false;
         }
     }
     return true;
+}
+
+bool k_elf_load(const uint8_t *image, size_t size, k_elf_segment_fn segment, void *ctx,
+                k_elf_info *info)
+{
+    if (!k_elf_check(image, size, info)) {
+        return false;
+    }
+    return load_segments(image, NULL, segment, ctx);
+}
+
+/* Reads the headers of a program through `read` into one page of the
+ * arena and copies them to `head` (a page): the ELF header and the
+ * program headers, which a program of this kernel's size keeps within
+ * the first page. False when the file is shorter than its headers. */
+static bool read_headers(k_elf_read_fn read, void *rctx, uint32_t size, uint8_t *head)
+{
+    uint32_t pa = k_page_alloc();
+    uint8_t *page = k_page_kernel_va(pa);
+    int got = read(rctx, 0u, page, K_PAGE);
+    bool ok = got > 0;
+    if (ok) {
+        memcpy(head, page, (uint32_t)got);
+        /* The headers the ELF header names must be inside what was read. */
+        uint32_t phoff = le32(head + 28);
+        uint16_t phentsize = le16(head + 42);
+        uint16_t phnum = le16(head + 44);
+        ok = got >= 52 && phoff + (uint32_t)phnum * phentsize <= (uint32_t)got;
+    }
+    (void)k_page_release(pa);
+    return ok && size >= 52u;
+}
+
+bool k_elf_check_file(k_elf_read_fn read, void *rctx, uint32_t size, k_elf_info *info)
+{
+    static uint8_t head[K_PAGE];
+    if (!read_headers(read, rctx, size, head)) {
+        return false;
+    }
+    return k_elf_check(head, size, info);
+}
+
+bool k_elf_load_file(k_elf_read_fn read, void *rctx, uint32_t size, k_elf_segment_fn segment,
+                     void *ctx, k_elf_info *info)
+{
+    static uint8_t head[K_PAGE];
+    if (!read_headers(read, rctx, size, head) || !k_elf_check(head, size, info)) {
+        return false;
+    }
+    return load_segments(head, read, segment, ctx);
 }

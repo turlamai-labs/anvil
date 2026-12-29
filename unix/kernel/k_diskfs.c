@@ -72,6 +72,27 @@ static uint8_t s_ind[K_BLK_SECTOR];
 /* The name of the entry readdir last handed out: the caller copies it
  * before asking for the next (k_file.c). */
 static char s_name[K_DISKFS_DIRENT_NAME];
+/* The names handed to vnodes. A vnode keeps its name for as long as a
+ * descriptor holds it (k_file.c), and the kernel hands the file system
+ * a clean path in a buffer it reuses, so the name is copied into one of
+ * these and the next vnode takes the next one: a name is stable until
+ * K_DISKFS_NAMES more lookups have happened. */
+#define K_DISKFS_NAMES 8u
+static char s_names[K_DISKFS_NAMES][K_DISKFS_DIRENT_NAME];
+static uint32_t s_name_next;
+
+static const char *keep_name(const char *name)
+{
+    char *slot = s_names[s_name_next];
+    s_name_next = (s_name_next + 1u) % K_DISKFS_NAMES;
+    size_t len = strlen(name);
+    if (len > K_DISKFS_DIRENT_NAME - 1u) {
+        len = K_DISKFS_DIRENT_NAME - 1u;
+    }
+    memcpy(slot, name, len);
+    slot[len] = '\0';
+    return slot;
+}
 
 static bool diskfs_lookup(const char *path, k_vnode *out);
 static bool diskfs_create(const char *path, k_vnode *out);
@@ -472,7 +493,7 @@ static bool parent_of(const char *path, uint32_t *dir_n, struct diskfs_inode *di
 
 static void vnode_of(k_vnode *out, const char *name, uint32_t n, const struct diskfs_inode *ino)
 {
-    k_vnode_init(out, name);
+    k_vnode_init(out, keep_name(name));
     out->fs_data = (void *)(uintptr_t)n;
     if (ino->type == 1u) {
         out->kind = K_VNODE_DIR;
@@ -491,6 +512,7 @@ static void vnode_of(k_vnode *out, const char *name, uint32_t n, const struct di
 static const char *last_component(const char *path)
 {
     const char *last = path;
+    bool found = false;
     const char *p = path;
     while (*p != '\0') {
         while (*p == '/') {
@@ -498,12 +520,13 @@ static const char *last_component(const char *path)
         }
         if (*p != '\0') {
             last = p;
+            found = true;
         }
         while (*p != '\0' && *p != '/') {
             p++;
         }
     }
-    return (last == path) ? K_DISKFS_MOUNT : last;
+    return found ? last : K_DISKFS_MOUNT;
 }
 
 static bool diskfs_lookup(const char *path, k_vnode *out)
@@ -816,6 +839,7 @@ bool k_diskfs_mount(const char *blk_name, uint32_t *blocks, uint32_t *inodes)
     if (s_blk == NULL || s_blk->write == NULL) {
         return false;
     }
+    s_name_next = 0u;
     if (!read_superblock() || read_block(s_sb.bitmap, s_bitmap) != 0) {
         return false;
     }

@@ -170,5 +170,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   working directory of its own and background jobs. M14: @tt{stat}, a
   directory listing, @tt{ls} and a heap over @tt{sbrk}. M15: a disk over
   virtio-blk, the block layer and @tt{lseek}. M16: a file system on the
-  disk, its format written by the build tool and read by the kernel.}
+  disk, its format written by the build tool and read by the kernel.
+  M17: a program on the disk, loaded through the vnode.}
 ]

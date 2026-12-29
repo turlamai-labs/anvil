@@ -1259,9 +1259,60 @@ dir /disk/d1:  f.txt
   the disk; no journal or consistency check at mount; no rename, no
   links beyond the count, no metadata (owner, times, permissions), no
   @tt{.} and @tt{..} on the disk; a file is at most 68096 bytes and a
-  directory 125 entries; one file system on one disk; @tt{exec} still
-  reads a program only from @tt{/bin}, so a program on the disk cannot be
-  run yet.}
+  directory 125 entries; one file system on one disk.}
+]
+
+@section[#:tag "guide-unix-disk-exec"]{Bellows: a program on the disk}
+
+A program was a file in the ROM image, and the loader
+(@secref["guide-unix-m6"]) read its bytes where they lay: the image is
+linked into the kernel and a vnode points into it. That is true of that
+one file system alone. A file on the RAM file system or on the disk
+(@secref["guide-unix-diskfs"]) has no address where all its bytes are,
+and until now the kernel refused to exec one. This milestone makes the
+loader read a program the way a program reads any file: through the
+vnode.
+
+@bold{Two ways to get the bytes.} @racket[k_elf_load] keeps its
+contract for an image in memory: the headers are read from the pointer
+and every segment is handed to the caller with its bytes in place. The
+new @racket[k_elf_load_file] takes a reader (the same contract as a
+vnode's read function) and the file's size: it reads the headers into
+one page of the arena, checks them as before (@racket[k_elf_check]), and
+hands every segment to the caller with its @emph{place in the file}
+instead of its bytes. The segment callback in
+@filepath{unix/kernel/k_proc.c} then maps the pages of the segment as
+before and, instead of one memcpy, reads the segment's bytes from the
+file into each page through the vnode. The check that a file is a
+program at all (@racket[k_elf_check] or @racket[k_elf_check_file]) runs
+before the old image of an exec is released, so a failed exec still
+leaves the calling program running.
+
+The seventeenth program (@filepath{unix/examples/user_hello.c}) copies
+@tt{/bin/echo} to @tt{/disk/echo} one buffer at a time (1: the copy has
+the size of the original, 2: its first bytes are the ELF magic), makes
+the console its fd 1 as the shell does, and execs the copy with an
+argument vector. What runs is the copy: the kernel names the process
+after it, and the program prints its argument. The test then looks for
+@tt{echo} in the image file (@racket[disk-image-has?]), so the program is
+on the disk, not only in the kernel's memory:
+
+@verbatim{
+[unix  ] user reports 3
+[unix  ] proc 1 (echo): exec 4508 bytes from /disk/echo with 2 arguments
+from the disk
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A loader has two halves:
+  what the file says (the headers, checked once) and where the bytes are
+  (a pointer, or a place in a file). Separating them is what lets the
+  same loader serve a ROM image, a RAM file system and a disk.}
+ @item{@bold{What is not here yet.} No page of a program is shared
+  between processes or kept from a second run (a text page is a copy,
+  not a mapping of the file); the shell finds programs in @tt{/bin}
+  alone, so @tt{echo} without a path is still the one in the ROM image;
+  a program is read a buffer at a time, with no read-ahead.}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
@@ -1338,9 +1389,9 @@ be possible at all, and nothing of it is in the RAM file system.
  reaches it. @filepath{unix/kernel/k_file.c} reads and writes through
  the functions and moves the position by what came back; it does not
  know where the bytes are. A file whose bytes are in one array keeps
- @racket[data] for them; one that keeps them elsewhere sets
- @racket[data] to NULL and the kernel refuses to exec it: a file is
- not a program.}
+ @racket[data] for them and the loader copies from it; one that keeps
+ them elsewhere sets @racket[data] to NULL and the loader reads the
+ program through the vnode instead (@secref["guide-unix-disk-exec"]).}
  @item{@bold{The mount table says whether.} A file system that can
  create files gives @racket[k_vfs_mount] a third function, create;
  @racket[k_vfs_create] hands a path to the mount that owns it. The
@@ -1729,6 +1780,19 @@ in file order; @racket[src] points into the file and the segment occupies
 entry address, the number of segments and the bytes copied. Prints why
 and returns false on a bad image, or when a segment callback returns
 false.}
+@defproc[(k_elf_check_file [read procedure?] [rctx any/c] [size exact-nonnegative-integer?] [info (or/c false/c (box/c k_elf-info?))]) boolean?]{The
+check of @racket[k_elf_check] for a program that is not in memory:
+@racket[(read rctx off buf n)] reads up to @racket[n] bytes of the file
+at @racket[off] into a kernel buffer (a vnode's read function, called
+with the vnode as @racket[rctx]); the ELF header and the program
+headers, which must fit in the first page, are read that way and the
+segments are checked against @racket[size].}
+@defproc[(k_elf_load_file [read procedure?] [rctx any/c] [size exact-nonnegative-integer?] [segment procedure?] [ctx any/c] [info (or/c false/c (box/c k_elf-info?))]) boolean?]{Checks
+the program as @racket[k_elf_check_file] does, then loads it through
+@racket[segment], called as @racket[(segment ctx vaddr file_off #f filesz
+memsz)] once per loadable segment: the bytes are not in memory, and the
+caller takes them from @racket[file_off] through @racket[read]
+(@secref["guide-unix-disk-exec"]).}
 
 @section[#:tag "ref-proc"]{Processes (Bellows)}
 

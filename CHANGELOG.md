@@ -7,6 +7,17 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 17: a program on the disk. The ELF loader reads a
+  program through a vnode (`k_elf_load_file`, `k_elf_check_file`: the
+  headers through a reader into one page, every segment handed its place
+  in the file and read into its pages through the vnode), so `exec`,
+  `execve` and the kernel's spawn load a program from the RAM file system
+  or the disk as well as from the ROM image. The lesson copies `/bin/echo`
+  to `/disk/echo` and runs the copy; the test finds it in the image.
+  The disk file system keeps a small pool of names for its vnodes, so a
+  process is named after the file it exec'd. The seventeenth lesson;
+  guide chapter.
+
 - Bellows milestone 16: a file system on the disk (`unix/kernel/k_diskfs.c`,
   mounted at `/disk`). The format: a superblock, a block bitmap and an
   inode table of 32 inodes of 32 bytes in the first four blocks, five
