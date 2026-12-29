@@ -65,18 +65,23 @@ typedef int (*k_vfs_write_fn)(k_vnode *file, uint32_t pos, const uint8_t *buf, u
 
 /* What a read or write function returns when it has nothing now but
  * would later (a pipe with no bytes in it, no room left in it). The file
- * layer then blocks the process on the vnode (block, below) and the call
- * is made again once something woke it. */
+ * layer then calls the vnode's wait hook, blocks the process
+ * (k_proc_block) and the call is made again once something woke it. */
 #define K_VFS_WOULD_BLOCK (-2)
 
-/* Three functions of a vnode that can be waited on (a pipe); NULL for a
- * file. opened and closed: a description of the vnode was made or given
- * up (k_file.h), which is how the vnode knows who is left on the other
- * side, and so when a read is at the end of the file. block: the process
- * waits for what the call wants (write: room, otherwise bytes); never
- * returns to the caller, the call is made again instead (k_proc.h). */
+/* Functions of a vnode that can be waited on (a pipe); NULL for a file.
+ * opened and closed: a description of the vnode was made or given up
+ * (k_file.h), which is how the vnode knows who is left on the other
+ * side, and so when a read is at the end of the file. ready: whether a
+ * read (or a write) at `pos` would be answered now (1), would block (0),
+ * or can never be answered (0: nothing to wait for; a broken pipe); NULL
+ * means always ready, which is true of a file and a device. wait: puts
+ * the running process among those the vnode wakes when it becomes ready
+ * (k_proc_wake); the caller then blocks the process (k_proc_block) and
+ * the call is made again when it runs. */
 typedef void (*k_vfs_notify_fn)(const k_vnode *v);
-typedef void (*k_vfs_block_fn)(const k_vnode *v, bool write) __attribute__((noreturn));
+typedef int (*k_vfs_ready_fn)(const k_vnode *v, uint32_t pos, bool write);
+typedef void (*k_vfs_wait_fn)(const k_vnode *v, bool write);
 
 struct k_vnode {
     k_vnode_kind kind;
@@ -87,12 +92,15 @@ struct k_vnode {
                                   * only for a file system that uses fs_data) */
     void *fs_data;               /* K_VNODE_FILE: the fs's own handle (k_ramfs.c) */
     uint32_t size;               /* K_VNODE_FILE: bytes; K_VNODE_DIR: the fs's own */
+    bool stream;                 /* K_VNODE_FILE: bytes in sequence and no position (a
+                                  * pipe): the read function decides the end, not size */
     k_vfs_readdir_fn readdir;    /* K_VNODE_DIR, NULL otherwise */
     k_vfs_read_fn read;          /* K_VNODE_FILE, NULL otherwise */
     k_vfs_write_fn write;        /* K_VNODE_FILE, NULL for a read-only file system */
     k_vfs_notify_fn opened;      /* NULL unless the vnode can be waited on */
     k_vfs_notify_fn closed;
-    k_vfs_block_fn block;
+    k_vfs_ready_fn ready;
+    k_vfs_wait_fn wait;
 };
 
 /* Fills *out with the thing the file system holds at that path: the path

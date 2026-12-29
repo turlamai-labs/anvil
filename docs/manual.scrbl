@@ -358,7 +358,7 @@ header, 32-bit little-endian), checks that the file says of itself what
 the kernel relies on (an executable for ARM, every segment inside the
 file), and hands each loadable segment to a callback. The loader does
 not know about page tables; the caller in @filepath{kernel/unix/k_proc.c}
-maps a page per page of the segment (@racket[load_segment}; at this
+maps a page per page of the segment (@racket[load_segment]); at this
 milestone a whole section), copies the file
 bytes through the kernel's mapping of those pages, and zeroes the rest
 of the segment, which is the program's @tt{.bss}.
@@ -446,7 +446,7 @@ tables come from a pool the HAL keeps, 32 of them, one taken for each
 megabyte a table maps and given back when the table is cleared
 (@racket[hal_mmu_user_table_clear]). The pages the entries point at
 come from @filepath{kernel/unix/k_page.c}: the same arena of physical
-memory as before (@racket[0x41000000} to @racket[0x43000000}), now in
+memory as before (@racket[0x41000000] to @racket[0x43000000]), now in
 8192 pages, one bit per page saying allocated and one byte per page
 counting the tables that map it. The loader maps a page per page of a
 segment (@racket[load_segment]), and the stack is 16 pages.
@@ -857,11 +857,14 @@ The pipe (k_pipe.c) keeps what the wait needs: a count of the open
 descriptions of each end, and a bit per process for those blocked on
 each side. The file layer (k_file.c) does the bookkeeping through two
 more vnode hooks, @racket[opened] and @racket[closed], called when a
-description is made and when the last descriptor of one is gone; a
-third, @racket[block], is called by a read or write whose file
-function returned @racket[K_VFS_WOULD_BLOCK] (the pipe's way of saying
-"not now, later"), and never returns: the process is blocked, and the
-call is made again when it runs. The four cases:
+description is made and when the last descriptor of one is gone; two
+more were needed by @secref["guide-unix-shell"] and replace the one
+this lesson had: @racket[ready] answers whether a read or a write
+would be answered now, and @racket[wait] puts the process among those
+the vnode wakes. The file layer calls @racket[wait] when a read or
+write whose file function returned @racket[K_VFS_WOULD_BLOCK] (the
+pipe's way of saying "not now, later"), then blocks the process itself;
+the call is made again when it runs. The four cases:
 
 @itemize[
  @item{read, the pipe is empty, a write end is open: the reader is put
@@ -903,11 +906,108 @@ facts (4 bytes, the end of file, the broken pipe, the child's code:
 3411), and the parent exits with the child's code, 3.
 
 @margin-note{Not here: a pipe that blocks a writer who wrote part of
-its bytes, @tt{select} and @tt{poll} (waiting for one of several
-files: one wait list per file, and a process on two of them), and a
-process that is blocked on a pipe with nothing else left to run ends
-the run (@racket[k_proc_run] returns): a deadlock is not detected, it
-is just the end of the family.}
+its bytes, @tt{poll}, and a process that is blocked on a pipe with
+nothing else left to run ends the run (@racket[k_proc_run] returns):
+a deadlock is not detected, it is just the end of the family. The next
+section adds @tt{select}.}
+
+@subsection[#:tag "guide-unix-shell"]{Unix: a shell, a heap, and @tt{select}}
+
+Milestone 9 (2) to (4) put the pieces a program needs to start other
+programs on top of the pipes of the last section: @tt{execve} with
+arguments, @tt{waitpid} for any child, @tt{dup2}, @tt{sbrk} and
+@tt{select}. The lesson is a two-program shell, @filepath{examples/unix/sh.c},
+that runs @filepath{examples/unix/echo.c}.
+
+@bold{Arguments across an exec.} @tt{exec} took one number in r0; a
+program that starts others needs a vector of strings. The strings live
+in the old program's memory, which @racket[k_proc_execve] is about to
+give back, so it copies them first: up to @racket[K_PROC_ARG_MAX] strings
+of up to @racket[K_PROC_ARG_BYTES] bytes into kernel memory, through
+@racket[k_user_str] and the old table. Then the table is released and
+the new program loaded, and the strings are written onto the new stack
+from its top down, the pointer array under them, a NULL after the last
+pointer (the C convention), 4-byte aligned. The program starts with
+@racket[argc] in r0 and @racket[argv] in r1, the way @racket[k_proc_spawn]
+passes its one number. @tt{sh} uses @racket[argv[0]] as its name and
+passes @racket{argv[1]} and on to the program it runs.
+
+@bold{Any child, and the write that goes with it.} @tt{waitpid} took a
+pid; @racket[K_PID_ANY] (all ones) means any child. The exit path in
+@racket[k_proc_run] already woke a parent waiting for a child's code in
+r0 and reaped the child there. @tt{waitpid} also writes the code to a
+user address, and the first run of the lesson died on that write:
+@racket[k_user_out] wrote through the table the CPU was using, the one
+of the child that had just ended, and the parent's stack was not mapped
+there (section translation fault at the parent's @tt{status}). The
+write has to be the parent's. So a @tt{waitpid} that asked for the
+code is woken by making its call again (@racket[hal_user_ctx_restart],
+as a pipe wake does): the parent runs, finds the zombie, writes through
+its own tables and copy on write, and reaps it. Only a @tt{wait} that
+takes the code in r0 is answered by the exit path itself.
+
+@bold{dup2.} A shell runs a program with the pipe as its standard input:
+the child makes descriptor 0 a second name for the pipe's read end
+(@racket[k_file_dup2]: the description of @tt{oldfd} under
+@tt{newfd}, closing whatever @tt{newfd} was) and closes the pipe's
+descriptors. The descriptor table grew to @racket[K_MAX_FDS] 8 and
+the kernel's descriptions to @racket[K_OPEN_MAX] 16.
+
+@bold{The heap.} @tt{sbrk} moves the end of the program's data: the
+space keeps @racket[brk] (the first free byte after the loaded
+segments) and @racket[brk_end] (the end of the pages mapped for it).
+A positive delta maps pages up to the new end, zeroed; a negative one
+unmaps the pages that become free; @racket[(sbrk 0)] is the current
+end. The first run had a bug that the shell's lesson exposed: the
+pages were counted from the page @racket[brk] is in, and the last page
+of @tt{.bss} was mapped again, zeroed, with the program's globals in
+it. The pages start at the next page boundary
+(@racket[(brk + K_PAGE - 1)] rounded down).
+
+@bold{select.} A process with two pipes waits for whichever is ready.
+An @tt{fd_set} is one word, a bit per descriptor
+(@racket[K_FD_SET_MAX] 32; @filepath{compat/posix/sys/select.h}).
+@racket[k_file_select] asks each vnode through its @racket[ready] hook
+(1 answered now, 0 would block; NULL is always ready, a file or a
+device); if anything asked about is ready, the sets are reduced to what
+is and the count is the answer. If nothing is ready and something
+asked about can become ready, the process is put on every such vnode's
+wait list (@racket[wait]) and blocked, and the call is made again when
+one of them wakes it. The second run found the pipe reading one byte
+and then reporting the end of the file: the file layer ended a read at
+the vnode's size, and a pipe's size is zero. A vnode that is a stream
+(@racket[stream] in @racket[k_vnode]) has no position and no end by
+size: its read function says when the bytes end. The same lesson found
+pipes never given back: a pipe was free again only when both sides had
+no description left, which the closed hook now does.
+
+The lesson's ninth run (argument 9): the parent opens the console,
+dups it, makes a pipe and forks; the child makes the pipe its
+descriptor 0 and runs @tt{/bin/sh} with @racket{argv} @tt{sh}; the
+parent writes three lines (@tt{echo one two}, @tt{nothing},
+@tt{exit}), closes the write end and waits for any child. The shell
+reads a byte at a time until a newline, cuts the line at spaces into
+up to eight words, puts @tt{/bin/} in front of a word with no slash,
+forks, and the child execs the program; a program that is not there
+ends the shell's child with 127 and the shell says so; @tt{exit} ends
+the shell. The report is 2 and 0 (the wait returned, the shell's code),
+20, and the parent exits with 9.
+
+The tenth run (argument 10): @racket[sbrk] makes 8 KB, the first and
+last byte are written; three pipes; a child waits for a byte on the
+third before it writes to the first (so the order is fixed); the
+parent puts a byte in the second, and the first @tt{select} on both
+names the second alone. The byte is read, the child is let go, and
+the second @tt{select}, finding nothing, blocks until the child's write
+wakes it and names the first alone. The report packs the facts, 191117,
+and the parent exits with 10.
+
+@margin-note{Not here: the shell has no quotes, no redirection and no
+pipes between its programs (each is a descriptor or a pipe away);
+@tt{sbrk} only grows and shrinks the end, there is no @tt{malloc};
+@tt{select} has no timeout and no write sets (the hooks are there for
+both); @tt{execve} has no environment, and a fault on a bad
+@racket{argv} is the program's.}
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -1181,7 +1281,7 @@ standard's own error for the rest.
  come from @racket[mmap]), a file behind @racket[mmap]; a disk.}
 ]
 
-@subsection{Milestone 9 (unix): waiting}
+@subsection{Milestone 9 (unix): waiting, a shell, a heap, @tt{select}}
 
 @itemize[
  @item{@secref["guide-unix-wait"] makes a process wait for another
@@ -1192,6 +1292,12 @@ standard's own error for the rest.
  @racket[closed] hooks (end of file, a broken pipe), and the kernel's
  own writes into user memory go through copy on write
  (@racket[k_proc_user_writable]).}
+ @item{@secref["guide-unix-shell"]: @tt{execve} with an argument vector
+ (@racket[k_proc_execve], copied across the table change onto the new
+ stack), @tt{waitpid} for any child (@racket[K_PID_ANY]) that writes
+ the code through the woken parent's own tables, @tt{dup2}, @tt{sbrk}
+ (@racket[k_proc_sbrk]) and @tt{select} over the vnode's @racket[ready]
+ and @racket[wait] hooks; the shell and the @tt{echo} program.}
 ]
 
 @section[#:tag "reference"]{Reference}
@@ -1410,9 +1516,15 @@ false.}
 Defined in @filepath{kernel/unix/k_proc.h}. System calls:
 @racket[K_SYS_FORK] (10), @racket[K_SYS_WAIT] (11), @racket[K_SYS_GETPID]
 (12), @racket[K_SYS_EXEC] (13), @racket[K_SYS_TICKS] (14),
-@racket[K_SYS_YIELD] (15); exit stays the HAL's @racket[HAL_SYS_EXIT].
+@racket[K_SYS_YIELD] (15), @racket[K_SYS_EXECVE] (29),
+@racket[K_SYS_WAITPID] (30), @racket[K_SYS_SBRK] (32); exit stays the
+HAL's @racket[HAL_SYS_EXIT].
 @defthing[K_PROC_QUOTA_TICKS uint32?]{Ticks a process may run before the
 scheduler takes the CPU away at the next tick; 2.}
+@defthing[K_PID_ANY uint32?]{All ones: @tt{waitpid} for any child of
+the caller.}
+@defthing[K_PROC_ARG_MAX uint32?]{Strings @tt{execve} passes to the new
+program: 8, each up to @racket[K_PROC_ARG_BYTES] (64) bytes.}
 
 @defproc[(k_proc_spawn [path string?] [arg exact-nonnegative-integer?]) pid?]{Loads
 the ELF file at @racket[path] (through @racket[k_vfs_lookup]) as a new
@@ -1426,6 +1538,21 @@ starts with @racket[arg] in r0, after @racket[k_elf_check] has accepted
 it, and suspends the process; the scheduler runs the new program at the
 process's next turn, with its open files kept; never returns then.
 Returns -1, the program going on, when the path is not a loadable ELF.}
+
+@defproc[(k_proc_execve [path string?] [argv exact-nonnegative-integer?]) exact-integer?]{The
+same with an argument vector: @racket[argv] is a user address of an
+array of user addresses of NUL-terminated strings ending in a NULL
+pointer (up to @racket[K_PROC_ARG_MAX] of @racket[K_PROC_ARG_BYTES]
+bytes, the rest dropped). The strings are copied into kernel memory
+before the old table is released and written onto the new program's
+stack, the array under them; the program starts with the count in r0
+and the array's address in r1. -1 as for @racket[k_proc_exec].}
+
+@defproc[(k_proc_sbrk [delta exact-integer?]) exact-integer?]{Moves the
+end of the running process's data by @racket[delta] bytes: pages are
+mapped (zeroed) up to the new end, or unmapped from the old one, and
+the address of the old end is the answer; -1 when the process has no
+space or the new end would be below the loaded segments.}
 
 @defproc[(k_proc_run [pid pid?] [exit-code (box/c exact-nonnegative-integer?)] [faulted (box/c boolean?)]) exact-integer?]{The
 scheduler: runs @racket[pid] and every process it forks, round robin,
@@ -1442,8 +1569,13 @@ call can try its own. @tt{fork} maps the parent's pages into the
 child, read-only in both (copy on write), copies the parent's registers
 into the child (r0 = 0) and returns the child's id to the parent.
 @tt{sleep} blocks the process until @racket[a0] ticks have passed;
+@tt{waitpid} (@racket[a0] the pid or @racket[K_PID_ANY], @racket[a1] a
+user address for the code or 0) answers with the child's id and writes
+the code through the caller's tables, or -1 for a pid that is not the
+caller's child; @tt{sbrk} is @racket[k_proc_sbrk];
 @tt{mmap} maps pages at the space's next free address and returns it;
-@tt{thread} starts a thread in the caller's space. @tt{yield}, and @tt{wait} for a child that still runs, do not
+@tt{thread} starts a thread in the caller's space. @tt{yield}, and
+@tt{wait} for a child that still runs, do not
 return to the caller: they suspend the process (@racket[hal_user_resume])
 and the scheduler's loop goes on.}
 
@@ -1510,8 +1642,10 @@ NULL; a file system starts here and fills in what it has.}
 @defproc[(k_vfs_read_fn) contract?]{A file's read function: up to
 @racket[n] bytes from @racket[pos] into a kernel buffer; the number
 read, 0 at the end, @racket[K_VFS_WOULD_BLOCK] (-2) when it has nothing
-now but would later (a pipe): the file layer then blocks the process
-on the vnode's @racket[block] hook and the call is made again.}
+now but would later (a pipe): the file layer then waits on the vnode
+(@racket[k_vfs_wait_fn]) and blocks the process, and the call is made
+again. A stream vnode (@racket[stream]) has no position and its end is
+what the read function says, not the size.}
 @defproc[(k_vfs_write_fn) contract?]{The same for a write: the number
 written, -1 refused, @racket[K_VFS_WOULD_BLOCK] when it has no room
 now but would later.}
@@ -1519,10 +1653,16 @@ now but would later.}
 called by the file layer when a description of the vnode is made and
 when the last descriptor of one is gone; how a pipe counts its open
 ends.}
-@defproc[(k_vfs_block_fn) contract?]{The vnode's @racket[block] hook:
-the running process waits for what the call wants (@racket[write]:
-room, otherwise bytes) and never returns to the caller; the call is
-made again when the process is woken.}
+@defproc[(k_vfs_ready_fn) contract?]{The vnode's @racket[ready] hook:
+whether a read (or a write, @racket[write] true) at @racket[pos] would
+be answered now (1) or blocks (0); NULL is always ready (a file, a
+device). @racket[k_file_select] asks it of every descriptor in the
+sets.}
+@defproc[(k_vfs_wait_fn) contract?]{The vnode's @racket[wait] hook: puts
+the running process among those the vnode wakes (@racket[k_proc_wake])
+when a read (or a write) can be answered; the caller then blocks the
+process (@racket[k_proc_block]) and the call is made again when it
+runs.}
 @defproc[(k_vfs_create [path string?] [out (box/c k_vnode?)]) boolean?]{Makes
 a file at the path in the file system mounted there; false when the
 file system is read-only or has an entry there already.}
@@ -1560,6 +1700,18 @@ descriptor or description is free.}
 @defproc[(k_file_dup [pid pid?] [fd exact-integer?]) exact-integer?]{A
 new descriptor for the same open file description (the same position);
 -1 when nothing is free or @racket[fd] is bad.}
+@defproc[(k_file_dup2 [pid pid?] [oldfd exact-integer?] [newfd exact-integer?]) exact-integer?]{The
+same, under @racket[newfd] (closed first when open), which is the
+answer; -1 as for @racket[k_file_dup], or for a @racket[newfd] out of
+range.}
+@defproc[(k_file_select [pid pid?] [nfds exact-nonnegative-integer?] [readfds (or/c false/c box?)] [writefds (or/c false/c box?)]) exact-integer?]{Asks
+every descriptor below @racket[nfds] that is set in @racket[readfds]
+and @racket[writefds] (each a word of bits, @racket[K_FD_SET_MAX]
+descriptors) whether it can be read or written now (@racket[k_vfs_ready_fn]);
+the sets are reduced to those that can, and the count is the answer.
+Nothing ready and something that can become ready: the process waits on
+each such vnode and is blocked; the call is made again when one wakes
+it. -1 for a set descriptor that is not open. Either set may be NULL.}
 @defproc[(k_file_fork [parent pid?] [child pid?]) void?]{The child's
 descriptors are the parent's, sharing the descriptions.}
 @defproc[(k_file_exit [pid pid?]) void?]{Closes every descriptor of the
@@ -1605,9 +1757,17 @@ each; the manual gives them here as the program sees them.
 @defproc[(open [path string?] [flags exact-integer?]) exact-integer?]{@tt{unistd.h};
 @tt{O_RDONLY}, @tt{O_WRONLY}, @tt{O_RDWR}, @tt{O_CREAT} are in
 @tt{fcntl.h}. The same file has @racket[read], @racket[write],
-@racket[close], @racket[dup], @racket[pipe], @racket[fork],
-@racket[waitpid], @racket[getpid], @racket[_exit] and @racket[sleep]
-(seconds, rounded to whole ticks).}
+@racket[close], @racket[dup], @racket[dup2], @racket[pipe],
+@racket[fork], @racket[waitpid] (a pid, or -1 for any child; the code
+goes to the second argument), @racket[getpid], @racket[_exit],
+@racket[execv] (a program and its argument vector) and @racket[sleep]
+(seconds, rounded to whole ticks); @racket[sbrk] moves the end of the
+data and returns the old end.}
+@defproc[(select [nfds exact-nonnegative-integer?] [readfds (or/c false/c fd-set?)] [writefds (or/c false/c fd-set?)]) exact-integer?]{@tt{sys/select.h};
+@racket[fd_set] is a word of bits (@racket[FD_ZERO], @racket[FD_SET],
+@racket[FD_ISSET]); waits until a descriptor of the sets can be read
+or written, leaves in the sets the ones that can and returns how
+many, or -1. No timeout here; the sets may be NULL.}
 @defproc[(pthread_create [thread (box/c pthread-t?)] [fn procedure?] [arg any/c]) exact-integer?]{@tt{pthread.h};
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]

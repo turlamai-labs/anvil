@@ -57,6 +57,24 @@ uint32_t k_proc_ticks(void);
 /* exec: replaces the calling process with the file at the path (a0),
  * which starts with a1 in r0. Never returns to the caller on success. */
 #define K_SYS_EXEC 13u
+/* exec with arguments: a0 is the path, a1 a user address holding the
+ * argument strings' addresses, one more than the arguments and ending
+ * with a NULL; the new program starts with the count in r0 and the
+ * address of the array on its stack in r1 (k_proc_execve). */
+#define K_SYS_EXECVE 29u
+/* waitpid: a0 is the child's id or K_PID_ANY (any child of the
+ * caller), a1 a user address to write the exit code to (0 for none);
+ * returns the child's id, or -1 when it is not a child of the caller.
+ * Blocks until the child has exited. */
+#define K_SYS_WAITPID 30u
+#define K_PID_ANY 0xffffffffu
+/* At most this many arguments of this many bytes each (a longer one is
+ * cut); the array and the strings live on the new program's stack. */
+#define K_PROC_ARG_MAX 8u
+#define K_PROC_ARG_BYTES 64u
+/* sbrk: a0 is a signed increment of the program's break; returns the
+ * break before the change, or -1 when the pages cannot be had. */
+#define K_SYS_SBRK 32u
 /* The scheduler (k_proc.c): ticks since boot, and giving up the CPU
  * until the scheduler's next turn. */
 #define K_SYS_TICKS 14u
@@ -93,6 +111,7 @@ uint32_t k_proc_ticks(void);
  * address (64 KB); the program runs with sp at its top. */
 #define K_PROC_STACK_VA 0x00200000u
 #define K_PROC_STACK_PAGES 16u
+#define K_PROC_STACK_TOP (K_PROC_STACK_VA + K_PROC_STACK_PAGES * 0x1000u)
 
 /* Loads the file at `path` (k_vfs.h) as a new process named after the
  * file, which starts with `arg` in r0, and returns its id (0 when the
@@ -143,6 +162,19 @@ void k_proc_wake(k_pid pid);
  * Returns -1, leaving the program running, when the path is not a
  * loadable ELF. */
 int k_proc_exec(const char *path, uint32_t arg);
+
+/* exec with arguments: the file at `path` replaces the running process's
+ * program, and the strings whose user addresses the NULL-ended array at
+ * the user address `argv` holds are copied onto the new program's stack;
+ * it starts with their count in r0 and the address of the array (on its
+ * stack) in r1. The same never-returns / -1 contract as k_proc_exec. */
+int k_proc_execve(const char *path, uint32_t argv);
+
+/* The program's break: the end of its data, where sbrk's memory starts.
+ * Moves it by `delta` bytes (either way; pages are mapped or given back
+ * whole), returns where it was, or -1 when there are no pages. Threads
+ * of one process share the break, as they share the memory. */
+int32_t k_proc_sbrk(int32_t delta);
 
 /* Marks a zombie's slot free and gives its pages back. */
 void k_proc_reap(k_pid pid);

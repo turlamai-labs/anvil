@@ -144,6 +144,31 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         return (uint32_t)k_file_close(k_proc_current(), (int)a0);
     case K_SYS_DUP:
         return (uint32_t)k_file_dup(k_proc_current(), (int)a0);
+    case K_SYS_DUP2:
+        return (uint32_t)k_file_dup2(k_proc_current(), (int)a0, (int)a1);
+    case K_SYS_SBRK:
+        return (uint32_t)k_proc_sbrk((int32_t)a0);
+    case K_SYS_SELECT: {
+        /* The two sets come in as single words (a 0 address: none), and
+         * go back as the descriptors that are ready. */
+        uint32_t readfds = 0u, writefds = 0u;
+        if (a1 != 0u) {
+            k_user_in((uint8_t *)&readfds, a1, sizeof(readfds));
+        }
+        if (a2 != 0u) {
+            k_user_in((uint8_t *)&writefds, a2, sizeof(writefds));
+        }
+        int ready = k_file_select(k_proc_current(), a0, &readfds, &writefds);
+        if (ready >= 0) {
+            if (a1 != 0u) {
+                k_user_out(a1, (const uint8_t *)&readfds, sizeof(readfds));
+            }
+            if (a2 != 0u) {
+                k_user_out(a2, (const uint8_t *)&writefds, sizeof(writefds));
+            }
+        }
+        return (uint32_t)ready;
+    }
     case K_SYS_PIPE: {
         /* The two ends, as two descriptors in a0 (an int[2] in the
          * program), made from vnodes the kernel holds (k_pipe.c). */
@@ -173,6 +198,14 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         }
         /* Returns only on failure: success continues as the new program. */
         return (uint32_t)k_proc_exec(exec_path, a1);
+    }
+    case K_SYS_EXECVE: {
+        static char execve_path[32];
+        if (!k_user_str(execve_path, a0, sizeof(execve_path))) {
+            return (uint32_t)-1;
+        }
+        /* The same: the arguments (a1) are the new program's argv. */
+        return (uint32_t)k_proc_execve(execve_path, a1);
     }
     case SYS_REPORT:
         k_printf("[unix  ] user reports %" PRIu32 "\n", a0);
@@ -247,6 +280,22 @@ static void lesson_processes(void)
     k_proc_run(piped, &code, &faulted);
     k_proc_reap(piped);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)piped,
+             code);
+
+    /* One that runs a shell from a pipe: exec with arguments, dup2 onto
+     * descriptor 0, wait for any child (examples/unix, arg 9). */
+    k_pid shelled = k_proc_spawn(PROGRAM, 9u);
+    k_proc_run(shelled, &code, &faulted);
+    k_proc_reap(shelled);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)shelled,
+             code);
+
+    /* One that takes a heap with sbrk and waits on two pipes with
+     * select (examples/unix, arg 10). */
+    k_pid heap = k_proc_spawn(PROGRAM, 10u);
+    k_proc_run(heap, &code, &faulted);
+    k_proc_reap(heap);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)heap,
              code);
 }
 

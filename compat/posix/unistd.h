@@ -4,15 +4,17 @@
  * POSIX standard symbolic constants and basic I/O (unistd.h), for the
  * programs of the unix profile. A subset, with the subset written here:
  *
- *   open, read, write, close, dup   files (k_file.h)
+ *   open, read, write, close, dup, dup2   files (k_file.h)
  *   pipe                           a queue between two descriptors (k_pipe.h)
  *   fork, waitpid, getpid, _exit   processes (k_proc.h)
+ *   execv                          a new program with arguments (k_proc.h)
+ *   sbrk                           the program's heap (k_proc.h)
  *   sleep                          the kernel's tick (k_proc.h)
  *
  * errno is not here: a call that fails returns -1 and says no more.
  * waitpid writes the child's exit code to *status when status is not
- * NULL and returns the pid; -1 when the pid is not a child of the
- * caller. sleep takes seconds and returns 0.
+ * NULL and returns the pid (-1 as the pid waits for any child); -1 when
+ * the pid is not a child of the caller. sleep takes seconds and returns 0.
  */
 
 #pragma once
@@ -42,6 +44,12 @@ static inline int dup(int fd)
     return (int)hal_user_syscall(K_SYS_DUP, (uint32_t)fd, 0u, 0u);
 }
 
+/* dup2: newfd refers to what oldfd does (what newfd held is closed). */
+static inline int dup2(int oldfd, int newfd)
+{
+    return (int)hal_user_syscall(K_SYS_DUP2, (uint32_t)oldfd, (uint32_t)newfd, 0u);
+}
+
 static inline int read(int fd, void *buf, size_t n)
 {
     return (int)hal_user_syscall(K_SYS_READ, (uint32_t)fd, (uint32_t)buf, (uint32_t)n);
@@ -65,14 +73,34 @@ static inline pid_t fork(void)
     return (pid_t)hal_user_syscall(K_SYS_FORK, 0u, 0u, 0u);
 }
 
-/* Waits for the child `pid` to exit; *status gets its exit code. */
+/* Waits for the child `pid` to exit, or for any child when pid is -1;
+ * *status gets its exit code when status is not NULL. Returns the
+ * child's pid, or -1 when the pid is not a child of the caller. */
 static inline pid_t waitpid(pid_t pid, int *status)
 {
+    if (pid == -1) {
+        return (pid_t)hal_user_syscall(K_SYS_WAITPID, K_PID_ANY, (uint32_t)status, 0u);
+    }
     uint32_t code = hal_user_syscall(K_SYS_WAIT, (uint32_t)pid, 0u, 0u);
     if (status != NULL) {
         *status = (int)code;
     }
     return (pid_t)code == -1 ? -1 : pid;
+}
+
+/* execv: replaces the program with the file at `path`, which starts
+ * with argv (a NULL-ended array of strings): main(argc, argv) gets the
+ * count and the array. Returns only on failure, with -1. */
+static inline int execv(const char *path, char *const argv[])
+{
+    return (int)hal_user_syscall(K_SYS_EXECVE, (uint32_t)path, (uint32_t)argv, 0u);
+}
+
+/* sbrk: moves the program's break by `increment` bytes and returns where
+ * it was ((void *)-1 when no page is left). sbrk(0) is the break. */
+static inline void *sbrk(intptr_t increment)
+{
+    return (void *)(uintptr_t)hal_user_syscall(K_SYS_SBRK, (uint32_t)increment, 0u, 0u);
 }
 
 static inline pid_t getpid(void)

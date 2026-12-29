@@ -39,6 +39,7 @@
 
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 #define SYS_REPORT 2u
@@ -281,6 +282,96 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(other[1]);
         close(con);
         hal_user_syscall(HAL_SYS_EXIT, (uint32_t)status, 0u, 0u);
+    }
+
+    /* arg 9: a shell. /bin/sh reads its commands from descriptor 0, so
+     * the pipe's read end is dup2'd onto 0 for the child before it
+     * execs the shell with one argument. The shell runs echo (three
+     * words of arguments reach it), fails to find "nothing" in /bin,
+     * and exits on "exit". The parent waits for any child (waitpid with
+     * -1), and its report packs the child's id and the shell's code. */
+    if (arg == 9u) {
+        static char sh_name[] = "sh";
+        int con = open(g_console, O_WRONLY);
+        int out = dup(con);
+        int fds[2];
+        pipe(fds);
+        pid_t child = fork();
+        if (child == 0) {
+            dup2(fds[0], 0);
+            close(fds[0]);
+            close(fds[1]);
+            char *sh_args[2];
+            sh_args[0] = sh_name;
+            sh_args[1] = NULL;
+            execv("/bin/sh", sh_args);
+            _exit(127);
+        }
+        close(fds[0]);
+        write(fds[1], "echo one two\n", 13u);
+        write(fds[1], "nothing\n", 8u);
+        write(fds[1], "exit\n", 5u);
+        close(fds[1]);
+        int status = 0;
+        pid_t done = waitpid(-1, &status);
+        write(out, "shell: done\n", 12u);
+        hal_user_syscall(SYS_REPORT, (uint32_t)done * 10u + (uint32_t)status, 0u, 0u);
+        close(con);
+        close(out);
+        hal_user_syscall(HAL_SYS_EXIT, 9u, 0u, 0u);
+    }
+
+    /* arg 10: a heap and select. sbrk gives two pages above the
+     * program's data; both ends of them take a write. Two pipes: the
+     * second has a byte in it, so a select on both names it alone. The
+     * byte is read, and the parent lets the child go through a third
+     * pipe (the child waits for that, so the order is fixed); the child
+     * writes into the first, and the select that finds nothing blocks
+     * (k_proc_block) until the write wakes it, and names the first alone.
+     * The report packs the facts. */
+    if (arg == 10u) {
+        int con = open(g_console, O_WRONLY);
+        char *heap = sbrk(0);
+        (void)sbrk(8192);
+        heap[0] = 7;
+        heap[8191] = 9;
+        int a[2], b[2], go[2];
+        pipe(a);
+        pipe(b);
+        pipe(go);
+        pid_t writer = fork();
+        if (writer == 0) {
+            char turn;
+            (void)read(go[0], &turn, 1u);   /* the parent's turn is over */
+            write(a[1], "y", 1u);
+            _exit(1);
+        }
+        write(b[1], "x", 1u);
+        fd_set readers;
+        FD_ZERO(&readers);
+        FD_SET(a[0], &readers);
+        FD_SET(b[0], &readers);
+        int first = select(8, &readers, NULL);
+        int b_first = (int)FD_ISSET(b[0], &readers);
+        int a_first = (int)FD_ISSET(a[0], &readers);
+        char drained;
+        (void)read(b[0], &drained, 1u);   /* b is empty now */
+        write(go[1], "g", 1u);            /* the child may write */
+        FD_ZERO(&readers);
+        FD_SET(a[0], &readers);
+        FD_SET(b[0], &readers);
+        int second = select(8, &readers, NULL);   /* waits for the child */
+        int a_second = (int)FD_ISSET(a[0], &readers);
+        int b_second = (int)FD_ISSET(b[0], &readers);
+        int status = 0;
+        waitpid(writer, &status);
+        hal_user_syscall(SYS_REPORT,
+                         (uint32_t)first * 1000u + (uint32_t)second * 100u + (uint32_t)b_first * 10u +
+                             (uint32_t)a_first + (uint32_t)heap[0] + (uint32_t)heap[8191] * 10000u +
+                             (uint32_t)(a_second + 100u * b_second) * 100000u,
+                         0u, 0u);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, 10u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

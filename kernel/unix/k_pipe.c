@@ -19,7 +19,9 @@
  *                                  for the read that makes room.
  *   write, no readers              -1: a broken pipe.
  *
- * A woken process makes its call again (k_proc.h), so this file never
+ * A process that waits is registered on the side it waits for (pipe_wait)
+ * and then blocked by the file layer (k_proc_block); it is woken by
+ * k_proc_wake and makes its call again (k_proc.h), so this file never
  * keeps a byte aside for a waiter: the next call finds the ring as it
  * is, which is why a wake is just "run again", and why the waiter bits
  * are cleared on a wake: whoever still has nothing registers again.
@@ -139,23 +141,29 @@ static void pipe_closed(const k_vnode *v)
             wake_side(&p->wr_waiters);
         }
     }
+    if (p->readers == 0u && p->writers == 0u) {
+        p->used = false;   /* nobody on either side: the pipe is free again */
+    }
 }
 
-static void pipe_block(const k_vnode *v, bool write) __attribute__((noreturn));
-
-static void end_init(k_vnode *v, const char *name, struct k_pipe *p)
+/* Whether a read or a write would be answered now (k_vfs.h): a read has
+ * bytes or is at the end of the file; a write has room or is broken
+ * (answered with -1). */
+static int pipe_ready(const k_vnode *v, uint32_t pos, bool write)
 {
-    k_vnode_init(v, name);
-    v->kind = K_VNODE_FILE;
-    v->fs_data = p;
-    v->opened = pipe_opened;
-    v->closed = pipe_closed;
-    v->block = pipe_block;
+    (void)pos;
+    struct k_pipe *p = pipe_of(v);
+    if (write) {
+        return p->readers == 0u || p->count < K_PIPE_BYTES ? 1 : 0;
+    }
+    return p->count != 0u || p->writers == 0u ? 1 : 0;
 }
 
-static void pipe_block(const k_vnode *v, bool write) __attribute__((noreturn));
-
-static void pipe_block(const k_vnode *v, bool write)
+/* The process is about to block on this side of the pipe (k_proc_block
+ * follows in the caller): put it among those woken when the side is
+ * ready. Nothing runs between a read that found nothing and this, so
+ * no wake is lost. */
+static void pipe_wait(const k_vnode *v, bool write)
 {
     struct k_pipe *p = pipe_of(v);
     k_pid pid = k_proc_current();
@@ -165,7 +173,18 @@ static void pipe_block(const k_vnode *v, bool write)
     } else {
         p->rd_waiters |= (uint8_t)(1u << pid);
     }
-    k_proc_block();
+}
+
+static void end_init(k_vnode *v, const char *name, struct k_pipe *p)
+{
+    k_vnode_init(v, name);
+    v->kind = K_VNODE_FILE;
+    v->fs_data = p;
+    v->stream = true;
+    v->opened = pipe_opened;
+    v->closed = pipe_closed;
+    v->ready = pipe_ready;
+    v->wait = pipe_wait;
 }
 
 bool k_pipe_create(k_vnode *rd, k_vnode *wr)

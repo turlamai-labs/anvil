@@ -7,6 +7,20 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: a shell, a heap and select (Milestone 9 (2) to (4)). `execve`
+  (k_proc_execve) passes an argument vector to the new program, copied
+  across the table change and written onto the new stack; `waitpid`
+  with K_PID_ANY waits for any child and writes the code through the
+  woken caller's own tables (the call is restarted, as a pipe wake
+  does); `dup2` (k_file_dup2) makes one descriptor a second name for
+  another; `sbrk` (k_proc_sbrk) maps or unmaps pages at the end of the
+  data; `select` (k_file_select, compat/posix/sys/select.h) waits on a
+  set of descriptors through the vnode's `ready` and `wait` hooks,
+  which replace the `block` hook. New programs examples/unix/sh.c
+  (reads commands from its standard input, runs them under /bin) and
+  examples/unix/echo.c. Descriptors per process 8, open descriptions
+  16. The lesson's ninth and tenth runs exercise them. Manual chapter
+  "Unix: a shell, a heap, and select".
 - Unix: blocking pipes (Milestone 9 (1)). A read on an empty pipe blocks
   until a write puts bytes in or the last write end is closed (then it
   returns 0, the end of the file); a write that does not fit blocks until
@@ -14,14 +28,24 @@ All notable changes to Anvil are recorded here. The format is based on
   blocked in a call is restarted, not resumed: k_proc_block and
   k_proc_wake (kernel/unix/k_proc.c) back the saved pc up to the svc
   instruction (hal_user_ctx_restart) so the call is made again when the
-  process runs. Vnodes gained three hooks (k_vfs.h: opened, closed,
-  block) and K_VFS_WOULD_BLOCK as the answer "not now, later"; vnodes
+  process runs. Vnodes gained hooks (k_vfs.h: opened, closed, and
+  the wait hook that `ready` joined below) and K_VFS_WOULD_BLOCK as
+  the answer "not now, later"; vnodes
   are made in one place (k_vnode_init), which zeroes them. The lesson's
   eighth run forks, blocks on the pipe, sees the end of the file and a
   broken pipe. Manual chapter "Unix: waiting for the other side".
 
 ### Fixed
 
+- Unix: a pipe read returned the end of the file after one byte: the
+  file layer ended a read at the vnode's size, which is zero for a
+  pipe. A vnode that is a stream (`stream` in k_vnode) has no position
+  and ends when its read function says so.
+- Unix: a pipe was never given back (K_PIPE_MAX pipes per run); it is
+  free again when no description of either end is left.
+- Unix: the first `sbrk` mapped the page the program's `.bss` ends in
+  again, zeroing the globals in it; the heap's pages start at the next
+  page boundary.
 - Unix: the kernel's copy into a program's memory after a read
   (k_user_out) was a write the program's fault handler never saw, so
   after a fork it hit the read-only shared page (a fault) or, had the

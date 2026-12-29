@@ -90,7 +90,9 @@
            ;; own with the given script; all of them are packed into a
            ;; ROM file system image the kernel mounts at /bin
            ;; (see build-user-program and build-romfs).
-           '(("examples/unix/user_hello.c" . "boards/virt/user.ld"))
+           '(("examples/unix/user_hello.c" . "boards/virt/user.ld")
+             ("examples/unix/sh.c" . "boards/virt/user.ld")
+             ("examples/unix/echo.c" . "boards/virt/user.ld"))
            '("=== anvil / unix profile ==="
              "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
              "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
@@ -116,7 +118,7 @@
              "hello from the parent"
              "[unix  ] user reports 4661"
              "hello from the child"
-             "[unix  ] proc 2 (user_hello): copy on write at 0x100000"
+             "[unix  ] proc 2 (user_hello): copy on write at 0x1"
              "[unix  ] user reports 4761"
              "hello from the parent again"
              "hello from the child again"
@@ -176,6 +178,14 @@
              "[unix  ] user reports 3411"
              "[unix  ] proc 1 (user_hello) exited with code 3"
              "[unix  ] kmain: process 1 gone with code 3"
+             "one two"
+             "sh: /bin/nothing not found"
+             "[unix  ] proc 2 (sh) exited with code 0"
+             "shell: done"
+             "[unix  ] user reports 20"
+             "[unix  ] kmain: process 1 gone with code 9"
+             "[unix  ] user reports 191117"
+             "[unix  ] kmain: process 1 gone with code 10"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))

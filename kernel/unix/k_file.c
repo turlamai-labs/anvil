@@ -117,6 +117,99 @@ int k_file_dup(k_pid pid, int fd)
     return copy;
 }
 
+int k_file_dup2(k_pid pid, int oldfd, int newfd)
+{
+    struct k_file *f = desc_get(pid, oldfd);
+    if (f == NULL || !pid_ok(pid) || newfd < 0 || (uint32_t)newfd >= K_MAX_FDS) {
+        return K_FD_NONE;
+    }
+    if (newfd == oldfd) {
+        return newfd;
+    }
+    if (s_fds[pid][newfd] != NULL) {
+        desc_put(s_fds[pid][newfd]);
+    }
+    f->refs++;
+    s_fds[pid][newfd] = f;
+    return newfd;
+}
+
+/* Whether a read (write) on the description would be answered now, from
+ * the vnode (k_vfs.h); a vnode with no answer to give is always ready. */
+static int desc_ready(const struct k_file *f, bool write)
+{
+    if (f->vnode.ready == NULL) {
+        return 1;
+    }
+    return f->vnode.ready(&f->vnode, f->pos, write);
+}
+
+int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefds)
+{
+    if (!pid_ok(pid)) {
+        return -1;
+    }
+    uint32_t wanted_r = *readfds, wanted_w = *writefds;
+    for (;;) {
+        uint32_t ready_r = 0u, ready_w = 0u;
+        uint32_t count = 0u;
+        bool can_wait = false;
+        for (uint32_t fd = 0; fd < nfds && fd < K_FD_SET_MAX; fd++) {
+            uint32_t bit = 1u << fd;
+            struct k_file *f = desc_get(pid, (int)fd);
+            if (((wanted_r | wanted_w) & bit) != 0u && f == NULL) {
+                return -1;
+            }
+            if (f == NULL) {
+                continue;
+            }
+            if ((wanted_r & bit) != 0u) {
+                int r = desc_ready(f, false);
+                if (r > 0) {
+                    ready_r |= bit;
+                    count++;
+                } else if (f->vnode.wait != NULL) {
+                    can_wait = true;
+                }
+            }
+            if ((wanted_w & bit) != 0u) {
+                int r = desc_ready(f, true);
+                if (r > 0) {
+                    ready_w |= bit;
+                    count++;
+                } else if (f->vnode.wait != NULL) {
+                    can_wait = true;
+                }
+            }
+        }
+        /* Something is ready, or nothing asked about can ever become
+         * ready (so waiting would be forever): answer now. */
+        if (count != 0u || !can_wait) {
+            *readfds = ready_r;
+            *writefds = ready_w;
+            return (int)count;
+        }
+        /* Nothing yet: wait on every vnode asked about that is not
+         * ready, then block; the first of them to be ready wakes the
+         * process (the others' bits stay until their side is woken,
+         * which can only mean a call made again that blocks again). */
+        for (uint32_t fd = 0; fd < nfds && fd < K_FD_SET_MAX; fd++) {
+            uint32_t bit = 1u << fd;
+            struct k_file *f = desc_get(pid, (int)fd);
+            if (f == NULL) {
+                continue;
+            }
+            if ((wanted_r & bit & ~ready_r) != 0u && desc_ready(f, false) == 0 && f->vnode.wait != NULL) {
+                f->vnode.wait(&f->vnode, false);
+            }
+            if ((wanted_w & bit & ~ready_w) != 0u && desc_ready(f, true) == 0 && f->vnode.wait != NULL) {
+                f->vnode.wait(&f->vnode, true);
+            }
+        }
+        k_proc_block();
+    }
+}
+
 int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
 {
     struct k_file *f = desc_get(pid, fd);
@@ -127,7 +220,9 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
         return (int)f->vnode.dev->read(buf, n);
     }
     if (f->vnode.kind == K_VNODE_FILE && f->vnode.read != NULL) {
-        if (f->pos > f->vnode.size) {
+        /* A file ends at its size; a stream (a pipe) ends when its read
+         * function says so, and has no position to keep. */
+        if (!f->vnode.stream && f->pos > f->vnode.size) {
             return 0;
         }
         int got = f->vnode.read(&f->vnode, f->pos, buf, n);
@@ -135,12 +230,13 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
             /* Nothing now, later maybe (a pipe): the process waits on the
              * vnode, and the call is made again from its start when it is
              * woken, so the position is not moved here. */
-            if (f->vnode.block == NULL) {
+            if (f->vnode.wait == NULL) {
                 return -1;
             }
-            f->vnode.block(&f->vnode, false);
+            f->vnode.wait(&f->vnode, false);
+            k_proc_block();
         }
-        if (got > 0) {
+        if (got > 0 && !f->vnode.stream) {
             f->pos += (uint32_t)got;
         }
         return got;
@@ -179,13 +275,13 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
     }
     int wrote = f->vnode.write(&f->vnode, f->pos, buf, n);
     if (wrote == K_VFS_WOULD_BLOCK) {
-        if (f->vnode.block == NULL) {
+        if (f->vnode.wait == NULL) {
             return -1;
         }
-        f->vnode.block(&f->vnode, true);
+        f->vnode.wait(&f->vnode, true);
+        k_proc_block();
     }
-    if (wrote > 0) {
-        f->pos += (uint32_t)wrote;
+    if (wrote > 0 && !f->vnode.stream) {
     }
     return wrote;
 }
