@@ -282,12 +282,15 @@ static int desc_ready(const struct k_file *f, bool write)
     return f->vnode.ready(&f->vnode, f->pos, write);
 }
 
-int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefds)
+int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefds, uint32_t timeout_ticks)
 {
     if (!pid_ok(pid)) {
         k_errno_set(EBADF);
         return -1;
     }
+    /* A call made again after its time ran out answers 0 once nothing is
+     * ready now (k_proc_block_until, k_proc_timed_out). */
+    bool timed_out = k_proc_timed_out();
     uint32_t wanted_r = *readfds, wanted_w = *writefds;
     for (;;) {
         uint32_t ready_r = 0u, ready_w = 0u;
@@ -333,6 +336,13 @@ int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefd
          * ready, then block; the first of them to be ready wakes the
          * process (the others' bits stay until their side is woken,
          * which can only mean a call made again that blocks again). */
+        if (timed_out) {
+            /* The call was made again after its time ran out (k_proc_block_until):
+             * nothing became ready in time. */
+            *readfds = 0u;
+            *writefds = 0u;
+            return 0;
+        }
         for (uint32_t fd = 0; fd < nfds && fd < K_FD_SET_MAX; fd++) {
             uint32_t bit = 1u << fd;
             struct k_file *f = desc_get(pid, (int)fd);
@@ -346,7 +356,11 @@ int k_file_select(k_pid pid, uint32_t nfds, uint32_t *readfds, uint32_t *writefd
                 f->vnode.wait(&f->vnode, true);
             }
         }
-        k_proc_block();
+        if (timeout_ticks == 0u) {
+            k_proc_block();
+        } else {
+            k_proc_block_until(k_proc_ticks() + timeout_ticks);
+        }
     }
 }
 

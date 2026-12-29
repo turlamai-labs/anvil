@@ -31,12 +31,16 @@ typedef uint32_t fd_set;
 #define FD_SET(fd, set) (*(set) |= (fd_set)1u << (fd))
 #define FD_ISSET(fd, set) ((*(set) >> (fd)) & 1u)
 
-/* readfds and writefds may be NULL (nothing asked about that way). */
-static inline int select(int nfds, fd_set *readfds, fd_set *writefds)
+/* readfds and writefds may be NULL (nothing asked about that way).
+ * select waits as long as it takes; select_timeout gives up after
+ * `ticks` of the kernel's tick (100 ms) and answers 0 with both sets
+ * empty when nothing became ready in time. */
+static inline int select_timeout(int nfds, fd_set *readfds, fd_set *writefds, unsigned ticks)
 {
     uint32_t r = readfds != NULL ? *readfds : 0u;
     uint32_t w = writefds != NULL ? *writefds : 0u;
-    int n = (int)hal_user_syscall(K_SYS_SELECT, (uint32_t)nfds, (uint32_t)&r, (uint32_t)&w);
+    int n = (int)hal_user_syscall(K_SYS_SELECT, ((uint32_t)ticks << 8) | (uint32_t)nfds,
+                                  (uint32_t)&r, (uint32_t)&w);
     if (n >= 0) {
         if (readfds != NULL) {
             *readfds = r;
@@ -46,4 +50,9 @@ static inline int select(int nfds, fd_set *readfds, fd_set *writefds)
         }
     }
     return n;
+}
+
+static inline int select(int nfds, fd_set *readfds, fd_set *writefds)
+{
+    return select_timeout(nfds, readfds, writefds, 0u);
 }

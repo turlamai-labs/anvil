@@ -70,6 +70,7 @@ struct k_proc {
     bool restart;         /* blocked in a call (k_proc_block): run the call again when woken */
     uint32_t futex_va;    /* blocked in futex wait: the user address it waits on (0 otherwise) */
     bool futex_woken;     /* a futex wake chose it: the restarted wait answers 0 at once */
+    bool call_timed_out;  /* a blocking call with a time limit was woken by the tick, not by what it waited for */
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
@@ -388,6 +389,7 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->restart = false;
     p->futex_va = 0u;
     p->futex_woken = false;
+    p->call_timed_out = false;
     p->wait_status = 0u;
     p->thread_stack = 0u;
     strcpy(p->cwd, "/");
@@ -438,6 +440,29 @@ void k_proc_call_result(int32_t result)
 }
 static void sig_reset(struct k_proc *p);
 static void sig_exec(struct k_proc *p);
+
+/* Makes RUNNING every process whose tick came (a sleep, or the time
+ * limit of a call blocked with one: k_proc_block_until). A process
+ * blocked inside a call has it made again, with the flag k_proc_timed_out
+ * reads (as k_proc_wake makes a woken call again); a sleeping one just
+ * runs on. Called with the ticks counted, from the tick interrupt and
+ * from the scheduler's loop after a tickless sleep. */
+static void wake_sleepers(void)
+{
+    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+        if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u &&
+            (int32_t)(s_ticks_total - s_procs[i].wake_tick) >= 0) {
+            s_procs[i].wake_tick = 0u;
+            if (s_procs[i].restart) {
+                s_procs[i].restart = false;
+                s_procs[i].futex_va = 0u;
+                s_procs[i].call_timed_out = true;
+                hal_user_ctx_restart(&s_procs[i].ctx);
+            }
+            s_procs[i].state = K_PROC_RUNNING;
+        }
+    }
+}
 
 int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
 {
@@ -496,13 +521,7 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
                 }
                 if (stopped && elapsed != 0u) {
                     s_ticks_total += elapsed;
-                    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
-                        if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u &&
-                            (int32_t)(s_ticks_total - s_procs[i].wake_tick) >= 0) {
-                            s_procs[i].wake_tick = 0u;
-                            s_procs[i].state = K_PROC_RUNNING;
-                        }
-                    }
+                    wake_sleepers();
                     alarms_due();
                 }
                 /* Let in whatever became pending while we slept: the
@@ -607,21 +626,16 @@ static k_pid pick_next(void)
 }
 
 /* The kernel's tick: counts the slice of the process that runs, and
- * wakes the processes whose sleep is over (K_SYS_SLEEP). Called from
- * the tick interrupt, also while a program runs; waking is one write,
- * the scheduler's loop does the rest. */
+ * wakes the processes whose sleep, or whose call's time limit, is over
+ * (wake_sleepers). Called from the tick interrupt, also while a
+ * program runs; waking is one write, the scheduler's loop does the
+ * rest. */
 void k_proc_tick(void)
 {
     s_slice_ticks++;
     s_ticks_total++;
     alarms_due();
-    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
-        if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u &&
-            s_ticks_total >= s_procs[i].wake_tick) {
-            s_procs[i].wake_tick = 0u;
-            s_procs[i].state = K_PROC_RUNNING;
-        }
-    }
+    wake_sleepers();
 }
 
 uint32_t k_proc_ticks(void)
@@ -786,17 +800,37 @@ static void suspend_current(void) __attribute__((noreturn));
 
 void k_proc_block(void)
 {
+    k_proc_block_until(0u);
+}
+
+/* Blocks the calling process until k_proc_wake, or, with a tick other
+ * than 0, until that tick passes (k_proc_tick): the restarted call then
+ * finds k_proc_timed_out true. Never returns. */
+void k_proc_block_until(uint32_t tick)
+{
     struct k_proc *cur = proc_slot(s_current);
     if (!cur) {
         hal_panic("k_proc: block outside k_proc_run");
     }
     cur->waiting = K_PID_NONE;
-    cur->wake_tick = 0u;
+    cur->wake_tick = tick;
     /* futex_va stays as the caller set it (the futex wait handler) or 0:
      * k_proc_wake clears it, and every other caller blocks on a pipe. */
     cur->restart = true;
     cur->state = K_PROC_BLOCKED;
     suspend_current();
+}
+
+/* Whether the running process was woken out of a call with a time limit
+ * by the tick; the flag is the call's to take once. */
+bool k_proc_timed_out(void)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (cur != NULL && cur->call_timed_out) {
+        cur->call_timed_out = false;
+        return true;
+    }
+    return false;
 }
 
 static void suspend_current(void)
@@ -812,6 +846,7 @@ void k_proc_wake(k_pid pid)
     if (p && p->state == K_PROC_BLOCKED && p->restart) {
         p->restart = false;
         p->futex_va = 0u;
+        p->wake_tick = 0u;   /* woken by what it waited for: the time limit is off */
         /* The saved pc is after the trap instruction: back it up, and
          * the resumed program makes the call again. */
         hal_user_ctx_restart(&p->ctx);
@@ -1462,6 +1497,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         t->faulted = false;
         t->futex_va = 0u;
         t->futex_woken = false;
+        t->call_timed_out = false;
         sig_reset(t);
         ctx_thread(&t->ctx, a0, a1, a2, stack + (K_PROC_THREAD_STACK_PAGES + 1u) * K_PAGE, tls);
         /* The table the CPU uses changed: the stack is mapped in it. */
@@ -1517,6 +1553,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         child->tls = cur->tls;   /* the same block address, in a table of its own: r9 keeps pointing at it */
         child->futex_va = 0u;
         child->futex_woken = false;
+        child->call_timed_out = false;
         /* The space's bookkeeping is the parent's: the break, where the
          * next mapping and thread stack go, and the files mapped into
          * the space. A shared mapping is mapped in both as every page

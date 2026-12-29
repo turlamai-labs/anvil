@@ -617,8 +617,9 @@ The pieces, from the bottom up:
   were taken and how many ticks passed that way.}
  @item{@filepath{unix/examples/main.c}: the measurement. The lesson's
   programs sleep twice for one second each; the last line of the run,
-  @tt{idle: 2 sleeps, 20 ticks with the tick stopped}, says that those
-  twenty ticks passed without one tick interrupt.}
+  @tt{idle: 3 sleeps, 21 ticks with the tick stopped}, says that those
+  ticks passed without one tick interrupt (the third sleep is the one
+  tick of the time limit of milestone 25, @secref["guide-unix-timeout"]).}
 ]
 
 The two ports differ in one thing a reader should notice. On Cortex-M
@@ -1772,6 +1773,63 @@ path, and checks @racket[fsync] and a refusal. One bit per check:
   @racket[K_DISKFS_MAX_FILE], and a mapping of a cut file is not told.}
 ]
 
+@section[#:tag "guide-unix-timeout"]{Bellows: a time limit on waiting}
+
+@racket[select] (@secref["guide-unix-shell"]) waited as long as it
+took. A program that reads a pipe and must also do something else
+needs to stop waiting: milestone 25 gives @racket[select_timeout]
+(@filepath{unix/compat/posix/sys/select.h}), the same call with a
+limit in ticks of the kernel (100 ms each; 0 is no limit).
+
+@bold{The call has three words.} The trap carries a number and three
+arguments (@racket[hal_user_syscall]), and @racket[select] uses all
+three for @racket[nfds] and the two sets. The limit rides in the first
+argument (@racket[K_SYS_SELECT] in @filepath{unix/examples/main.c}):
+@racket[nfds] in its low 8 bits (@racket[K_FD_SET_MAX] is 32, so they
+are never short), the limit in ticks above them. A syscall with a
+fourth argument would need the trap to carry one more word through
+every layer, for one call.
+
+@bold{A blocked call with a limit.} @racket[k_proc_block] blocks until
+@racket[k_proc_wake] names the process, and clears the tick a sleep
+would end at. @racket[k_proc_block_until] keeps it (@racket[wake_tick]),
+so the process counts as asleep: with nothing else to run the scheduler
+stops the tick and starts it for the nearest wake
+(@secref["guide-unix-tickless"]), which is now the limit of a call as
+well as a sleep. When the tick comes, @racket[wake_sleepers] finds the
+process blocked inside a call and does what @racket[k_proc_wake] does
+for a woken one: the call is made again (@racket[hal_user_ctx_restart]),
+with a flag that says the tick, not what it waited for, ended the
+wait. The made-again call (@racket[k_file_select]) takes the flag
+(@racket[k_proc_timed_out]) before it looks at the descriptors, so a
+descriptor that became ready just as the limit ran out is still
+answered as ready; it answers 0 only with nothing ready and the flag
+set. A wake by a writer clears @racket[wake_tick], and the tick never
+finds the process blocked a second time over the same wait.
+
+The twenty-fifth program (@filepath{unix/examples/user_hello.c}) puts
+a limit of one tick on a read end nobody writes and checks that the
+call answers 0 with an empty set after at least one tick, that the
+same call with a byte in the pipe answers 1 at once, that the call
+answers 1 again after a time ran out (the flag is the call's once),
+and that a write end nobody reads is ready at once, whatever the
+limit: a write to it is answered, with -1. One bit per check:
+
+@verbatim{
+[unix  ] user reports 15
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A wait with a limit is two
+  ways out of one block: the thing waited for, or the tick; whichever
+  comes first makes the call again, and the call is told which.}
+ @item{@bold{What is not here yet.} The limit is in ticks (100 ms), the
+  shortest one tick, and there is no call that only looks; only
+  @racket[select] has a limit (a read or a write on a pipe waits as
+  long as it takes, as does @racket[futex_wait]); a POSIX
+  @racket[struct timeval] is not here.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2123,8 +2181,9 @@ wakes it and names the first alone. The report packs the facts, 191117,
 and the parent exits with 10.
 
 @margin-note{Not here: @tt{sbrk} only grows and shrinks the end (the
-heap over it is the program's own, milestone 14); @tt{select} has no
-timeout and no write sets (the hooks are there for both); @tt{execve}
+heap over it is the program's own, milestone 14); @tt{select} here has
+no timeout and no write sets (the hooks are there for both; a time
+limit is milestone 25, @secref["guide-unix-timeout"]); @tt{execve}
 has no environment, and a fault on a bad @racket{argv} is the
 program's. The shell of this section is
 the one of milestone 9; quotes, redirection, pipes between programs
@@ -2355,6 +2414,13 @@ call that has done nothing when it blocks may block. Never returns.}
 @defproc[(k_proc_wake [pid pid?]) void?]{Makes a process blocked by
 @racket[k_proc_block] RUNNING, with its pc backed up to the trap
 instruction; nothing for one that waits for a child or for a tick.}
+@defproc[(k_proc_block_until [tick exact-nonnegative-integer?]) void?]{As
+@racket[k_proc_block], and the process is also made RUNNING when the
+tick count reaches @racket[tick] (0: no limit), the call made again
+with @racket[k_proc_timed_out] true. Never returns.}
+@defproc[(k_proc_timed_out) boolean?]{Whether the running process came
+out of a call blocked by @racket[k_proc_block_until] by the tick and
+not by what it waited for; true once per call that ran out of time.}
 @defproc[(k_proc_user_writable [va exact-nonnegative-integer?] [n exact-nonnegative-integer?]) void?]{Before
 the kernel writes @racket[n] bytes at the user address @racket[va] for
 the program, copies every page of the range the program shares since a
@@ -2531,14 +2597,17 @@ new descriptor for the same open file description (the same position);
 same, under @racket[newfd] (closed first when open), which is the
 answer; -1 as for @racket[k_file_dup], or for a @racket[newfd] out of
 range.}
-@defproc[(k_file_select [pid pid?] [nfds exact-nonnegative-integer?] [readfds (or/c false/c box?)] [writefds (or/c false/c box?)]) exact-integer?]{Asks
+@defproc[(k_file_select [pid pid?] [nfds exact-nonnegative-integer?] [readfds (or/c false/c box?)] [writefds (or/c false/c box?)] [timeout_ticks exact-nonnegative-integer?]) exact-integer?]{Asks
 every descriptor below @racket[nfds] that is set in @racket[readfds]
 and @racket[writefds] (each a word of bits, @racket[K_FD_SET_MAX]
 descriptors) whether it can be read or written now (@racket[k_vfs_ready_fn]);
 the sets are reduced to those that can, and the count is the answer.
 Nothing ready and something that can become ready: the process waits on
-each such vnode and is blocked; the call is made again when one wakes
-it. -1 for a set descriptor that is not open. Either set may be NULL.}
+each such vnode and is blocked until one wakes it or, when
+@racket[timeout_ticks] is not 0, until that many ticks have passed
+(@racket[k_proc_block_until]); the call is made again then and answers
+0 with both sets empty if nothing became ready in time. -1 for a set
+descriptor that is not open. Either set may be NULL.}
 @defproc[(k_file_fork [parent pid?] [child pid?]) void?]{The child's
 descriptors are the parent's, sharing the descriptions.}
 @defproc[(k_file_exit [pid pid?]) void?]{Closes every descriptor of the
@@ -2619,7 +2688,12 @@ data and returns the old end.}
 @racket[fd_set] is a word of bits (@racket[FD_ZERO], @racket[FD_SET],
 @racket[FD_ISSET]); waits until a descriptor of the sets can be read
 or written, leaves in the sets the ones that can and returns how
-many, or -1. No timeout here; the sets may be NULL.}
+many, or -1. The sets may be NULL.}
+@defproc[(select_timeout [nfds exact-nonnegative-integer?] [readfds (or/c false/c fd-set?)] [writefds (or/c false/c fd-set?)] [ticks exact-nonnegative-integer?]) exact-integer?]{@tt{sys/select.h};
+as @racket[select], and gives up after @racket[ticks] of the kernel's
+tick (100 ms each) with 0 and both sets empty when nothing became ready
+in time; 0 is @racket[select]. The limit is the shortest at one tick:
+there is no call that only looks (@secref["guide-unix-timeout"]).}
 @defproc[(pthread_create [thread (box/c pthread-t?)] [fn procedure?] [arg any/c]) exact-integer?]{@tt{pthread.h};
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]

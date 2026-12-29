@@ -1589,6 +1589,56 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 24u, 0u, 0u);
     }
 
+    /* Lesson 25: a time limit on waiting. select on a pipe's read end
+     * that nobody writes gives up after one tick of the kernel (100 ms)
+     * with nothing ready, and has taken at least that long; the same
+     * call with bytes in the pipe answers at once; the call works again
+     * after a time ran out; a write end nobody reads is ready at once (a
+     * write to it is answered, with -1), whatever the limit. One bit per
+     * check, 15 when all pass. */
+    if (arg == 25u) {
+        static int pfd[2];
+        fd_set readers;
+        uint32_t r = 0u;
+        (void)pipe(pfd);
+        FD_ZERO(&readers);
+        FD_SET(pfd[0], &readers);
+        uint32_t t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        int n = select_timeout(8, &readers, NULL, 1u);
+        uint32_t t1 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        if (n == 0 && readers == 0u && t1 - t0 >= 1u) {
+            r += 1u;   /* nothing came in one tick: 0, and a tick went by */
+        }
+        (void)write(pfd[1], "x", 1u);
+        FD_ZERO(&readers);
+        FD_SET(pfd[0], &readers);
+        t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        n = select_timeout(8, &readers, NULL, 2u);
+        t1 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        if (n == 1 && FD_ISSET(pfd[0], &readers) && t1 == t0) {
+            r += 2u;   /* the byte is there: answered now */
+        }
+        FD_ZERO(&readers);
+        FD_SET(pfd[0], &readers);
+        if (select_timeout(8, &readers, NULL, 1u) == 1) {
+            r += 4u;   /* the byte is still there after the call that counted it */
+        }
+        (void)close(pfd[0]);
+        pfd[0] = -1;
+        fd_set writers;
+        FD_ZERO(&writers);
+        FD_SET(pfd[1], &writers);
+        t0 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        n = select_timeout(8, NULL, &writers, 5u);
+        t1 = hal_user_syscall(K_SYS_TICKS, 0u, 0u, 0u);
+        if (n == 1 && FD_ISSET(pfd[1], &writers) && t1 == t0 && write(pfd[1], "y", 1u) == -1) {
+            r += 8u;   /* nobody reads: ready at once, and the write is refused */
+        }
+        (void)close(pfd[1]);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 25u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);
