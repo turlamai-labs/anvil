@@ -7,8 +7,8 @@
  * table, each a file of up to K_RAMFS_MAX_PAGES pages or a directory.
  * What it teaches is the part a ROM image cannot show: a write goes
  * through the vnode (k_vfs.h), the file grows page by page as it is
- * written, a file is not a program (k_proc.c will not exec a file whose
- * bytes are not in place), and a directory is an entry whose children
+ * written, a program on it is loaded through the vnode (k_elf_load_file),
+ * and a directory is an entry whose children
  * name it as their parent.
  *
  * An entry is a struct k_ramfs_node: a name, a parent (the index of the

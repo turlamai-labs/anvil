@@ -361,6 +361,12 @@ static void lesson_processes(void)
     k_proc_run(fs_ed, &code, &faulted);
     k_proc_reap(fs_ed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)fs_ed, code);
+    /* Lesson 17: the program copies /bin/echo to the disk and execs the
+     * copy, so what exits is echo with its own name. */
+    k_pid on_disk = k_proc_spawn(PROGRAM, 17u);
+    k_proc_run(on_disk, &code, &faulted);
+    k_proc_reap(on_disk);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)on_disk, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

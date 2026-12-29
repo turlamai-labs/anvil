@@ -978,6 +978,65 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 16u, 0u, 0u);
     }
 
+    /* A program on the disk. A program was a file in the ROM image, whose
+     * bytes are in place; the kernel now loads a program from any file
+     * system: the ELF headers are read through the vnode, and every
+     * segment's bytes are read into the pages it gets (k_elf_load_file,
+     * k_proc.c). The lesson copies /bin/echo to the disk one buffer at a
+     * time (1: the copy has the size, 2: its first bytes are the ELF
+     * magic), makes the console its fd 1 as the shell does, and execs
+     * the copy with an argument vector: what runs then is the copy, and
+     * the kernel's test looks for its directory entry in the disk image
+     * (tools/build.rkt, disk-image-has?), which is what makes it a
+     * program that is still there after a reset. */
+    if (arg == 17u) {
+        static const char from[] = "/bin/echo";
+        static const char to[] = "/disk/echo";
+        static char buf[128];
+        static struct stat st;
+        uint32_t r = 0u;
+        int src = open(from, O_RDONLY);
+        int dst = open(to, O_WRONLY | O_CREAT);
+        uint32_t copied = 0u;
+        int n;
+        while ((n = read(src, buf, sizeof buf)) > 0) {
+            uint32_t done = 0u;
+            while (done < (uint32_t)n) {
+                int w = write(dst, buf + done, (size_t)(n - (int)done));
+                if (w <= 0) {
+                    break;
+                }
+                done += (uint32_t)w;
+            }
+            copied += done;
+        }
+        close(src);
+        close(dst);
+        if (stat(from, &st) == 0 && copied == (uint32_t)st.st_size && stat(to, &st) == 0 &&
+            copied == (uint32_t)st.st_size) {
+            r += 1u;
+        }
+        int chk = open(to, O_RDONLY);
+        if (read(chk, buf, 4u) == 4 && buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
+            r += 2u;
+        }
+        close(chk);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        int con = open(g_console, O_WRONLY);
+        dup2(con, 1);
+        static char arg0[] = "echo";
+        static char arg1[] = "from the disk";
+        static char *argv[3];
+        argv[0] = arg0;
+        argv[1] = arg1;
+        argv[2] = NULL;
+        execv(to, argv);
+        /* Only reached when the exec failed. */
+        write(con, "exec of /disk/echo failed\n", 26);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, 17u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

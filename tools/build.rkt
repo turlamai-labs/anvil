@@ -225,7 +225,10 @@
              "dir /disk/d1:"
              "  f.txt"
              "user reports 8191"
-             "gone with code 16")))
+             "gone with code 16"
+             "user reports 3"
+             "from the disk"
+             "[unix  ] proc 1 (echo): exec 4508 bytes from /disk/echo with 2 arguments")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
@@ -695,7 +698,8 @@
       ;; in the kernel's memory (unix only; the rtos profile has no disk).
       (define disk-ok? (or (null? (profile-user-programs p))
                            (and (disk-image-has? (build-path build-dir name) "d1")
-                                (disk-image-has? (build-path build-dir name) "f.txt"))))
+                                (disk-image-has? (build-path build-dir name) "f.txt")
+                                (disk-image-has? (build-path build-dir name) "echo"))))
       (printf "== ~a: ~a ==\n\n" name (if (and ok? disk-ok?) "PASS" "FAIL"))
       (cons name (and ok? disk-ok?))))
   (for ([r results])

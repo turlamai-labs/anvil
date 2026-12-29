@@ -135,10 +135,40 @@ static void *kernel_va(uint32_t pa)
  * break (sbrk) starts above it. */
 static uint32_t s_load_top;
 
-static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t filesz,
-                         uint32_t memsz)
+/* What a segment's bytes come from: the vnode the kernel looked up, and
+ * whether its bytes are in place (a ROM image) or read through the
+ * vnode's read function (a RAM or disk file system). */
+struct load_src {
+    uint32_t *table;
+    const k_vnode *file;
+};
+
+/* Reads `n` bytes of the program at `off` into a kernel buffer through
+ * the vnode, as far as the file goes. */
+static int read_file_bytes(const k_vnode *file, uint32_t off, uint8_t *buf, uint32_t n)
 {
-    uint32_t *table = ctx;
+    uint32_t done = 0u;
+    while (done < n) {
+        int got = file->read(file, off + done, buf + done, n - done);
+        if (got <= 0) {
+            break;
+        }
+        done += (uint32_t)got;
+    }
+    return (int)done;
+}
+
+/* The reader k_elf_load_file reads a program's headers through. */
+static int elf_read(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+{
+    return read_file_bytes(((struct load_src *)ctx)->file, off, buf, n);
+}
+
+static bool load_segment(void *ctx, uint32_t va, uint32_t file_off, const uint8_t *src,
+                         uint32_t filesz, uint32_t memsz)
+{
+    struct load_src *from = ctx;
+    uint32_t *table = from->table;
     if (va >= 0x80000000u || memsz == 0u) {
         k_printf("k_proc: segment at %#" PRIx32 " is not a user segment\n", va);
         return false;
@@ -162,7 +192,13 @@ static bool load_segment(void *ctx, uint32_t va, const uint8_t *src, uint32_t fi
         if (in_file > n) {
             in_file = n;
         }
-        memcpy(dst, src + (start - va), in_file);
+        if (src != NULL) {
+            memcpy(dst, src + (start - va), in_file);
+        } else if (read_file_bytes(from->file, file_off + (start - va), dst, in_file) != (int)in_file) {
+            k_printf("k_proc: the program's bytes at %" PRIu32 " could not be read\n",
+                     file_off + (start - va));
+            return false;
+        }
         memset(dst + in_file, 0, n - in_file);
     }
     return true;
@@ -193,7 +229,13 @@ static bool proc_load(struct k_proc *p, const k_vnode *file, uint32_t *entry)
     }
     s_load_top = 0u;
     k_elf_info info;
-    if (!k_elf_load(file->data, file->size, load_segment, table, &info)) {
+    struct load_src from = {table, file};
+    /* A file whose bytes are in place (k_romfs.c) is loaded from them; any
+     * other file (k_ramfs.c, k_diskfs.c) is read through its vnode, a page
+     * at a time into the pages the segment gets. */
+    bool ok = (file->data != NULL) ? k_elf_load(file->data, file->size, load_segment, &from, &info)
+                                  : k_elf_load_file(elf_read, &from, file->size, load_segment, &from, &info);
+    if (!ok) {
         table_release(table);
         return false;
     }
@@ -271,12 +313,21 @@ static k_pid proc_slot_free(void)
     return K_PID_NONE;
 }
 
+/* Whether the file is a program this kernel can run: an ELF of the right
+ * kind, checked through its bytes in place or through its vnode. */
+static bool is_program(const k_vnode *file)
+{
+    struct load_src from = {NULL, file};
+    if (file->data != NULL) {
+        return k_elf_check(file->data, file->size, NULL);
+    }
+    return file->read != NULL && k_elf_check_file(elf_read, &from, file->size, NULL);
+}
+
 k_pid k_proc_spawn(const char *path, uint32_t arg)
 {
     k_vnode file;
-    if (!k_vfs_lookup(path, "/", &file) || file.kind != K_VNODE_FILE || file.data == NULL) {
-        /* data NULL: a file whose bytes are not in place (k_ramfs.c) is
-         * data, not a program. */
+    if (!k_vfs_lookup(path, "/", &file) || file.kind != K_VNODE_FILE || !is_program(&file)) {
         k_printf("k_proc: %s is not a program\n", path);
         return K_PID_NONE;
     }
@@ -1224,8 +1275,8 @@ int k_proc_exec(const char *path, uint32_t arg)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
-    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) || file.kind != K_VNODE_FILE ||
-        file.data == NULL || !k_elf_check(file.data, file.size, NULL)) {
+    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) ||
+        file.kind != K_VNODE_FILE || !is_program(&file)) {
         /* A thread does not exec: its image is not its own to replace. */
         return -1;
     }
@@ -1253,8 +1304,8 @@ int k_proc_execve(const char *path, uint32_t argv)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
-    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) || file.kind != K_VNODE_FILE ||
-        file.data == NULL || !k_elf_check(file.data, file.size, NULL)) {
+    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) ||
+        file.kind != K_VNODE_FILE || !is_program(&file)) {
         return -1;
     }
     /* The arguments come out of the old image before it is gone: the
