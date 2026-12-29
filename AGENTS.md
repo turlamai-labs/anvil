@@ -25,8 +25,8 @@ to teach one mechanism in the smallest code that runs on real hardware.
   `compat/freertos` and `compat/autosar` (thin layers in the historical
   names), `examples/` (one lesson per file), `boards/stm32f4`, `docs/`.
 - `unix/` — Bellows: `kernel/` (threads, ELF loader, processes and
-  scheduler, pages, files, block devices and the virtio-blk driver),
-  `compat/posix`, `examples/` (the lesson program, `sh`, `echo`, `cat`,
+  scheduler, pages, files, block devices, the virtio-blk driver and the
+  disk file system), `compat/posix`, `examples/` (the lesson program, `sh`, `echo`, `cat`,
   `ls`), `boards/virt`, `docs/`.
 - `tools/build.rkt` — the only build entry point: build, run, test, check,
   dist (a source bundle of one track: `dist rtos --version X`).

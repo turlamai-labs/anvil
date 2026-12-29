@@ -45,6 +45,7 @@
 #include <hal/mmu.h>
 #include <unix/kernel/k_blk.h>
 #include <unix/kernel/k_console.h>
+#include <unix/kernel/k_diskfs.h>
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_pipe.h>
 #include <unix/kernel/k_proc.h>
@@ -86,6 +87,18 @@ static void mount_fs(void)
                  (unsigned)sectors, (unsigned)K_BLK_SECTOR, (unsigned)(sectors * K_BLK_SECTOR / 1024u));
     } else {
         k_printf("[unix  ] blk: no virtio-blk device\n");
+    }
+    /* The file system on that disk: /disk, the one tree whose files are
+     * still there after the board is reset. The image the build tool made
+     * has the Bellows file system; a disk with something else on it, or
+     * none, leaves /disk unmounted and the rest of the kernel unaffected. */
+    uint32_t blocks = 0u;
+    uint32_t inodes = 0u;
+    if (sectors != 0u && k_diskfs_mount("vblk", &blocks, &inodes)) {
+        k_printf("[unix  ] disk: bellows fs at /disk, %u blocks, %u inodes\n",
+                 (unsigned)blocks, (unsigned)inodes);
+    } else {
+        k_printf("[unix  ] disk: no bellows fs on /dev/vblk\n");
     }
 }
 
@@ -344,6 +357,10 @@ static void lesson_processes(void)
     k_proc_run(disk_ed, &code, &faulted);
     k_proc_reap(disk_ed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)disk_ed, code);
+    k_pid fs_ed = k_proc_spawn(PROGRAM, 16u);
+    k_proc_run(fs_ed, &code, &faulted);
+    k_proc_reap(fs_ed);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)fs_ed, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a
