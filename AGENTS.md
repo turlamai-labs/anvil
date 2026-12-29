@@ -2,49 +2,48 @@
 
 ## Positioning
 
-A teaching operating system that is also meant to be production-shaped:
-one tree, two profiles, one HAL. The `rtos` profile is a fixed-priority
-pre-emptive RTOS for Cortex-M4 (STM32F4) exposed under the FreeRTOS and
-AUTOSAR OS names; the `unix` profile is a Unix-style kernel for
-Cortex-A7 (QEMU `virt`, then i.MX6ULL) with user mode, page tables,
-processes, files and a POSIX subset. It does not aim to be a certified
-or a general-purpose kernel: every milestone exists to teach one
-mechanism in the smallest code that runs on real hardware. It is not yet
-used by another product; it is the reference target for the family's
-C and bare-metal work.
+A family of two operating systems for Arm boards, written to be read and
+meant to be production-shaped, not only taught from. Anvil RTOS (`rtos/`)
+is a fixed-priority pre-emptive RTOS for Cortex-M4 (STM32F4) exposed under
+the FreeRTOS and AUTOSAR OS names. Bellows (`unix/`) is a Unix-style
+kernel for Cortex-A7 (QEMU `virt`, then i.MX6ULL) with user mode, page
+tables, processes, files and a POSIX subset. The two are separate systems
+that share only the HAL, the freestanding library and the build tool; a
+project uses one of them and never sees the other. Every milestone exists
+to teach one mechanism in the smallest code that runs on real hardware.
 
 ## Source map
 
 - `hal/` — the hardware abstraction: console, interrupts, time, panic,
-  context switch, MMU and user-mode interfaces (`hal.h`, `mmu.h`); no
-  kernel code below it.
-- `hal/arm-m/`, `hal/arm-a/` — the two ports (Cortex-M with SysTick and
-  PendSV; Cortex-A with GICv2, generic timer, page tables).
-- `boards/` — board drivers and linker scripts (`stm32f4`, `virt`).
-- `rtos/kernel/` — one file per primitive (scheduler, tick, semaphores,
-  mutexes with priority inheritance, queues, event groups, pools);
-  no CPU code.
-- `unix/kernel/` — kernel threads, ELF loader, processes and scheduler,
-  pages and copy on write, files (devices, VFS, ROM fs, RAM fs, pipes),
-  user memory; one file per concept.
-- `compat/` — FreeRTOS, AUTOSAR OS and POSIX layers as thin headers.
-- `examples/` — one lesson per file; the entry point of each profile.
-- `tools/build.rkt` — the only build entry point: build, run, test, check.
-- `docs/` — the manual (`manual.scrbl`), roadmap, ADRs, history of what
-  was left out.
+  context switch, MMU and user-mode interfaces (`hal.h`, `mmu.h`, `user.h`);
+  no kernel code below it. `hal/arm-m/` and `hal/arm-a/` are the two ports.
+- `lib/` — freestanding string helpers.
+- `rtos/` — Anvil RTOS: `kernel/` (one file per primitive, no CPU code),
+  `compat/freertos` and `compat/autosar` (thin layers in the historical
+  names), `examples/` (one lesson per file), `boards/stm32f4`, `docs/`.
+- `unix/` — Bellows: `kernel/` (threads, ELF loader, processes and
+  scheduler, pages, files), `compat/posix`, `examples/` (the lesson
+  program, `sh`, `echo`), `boards/virt`, `docs/`.
+- `tools/build.rkt` — the only build entry point: build, run, test, check,
+  dist (a source bundle of one track: `dist rtos --version X`).
+- `docs/` — the shared manual chapter (`common.scrbl`, `hal.scrbl`),
+  roadmap, ADRs, history of what was left out.
 
 ## Checks that must pass
 
 ```sh
-racket tools/build.rkt check   # layering: kernel/ includes only kernel/, hal/hal.h, hal/mmu.h, lib/
-racket tools/build.rkt test    # builds both profiles, boots each under QEMU, matches the output
-raco scribble --html --dest build/docs docs/manual.scrbl
+racket tools/build.rkt check   # layering: a track includes only its own files, hal/ and lib/
+racket tools/build.rkt test    # builds both tracks, boots each under QEMU, matches the output
+raco scribble --html --dest build/docs rtos/docs/manual.scrbl
+raco scribble --html --dest build/docs unix/docs/manual.scrbl
 ```
 
 ## Invariants
 
-- `kernel/` contains no CPU-specific code and no assembly; a port is a
-  directory under `hal/`.
+- Nothing under `rtos/` includes anything under `unix/`, and the other way
+  round; the layering check enforces it.
+- `rtos/kernel/` and `unix/kernel/` contain no CPU-specific code and no
+  assembly; a port is a directory under `hal/`.
 - One primitive per `.h`/`.c` pair, one lesson per file; the layering
   check enforces the include rules.
 - A process that blocks in a system call has its call restarted, never
@@ -58,11 +57,17 @@ raco scribble --html --dest build/docs docs/manual.scrbl
 - Author: Ji Ren (`turlamai`); source: `turlamai-labs/anvil`; license:
   MIT (see `LICENSE`). Package authorship, source and license rules:
   `tlai-product/references/policy.md` "身份与协议".
+- The product names are Anvil RTOS and Bellows; "Unix" describes the
+  second track's design and is never part of a product name (it is a
+  trademark of The Open Group). A dist archive is named after the product
+  (`anvil-rtos-X`, `bellows-X`), never after the profile (`unix`).
 - No dependency on Rivet, Glaze, Keel or any Racket package at run time;
   the build tool needs Racket, the Arm GNU Toolchain and `qemu-system-arm`.
 - Company projects never enter this repository (see the global AGENTS.md).
 
 ## Current decision
 
-- Milestones and the next steps: `docs/ROADMAP.md`; architecture decisions
-  in `docs/adr/`. Decisions that change scope are recorded as issues.
+- Two tracks in one repository, each shipped on its own; see ADR 0005
+  (`docs/adr/0005-two-tracks-one-repository.md`). Milestones and next
+  steps: `docs/ROADMAP.md`; decisions that change scope are recorded as
+  issues.

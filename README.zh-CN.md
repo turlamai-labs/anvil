@@ -2,56 +2,96 @@
 
 **[English](README.md)** · 简体中文
 
-一个能在真实硬件上运行的双 profile 教学操作系统：面向 Cortex-M4 开发板的 RTOS，
-以及面向 Cortex-A7 开发板的 Unix 风格内核。两者来自同一棵源码树，共用一套硬件
-抽象层。
+一个面向 Arm 开发板的操作系统家族，来自同一棵源码树、共用一套硬件抽象层，目标是
+真实硬件，不只是拿来读：
 
-**状态：RTOS 线里程碑 M4 完成，Unix 线 M9 完成。** 两个 profile 均以
-`-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。RTOS 运行固定优先级抢占式
-调度器，上下文切换保存 FPU 帧，并提供计数信号量、优先级继承互斥、队列、事件组和
-固定大小内存池，还能通过 `rtos/compat/freertos` 以 FreeRTOS 的名字、通过 `rtos/compat/autosar` 以 AUTOSAR OS 的名字使用它们。
-Unix 线从 ROM 文件系统启动用户程序，有进程（写时复制的 fork、带参数的 execve、waitpid）、
-抢占式轮转调度器、管道、可写的 RAM 文件系统、`mmap`、`sbrk`、`select` 和一个小 shell，
-经 `unix/compat/posix` 使用。
-尚未在任何开发板上验证；首批目标是 STM32F4（rtos）和 i.MX6ULL（unix）。
+- **Anvil RTOS**（`rtos/`）：面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也能以
+  FreeRTOS 和 AUTOSAR OS 的名字调用。
+- **Bellows**（`unix/`）：面向 Cortex-A7 应用处理器的 Unix 风格内核：用户态、页表、
+  进程、文件、管道、shell。
+
+两者是两个独立的系统，只共用 HAL、freestanding 库和构建工具。选一个目录待在里面
+就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。
+
+**状态：Anvil RTOS 里程碑 M4 完成，Bellows 里程碑 M9 完成。** 两条线均以
+`-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
+首批目标是 STM32F4（Anvil RTOS）和 i.MX6ULL（Bellows）。
 
 ## 第一次启动
 
 依赖：Racket、Arm GNU Toolchain（`arm-none-eabi-gcc`）、`qemu-system-arm`。
 
 ```
-racket tools/build.rkt build rtos
-racket tools/build.rkt run   rtos
-racket tools/build.rkt test
+racket tools/build.rkt build rtos      # 或 build unix
+racket tools/build.rkt run   rtos       # 或 run   unix
+racket tools/build.rkt test            # 两条线一起跑，CI 也是这样
 ```
 
 `tools/build.rkt` 是唯一的构建入口。它在 `PATH` 或 Windows 安装器默认位置查找
-工具链，然后编译、链接、启动 QEMU，并检查每个 profile 是否输出了预期内容。
+工具链，然后编译、链接、启动 QEMU，并检查每条线是否输出了预期内容。
 
-## 两个内核，一套 HAL
+然后打开你想学的那条线的手册：
 
-| Profile | CPU | QEMU 机型 | 真实开发板 |
+| 线 | 手册 | 阅读方式 |
+|---|---|---|
+| Anvil RTOS | `rtos/docs/manual.scrbl` | `raco scribble --html rtos/docs/manual.scrbl` |
+| Bellows | `unix/docs/manual.scrbl` | `raco scribble --html unix/docs/manual.scrbl` |
+
+两本手册的开头是同一章（`docs/common.scrbl`）：怎么构建、什么是内核、什么是操作
+系统，以及这条线的阅读顺序。
+
+## 两个系统，一套 HAL
+
+| 线 | CPU | QEMU 机型 | 真实开发板 |
 |---|---|---|---|
 | `rtos` | Cortex-M4 | `netduinoplus2` | STM32F4 |
 | `unix` | Cortex-A7 | `virt`（GICv2、通用定时器） | i.MX6ULL |
 
 ```
-hal/         HAL：控制台、中断、时间、panic、上下文切换；MMU 与用户态接口
-hal/arm-m/   Cortex-M 启动、SysTick、PendSV 端口
-hal/arm-a/   Cortex-A 启动、异常桩、GICv2、通用定时器、MMU
-boards/      板级驱动与链接脚本
-rtos/kernel  任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
-unix/kernel  内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器（时间片、阻塞等待、tick 抢占）、文件（设备、VFS、ROM 与 RAM 文件系统、管道）、mmap、sbrk、select
-examples/    一课一个文件；两个 profile 的入口也在这里
-compat/      FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）、AUTOSAR OS 兼容层（一个概念一个文件）；POSIX 兼容层（unistd、fcntl、pthread、sys/mman）
-lib/         freestanding 字符串辅助函数
-tools/       Racket 构建工具
-docs/        路线图、ADR、HISTORY、Scribble 手册
+hal/             HAL：控制台、中断、时间、panic、上下文切换；MMU 与用户态接口
+hal/arm-m/       Cortex-M 启动、SysTick、PendSV 端口
+hal/arm-a/       Cortex-A 启动、异常桩、GICv2、通用定时器、MMU
+lib/             freestanding 字符串辅助函数
+tools/           Racket 构建工具（build、run、test、check、dist）
+docs/            共享的手册章节、路线图、ADR、HISTORY
+
+rtos/            Anvil RTOS
+  kernel/          任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
+  compat/          FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）；AUTOSAR OS 兼容层（一个概念一个文件）
+  examples/        一课一个文件；入口也在这里
+  boards/          STM32F4 板级驱动与链接脚本
+  docs/            Anvil RTOS 手册
+
+unix/            Bellows
+  kernel/          内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器、
+                   文件（设备、VFS、ROM 与 RAM 文件系统、管道）、mmap、sbrk、select
+  compat/          POSIX 兼容层（unistd、fcntl、pthread、sys/mman、sys/select）
+  examples/        课例程序、shell 与 echo
+  boards/          virt 板级驱动与链接脚本
+  docs/            Bellows 手册
 ```
 
-每个目录只能 include 比它更底层的层：`kernel/` 只看得到 HAL 接口，不知道任何 CPU 或板子；
-`boards/` 不会碰到别的板子；只有 `examples/` 会把内核、板级和 HAL 组合起来。
-`racket tools/build.rkt check` 强制这条规则，`test` 在编译前先跑它。
+每个目录只能 include 比它更底层的层：内核只看得到 HAL 接口，不知道任何 CPU 或板子；
+板级不会碰到别的板子；`rtos/` 下不 include `unix/` 的任何东西，反过来也一样。
+`racket tools/build.rkt check` 强制这些规则，`test` 在编译前先跑它。
+
+## 把其中一个系统带进项目
+
+跑 Anvil RTOS 的产品不需要 Bellows，跑 Bellows 的项目也不需要 RTOS。`dist` 只打包
+一条线和它依赖的东西，另一条线一个文件都不带：
+
+```
+racket tools/build.rkt dist rtos --version 0.1.0
+# -> build/dist/anvil-rtos-0.1.0.zip
+racket tools/build.rkt dist unix --version 0.1.0
+# -> build/dist/bellows-0.1.0.zip
+```
+
+每个压缩包里只有一个目录（`anvil-rtos-0.1.0/` 或 `bellows-0.1.0/`），含该线的目录
+（`rtos/` 或 `unix/`）、`hal/`、`lib/`、`tools/`、共享的手册章节、`LICENSE`，以及每个
+文件的 `MANIFEST.sha1`。只打包 git 跟踪的文件，所以构建产物不会混进去；同一个提交
+打出来的包字节完全一致。把这个目录放进项目，`racket tools/build.rkt build <track>`
+原样可用。
 
 ## 范围与边界
 
@@ -77,13 +117,13 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 
 ## 方向
 
-内核不背历史包袱：现代 C、只做静态分配、`hal/` 与 `boards/` 之外不出现 CPU 相关
-代码、不使用 make 或 shell 脚本。历史遗留的 API 形态只存在于 `compat/`，每一处
+内核不背历史包袱：现代 C、只做静态分配、`hal/` 与板级目录之外不出现 CPU 相关
+代码、不使用 make 或 shell 脚本。历史遗留的 API 形态只存在于兼容层，每一处
 都注明它为什么长成这样。见[路线图](docs/ROADMAP.md)、
 [设计决策](docs/adr/0001-two-kernel-profiles.md)和[刻意不做的事](docs/HISTORY.md)。
 
 [Kiln](https://github.com/turlamai-labs/kiln) 是 Racket 到 Cortex-M4 的编译器，
-属于独立项目；后续里程碑可以让它以 anvil RTOS 为目标。
+属于独立项目；后续里程碑可以让它以 Anvil RTOS 为目标。
 
 ## 参与
 

@@ -4,7 +4,7 @@ Each milestone ends with a working image under QEMU, a smoke test in
 `tools/build.rkt test`, and a chapter draft in `docs/`. Hardware bring-up
 milestones additionally require a run on the real board.
 
-## RTOS profile (Cortex-M4, STM32F4)
+## Anvil RTOS (`rtos/`, Cortex-M4, STM32F4)
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -15,7 +15,7 @@ milestones additionally require a run on the real board.
 | M5 | Power: tickless idle, sleep/wake hooks, low-power timer driver | next |
 | H1 | Hardware bring-up on STM32F4: clock tree (PLL), USART, SysTick timing measured against a logic analyzer or the system timer | planned |
 
-## Unix profile (Cortex-A7, i.MX6ULL)
+## Bellows (`unix/`, Cortex-A7, i.MX6ULL)
 
 | Milestone | Scope | Status |
 |---|---|---|
@@ -38,4 +38,8 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | RTOS M1 to M4 done; Unix M1 to M7 done |
+| Guide chapters per milestone | Anvil RTOS M1 to M4 done; Bellows M1 to M9 done |
+| Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
+| Two manuals, Anvil RTOS and Bellows, sharing one opening chapter on kernel versus operating system | done |
+| `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |
+| Per-track source bundles published with a release | planned |
