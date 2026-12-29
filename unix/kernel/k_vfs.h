@@ -19,11 +19,22 @@
  * write gives a write function, and a create function to the mount
  * table, so that open with O_CREAT can make a file (k_file.h).
  *
- * The path grammar is deliberately a subset: it starts with '/', every
- * component is 1 to K_VFS_NAME_MAX characters, components are separated
- * by exactly one '/', and "." and ".." are not names (a path with either
- * is malformed). No symlinks. A path that is only the mount point
+ * A path starts with '/' (absolute) or not (relative to the working
+ * directory of the process that made it, k_proc.h), and its components,
+ * separated by one or more '/', are names of 1 to K_VFS_NAME_MAX
+ * characters or "." or "..". The kernel makes the path absolute and
+ * clean before a file system sees it (k_vfs_normalize): "." is dropped
+ * and ".." takes the component before it off (the root's ".." is the
+ * root), which is the same answer a walk through the directories would
+ * give, since nothing is mounted inside a directory and there are no
+ * symbolic links. No symlinks. A path that is only the mount point
  * ("/bin", "/dev") is the file system's root, a directory.
+ *
+ * A file system that can write may also make directories (mkdir) and
+ * remove entries (remove: a file, or a directory that is empty), and
+ * both may be NULL for one that cannot. Removing an entry is not
+ * removing an open file: the file layer (k_file.h) refuses to remove
+ * what a descriptor still holds.
  */
 
 #pragma once
@@ -34,6 +45,8 @@
 #include <unix/kernel/k_dev.h>
 
 #define K_VFS_NAME_MAX 15u
+/* A clean absolute path, "/" included, fits in this many characters. */
+#define K_VFS_PATH_MAX 63u
 #define K_MAX_MOUNTS 4u
 
 typedef enum {
@@ -104,28 +117,58 @@ struct k_vnode {
 };
 
 /* Fills *out with the thing the file system holds at that path: the path
- * below the mount point, components separated by '/', with "" for the
- * mount point itself. False when there is no such entry or a component
- * in the middle is not a directory. */
+ * below the mount point, clean and absolute, components separated by
+ * '/', with "" for the mount point itself. False when there is no such
+ * entry or a component in the middle is not a directory. */
 typedef bool (*k_vfs_lookup_fn)(const char *path, k_vnode *out);
 
-/* Makes a file at that path (one component) in the file system and fills
- * *out with it; NULL for a read-only file system. */
+/* Makes a file at that path in the file system and fills *out with it;
+ * NULL for a read-only file system. False when the directory is not
+ * there or already has an entry of that name. */
 typedef bool (*k_vfs_create_fn)(const char *path, k_vnode *out);
 
-/* Mounts a file system at "/<prefix>": every path whose first component
- * is prefix is handed to lookup. `create` may be NULL (read-only).
- * False when the table is full or the prefix is mounted already. */
-bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create);
+/* Makes a directory at that path; NULL for a file system without
+ * directories of its own. False when the directory is not there or
+ * already has an entry of that name. */
+typedef bool (*k_vfs_mkdir_fn)(const char *path);
 
-/* Resolves a path. Returns false when the path is malformed, nothing is
- * mounted there, or the file system has no such entry. */
-bool k_vfs_lookup(const char *path, k_vnode *out);
+/* Removes the entry at that path: a file (`directory` false) or a
+ * directory that is empty (`directory` true); NULL for a read-only file
+ * system. False when there is no entry of that kind there. */
+typedef bool (*k_vfs_remove_fn)(const char *path, bool directory);
+
+/* Mounts a file system at "/<prefix>": every path whose first component
+ * is prefix is handed to lookup. `create`, `mkdir` and `remove` may be
+ * NULL (read-only, or no directories). False when the table is full or
+ * the prefix is mounted already. */
+bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,
+                 k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove);
+
+/* Makes `path` absolute under `cwd` (the working directory; "/" when
+ * NULL) and clean: "." dropped, ".." resolved against the components
+ * before it, repeated '/' collapsed, no '/' at the end. Writes the
+ * result, at most K_VFS_PATH_MAX characters, to `out` (one more byte
+ * for the terminator). False when the path is malformed or too long. */
+bool k_vfs_normalize(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u]);
+
+/* Resolves a path relative to `cwd`. Returns false when the path is
+ * malformed, nothing is mounted there, or the file system has no such
+ * entry. */
+bool k_vfs_lookup(const char *path, const char *cwd, k_vnode *out);
 
 /* Makes the file at the path in the file system mounted there, and fills
  * *out with it; false when nothing is mounted there, the file system is
  * read-only or already has an entry there. */
-bool k_vfs_create(const char *path, k_vnode *out);
+bool k_vfs_create(const char *path, const char *cwd, k_vnode *out);
+
+/* Makes a directory at the path; false when nothing is mounted there,
+ * the file system has no directories or already has an entry there. */
+bool k_vfs_mkdir(const char *path, const char *cwd);
+
+/* Removes the entry at the path: a file, or an empty directory
+ * (`directory`); false when nothing is mounted there, the file system
+ * is read-only or there is no entry of that kind there. */
+bool k_vfs_remove(const char *path, const char *cwd, bool directory);
 
 /* The entry of `dir` at `index` (in the file system's order), false past
  * the last one and for a vnode that is not a directory. */

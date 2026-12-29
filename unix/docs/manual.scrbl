@@ -767,6 +767,79 @@ above.
   process.}
 ]
 
+@section[#:tag "guide-unix-mkdir"]{Bellows: directories one can make}
+
+The directories of milestone 8 were in the ROM image, written by the
+build tool, and the writable file system of the same milestone was
+flat: @filepath{unix/kernel/k_ramfs.c} had a table of files and nothing
+else. A directory a program makes itself, a working directory and
+@tt{unlink} are what milestone 12 adds, and the three meet in one
+place: the path.
+
+@bold{A path is cleaned before any file system sees it.}
+@racket[k_vfs_normalize] takes the path as the program wrote it and the
+working directory of the process, and writes the path as the kernel
+will use it: absolute, with @tt{"."} dropped and @tt{".."} resolved
+against the component before it (the root's @tt{".."} is the root),
+repeated slashes collapsed, no slash at the end. A relative path is the
+working directory with the path under it. This is done by name, before
+the walk, and that is correct here because nothing is mounted inside a
+directory and there are no symbolic links; a Unix with symlinks
+resolves @tt{".."} during the walk, since a link's parent is not where
+the name says.
+
+@bold{A directory is an entry with children.} The RAM file system's
+table now holds directories and files alike (@racket[k_ramfs_node]):
+each has a name and the index of the entry that holds it, and the root
+is its own parent. A lookup walks the cleaned path one component at a
+time, each component being a child of the entry the last one named,
+and fails when a component in the middle is a file. A directory's
+listing is the scan of the table for the entries whose parent it is.
+@tt{mkdir} and @racket[K_OPEN_CREAT] both find the parent of the last
+component (@tt{parent_of}) and make a child in it; the difference is
+one flag.
+
+@bold{The working directory belongs to the process.} Each process has
+a clean absolute path in its record (@tt{cwd}); @racket[k_proc_cwd]
+gives it to the file layer, which hands it to every lookup, so a
+program that says @tt{open("f.txt")} gets the file of the directory it
+is in. @racket[K_SYS_CHDIR] checks that the path is a directory before
+it stores the cleaned form, as Unix does. A child inherits the working
+directory at fork, and an @racket[exec] keeps it: the new program starts
+where the old one was.
+
+@bold{Removing a name.} @racket[k_vfs_remove] removes a file (and gives
+its pages back to the arena, @racket[k_page_release]) or a directory
+that has no child. The file layer refuses one thing a Unix allows:
+removing a file some process still has open. Unix keeps the open file
+whole and only the name disappears; Bellows holds the file by its
+address in the file system, and the slot would be reused for the next
+file while the old description still pointed there, so
+@racket[k_file_unlink] says -1 instead.
+
+The twelfth program (@filepath{unix/examples/user_hello.c}) runs
+through it with one bit per step, so a failed step names itself in the
+report:
+
+@verbatim{
+[unix  ] proc 1: chdir /tmp/d12
+[dirs] made, entered, cleaned and removed
+[unix  ] user reports 4095
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} Path cleaning is the
+  kernel's, the directory is the file system's: the first decides what
+  the names mean, the second what a name is bound to. A real Unix adds
+  the symbolic link, and then the two have to be done together, which
+  is why @tt{".."} is resolved during the walk there.}
+ @item{@bold{What is not here yet.} No @tt{stat} (a program learns the
+  kind of an entry from @tt{open}, @tt{mkdir} and @tt{rmdir} failing);
+  no renaming; a file that was written stays in the table's pages
+  until removed or reset; no directory listing through a system call
+  (the listing is the kernel's @racket[k_vfs_readdir]).}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1355,19 +1428,39 @@ that name.}
 
 @subsection{Paths: @filepath{unix/kernel/k_vfs.h}}
 
-@defproc[(k_vfs_mount [prefix string?] [lookup procedure?] [create (or/c procedure? #f)]) boolean?]{Mounts
+@defproc[(k_vfs_mount [prefix string?] [lookup procedure?] [create (or/c procedure? #f)]
+[mkdir (or/c procedure? #f)] [remove (or/c procedure? #f)]) boolean?]{Mounts
 a file system at @tt{/<prefix>}: @racket[(lookup path out)] answers for
-the rest of the path below the mount point, components separated by
-slashes, @racket[""] for the mount point itself; @racket[(create path out)]
-makes a file there, and @racket[#f] means the file system is read-only.}
-@defproc[(k_vfs_lookup [path string?] [out (box/c k_vnode?)]) boolean?]{Resolves
-a path (@tt{/bin/user_hello}, @tt{/bin/etc/motd}, @tt{/tmp/hello},
-@tt{/dev}) to a @deftech{k_vnode}: a device (@racket[K_VNODE_DEV]), a
-file (@racket[K_VNODE_FILE], with its size and its read and write
-functions) or a directory (@racket[K_VNODE_DIR], with its listing
-function). False for a malformed path (empty component, @tt{"."},
-@tt{".."}, a component over @racket[K_VFS_NAME_MAX]) and for a file in
-the middle of a path.}
+the rest of the path below the mount point, clean and absolute,
+components separated by slashes, @racket[""] for the mount point
+itself; @racket[(create path out)] makes a file there,
+@racket[(mkdir path)] a directory, @racket[(remove path directory)] an
+entry (a file, or a directory that is empty); @racket[#f] for any of
+the three means the file system cannot (read-only, no directories).}
+@defproc[(k_vfs_normalize [path string?] [cwd (or/c string? #f)] [out string?]) boolean?]{Makes
+@racket[path] absolute under @racket[cwd] (the working directory;
+@tt{/} for @racket[#f]) and clean: @tt{"."} dropped, @tt{".."}
+resolved against the component before it, repeated slashes collapsed,
+no slash at the end; writes it to @racket[out] (@racket[K_VFS_PATH_MAX]
+characters at most). False for a malformed path or a long one
+(@secref["guide-unix-mkdir"]).}
+@defproc[(k_vfs_lookup [path string?] [cwd (or/c string? #f)] [out (box/c k_vnode?)]) boolean?]{Resolves
+a path, relative to @racket[cwd] (@tt{/bin/user_hello},
+@tt{/bin/etc/motd}, @tt{/tmp/hello}, @tt{../bin}, @tt{/dev}, @tt{/} for
+the directory of mount points) to a @deftech{k_vnode}: a device
+(@racket[K_VNODE_DEV]), a file (@racket[K_VNODE_FILE], with its size
+and its read and write functions) or a directory (@racket[K_VNODE_DIR],
+with its listing function). False for a malformed path (a component
+over @racket[K_VFS_NAME_MAX], too long) and for a file in the middle of
+a path.}
+@defproc[(k_vfs_create [path string?] [cwd (or/c string? #f)] [out (box/c k_vnode?)]) boolean?]{Makes
+a file in the file system mounted there; false when the directory of
+the last component is not there or the entry is.}
+@defproc[(k_vfs_mkdir [path string?] [cwd (or/c string? #f)]) boolean?]{Makes
+a directory there; false for the same reasons.}
+@defproc[(k_vfs_remove [path string?] [cwd (or/c string? #f)] [directory boolean?]) boolean?]{Removes
+the entry: a file, or a directory that is empty when @racket[directory]
+is true; false when there is no entry of that kind there.}
 @defproc[(k_vnode_init [out k_vnode?] [name string?]) void?]{Makes
 @racket[out] a vnode of no kind with the name and every function pointer
 NULL; a file system starts here and fills in what it has.}
@@ -1464,11 +1557,13 @@ becomes the record @tt{name} in the directory @tt{dir}.}
 @subsection{The RAM file system: @filepath{unix/kernel/k_ramfs.h}}
 
 @defproc[(k_ramfs_mount) void?]{Mounts a writable file system at
-@tt{/tmp}: @racket[K_RAMFS_FILES] files, flat, each up to
-@racket[K_RAMFS_MAX_PAGES] pages of @racket[K_PAGE] (@filepath{unix/kernel/k_page.h}),
-made by @racket[k_file_open] with @racket[K_OPEN_CREAT], gone at reset. A
-read or write goes a page at a time; a page the file never reached
-reads as zero.}
+@tt{/tmp}: @racket[K_RAMFS_NODES] entries, the root, directories and
+files together, each file up to @racket[K_RAMFS_MAX_PAGES] pages of
+@racket[K_PAGE] (@filepath{unix/kernel/k_page.h}), made by
+@racket[k_file_open] with @racket[K_OPEN_CREAT] and by @tt{mkdir},
+removed by @tt{unlink} and @tt{rmdir}, gone at reset. A read or write
+goes a page at a time; a page the file never reached reads as zero
+(@secref["guide-unix-mkdir"]).}
 
 @subsection{Pipes: @filepath{unix/kernel/k_pipe.h}}
 
@@ -1519,6 +1614,13 @@ process, or to every other one for 0), @racket[alarm] (seconds, then
 @racket[SIG_SETMASK] over a @racket[sigset_t] word of bits). A handler
 runs with every other signal blocked and returns through the
 trampoline (@secref["guide-unix-signals"]).}
+@defproc[(mkdir [path string?]) exact-integer?]{@tt{sys/stat.h}; makes a
+directory at @racket[path], relative to the working directory; 0, or -1
+when a component before it is not a directory or the entry is there
+(@secref["guide-unix-mkdir"]). @tt{unistd.h} has the other three:
+@racket[chdir] (the working directory; -1 for a path that is not a
+directory), @racket[unlink] (a file; -1 while a process has it open)
+and @racket[rmdir] (a directory that is empty).}
 
 @subsection{User memory: @filepath{unix/kernel/k_user.h}}
 

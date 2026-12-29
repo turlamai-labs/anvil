@@ -41,6 +41,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define SYS_REPORT 2u
@@ -62,6 +63,7 @@ static const char g_pipe_text[] = "ping";
 static const char g_sig_alrm[] = "[signal] SIGALRM handler ran over the loop\n";
 static const char g_sig_usr1[] = "[signal] SIGUSR1 handler ran as raise returned\n";
 static const char g_sig_none[] = "[signal] no handler ran\n";
+static const char g_dirs[] = "[dirs] made, entered, cleaned and removed\n";
 static uint32_t g_thread_hits;   /* arg 7: the threads write it, the parent reads it */
 static volatile int g_alrm_hits; /* arg 11: what the SIGALRM handler counted */
 static volatile int g_usr1_hits;  /* arg 11: what the SIGUSR1 handler counted */
@@ -426,6 +428,45 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         write(con, g_sig_none, sizeof(g_sig_none) - 1u);
         close(con);
         hal_user_syscall(HAL_SYS_EXIT, 11u, 0u, 0u);
+    }
+
+    if (arg == 12u) {
+        /* Directories, the working directory and removal. Every step adds
+         * a bit to the report, so a missing bit says which one failed:
+         * a directory is made once (1) and not twice (2), a file is
+         * written in it, the directory becomes the working directory (4)
+         * and the file is read by its name alone (8), then through ".."
+         * and "." from the directory above (16), the root is entered
+         * again (32), the directory is not unlinked as a file (64) and
+         * not removed while it holds a file (128), the file goes (256)
+         * and is gone (512), the directory goes (1024) and is gone (2048). */
+        int con = open(g_console, O_WRONLY);
+        static char buf[8];
+        uint32_t r = 0u;
+        r += (mkdir("/tmp/d12") == 0) ? 1u : 0u;
+        r += (mkdir("/tmp/d12") == -1) ? 2u : 0u;
+        int fd = open("/tmp/d12/f.txt", O_WRONLY | O_CREAT);
+        (void)write(fd, "abc", 3u);
+        close(fd);
+        r += (chdir("/tmp/d12") == 0) ? 4u : 0u;
+        fd = open("f.txt", O_RDONLY);
+        int n = read(fd, buf, sizeof(buf));
+        close(fd);
+        r += (n == 3 && buf[0] == 'a' && buf[2] == 'c') ? 8u : 0u;
+        fd = open("../d12/./f.txt", O_RDONLY);
+        r += (fd != -1) ? 16u : 0u;
+        close(fd);
+        r += (chdir("/") == 0) ? 32u : 0u;
+        r += (unlink("/tmp/d12") == -1) ? 64u : 0u;
+        r += (rmdir("/tmp/d12") == -1) ? 128u : 0u;
+        r += (unlink("/tmp/d12/f.txt") == 0) ? 256u : 0u;
+        r += (open("/tmp/d12/f.txt", O_RDONLY) == -1) ? 512u : 0u;
+        r += (rmdir("/tmp/d12") == 0) ? 1024u : 0u;
+        r += (rmdir("/tmp/d12") == -1) ? 2048u : 0u;
+        write(con, g_dirs, sizeof(g_dirs) - 1u);
+        close(con);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 12u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

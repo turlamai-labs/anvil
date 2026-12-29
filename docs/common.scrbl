@@ -165,5 +165,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   shell, @tt{sbrk}, @tt{select}. M10: tickless idle, the tick stopped on
   the generic timer while every process sleeps. M11: signals and alarms,
   a handler entered through a trampoline and the registers kept by the
-  kernel.}
+  kernel. M12: directories a program can make, the working directory
+  and the removal of a file.}
 ]

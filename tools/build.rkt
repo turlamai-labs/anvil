@@ -202,7 +202,11 @@
              "[signal] SIGALRM handler ran over the loop"
              "[signal] SIGUSR1 handler ran as raise returned"
              "killed by signal 15"
-             "gone with code 143")))
+             "gone with code 143"
+             "chdir /tmp/d12"
+             "[dirs] made, entered, cleaned and removed"
+             "user reports 4095"
+             "gone with code 12")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 

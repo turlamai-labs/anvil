@@ -1,8 +1,21 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * The RAM file system (see k_ramfs.h). Read it in this order: the
- * files, lookup and create, then read and write.
+ * A RAM file system: files a program can write, kept in the pages of the
+ * arena (k_page.h) and gone when the board is reset. It is mounted at
+ * "/tmp" and is deliberately small: K_RAMFS_NODES entries in one
+ * table, each a file of up to K_RAMFS_MAX_PAGES pages or a directory.
+ * What it teaches is the part a ROM image cannot show: a write goes
+ * through the vnode (k_vfs.h), the file grows page by page as it is
+ * written, a file is not a program (k_proc.c will not exec a file whose
+ * bytes are not in place), and a directory is an entry whose children
+ * name it as their parent.
+ *
+ * An entry is a struct k_ramfs_node: a name, a parent (the index of the
+ * entry that holds it; the root is its own parent), and for a file a
+ * size and an array of page pointers, each 0 until the file reaches it.
+ * A write never moves bytes: it fills the page the position falls in.
+ * A directory lists the entries whose parent it is, in table order.
  */
 
 #include <lib/string.h>
@@ -11,41 +24,56 @@
 #include <unix/kernel/k_page.h>
 #include <unix/kernel/k_vfs.h>
 
-struct k_ramfs_file {
+struct k_ramfs_node {
     bool used;
+    bool dir;
     char name[K_VFS_NAME_MAX + 1u];
+    uint16_t parent;    /* the index of the entry holding this one */
     uint32_t size;
-    uint8_t *pages[K_RAMFS_MAX_PAGES];   /* kernel addresses; NULL until used */
+    uint32_t pages[K_RAMFS_MAX_PAGES];   /* physical addresses; 0 until used */
 };
 
-static struct k_ramfs_file s_files[K_RAMFS_FILES];
+static struct k_ramfs_node s_nodes[K_RAMFS_NODES];
+
+/* The root of the file system: the mount point itself. */
+#define RAMFS_ROOT 0u
 
 static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n);
 static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
+static bool ramfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
 
-static struct k_ramfs_file *file_of(const k_vnode *v)
+static struct k_ramfs_node *node_of(const k_vnode *v)
 {
-    return (struct k_ramfs_file *)v->fs_data;
+    return (struct k_ramfs_node *)v->fs_data;
 }
 
-static void vnode_of(k_vnode *out, struct k_ramfs_file *f)
+static void vnode_of(k_vnode *out, struct k_ramfs_node *n)
 {
-    k_vnode_init(out, f->name);
+    k_vnode_init(out, (n == &s_nodes[RAMFS_ROOT]) ? K_RAMFS_MOUNT : n->name);
+    out->fs_data = n;
+    if (n->dir) {
+        out->kind = K_VNODE_DIR;
+        out->readdir = ramfs_readdir;
+        return;
+    }
     out->kind = K_VNODE_FILE;
-    out->fs_data = f;
-    out->size = f->size;
+    out->size = n->size;
     out->read = ramfs_read;
     out->write = ramfs_write;
 }
 
 static bool ramfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 {
-    (void)dir;
+    const struct k_ramfs_node *d = node_of(dir);
+    if (d == NULL) {
+        return false;
+    }
+    uint16_t parent = (uint16_t)(d - s_nodes);
     uint32_t i = 0u;
-    for (uint32_t f = 0u; f < K_RAMFS_FILES; f++) {
-        if (s_files[f].used) {
+    for (uint32_t e = 0u; e < K_RAMFS_NODES; e++) {
+        if (s_nodes[e].used && e != RAMFS_ROOT && s_nodes[e].parent == parent) {
             if (i == index) {
-                *name = s_files[f].name;
+                *name = s_nodes[e].name;
                 return true;
             }
             i++;
@@ -54,63 +82,196 @@ static bool ramfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
     return false;
 }
 
-/* One component, nothing below it: the file system is flat. */
-static bool single_name(const char *path)
+static struct k_ramfs_node *child_of(struct k_ramfs_node *d, const char *name, size_t len)
 {
-    uint32_t len = (uint32_t)strcspn(path, "/");
-    return len > 0u && len <= K_VFS_NAME_MAX && path[len] == '\0';
+    uint16_t parent = (uint16_t)(d - s_nodes);
+    for (uint32_t e = 0u; e < K_RAMFS_NODES; e++) {
+        if (s_nodes[e].used && e != RAMFS_ROOT && s_nodes[e].parent == parent &&
+            strlen(s_nodes[e].name) == len && memcmp(s_nodes[e].name, name, len) == 0) {
+            return &s_nodes[e];
+        }
+    }
+    return NULL;
+}
+
+/* The entry a clean path below the mount point names, or NULL. "" is the
+ * root. Every component before the last must be a directory. */
+static struct k_ramfs_node *walk(const char *path)
+{
+    struct k_ramfs_node *n = &s_nodes[RAMFS_ROOT];
+    const char *p = path;
+    while (*p != '\0') {
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        size_t len = (size_t)(p - start);
+        if (len == 1u && start[0] == '.') {
+            continue;
+        }
+        if (!n->dir) {
+            return NULL;
+        }
+        n = child_of(n, start, len);
+        if (n == NULL) {
+            return NULL;
+        }
+    }
+    return n;
+}
+
+/* The directory the last component of the path is in, and that
+ * component; NULL when a component before the last is not a directory
+ * or the path has no component (the mount point). */
+static struct k_ramfs_node *parent_of(const char *path, const char **last, size_t *len)
+{
+    const char *p = path;
+    struct k_ramfs_node *n = &s_nodes[RAMFS_ROOT];
+    for (;;) {
+        while (*p == '/') {
+            p++;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        if (start == p) {
+            return NULL;
+        }
+        const char *q = p;
+        while (*q == '/') {
+            q++;
+        }
+        if (*q == '\0') {
+            if (!n->dir) {
+                return NULL;
+            }
+            *last = start;
+            *len = (size_t)(p - start);
+            return n;
+        }
+        size_t clen = (size_t)(p - start);
+        if (!(clen == 1u && start[0] == '.')) {
+            if (!n->dir) {
+                return NULL;
+            }
+            n = child_of(n, start, clen);
+            if (n == NULL) {
+                return NULL;
+            }
+        }
+        p = q;
+    }
 }
 
 static bool ramfs_lookup(const char *path, k_vnode *out)
 {
-    if (*path == '\0') {
-        /* "/tmp" itself: the files, in slot order. */
-        k_vnode_init(out, K_RAMFS_MOUNT);
-        out->kind = K_VNODE_DIR;
-        out->readdir = ramfs_readdir;
-        return true;
-    }
-    if (!single_name(path)) {
+    struct k_ramfs_node *n = walk(path);
+    if (n == NULL) {
         return false;
     }
-    for (uint32_t i = 0u; i < K_RAMFS_FILES; i++) {
-        if (s_files[i].used && strcmp(s_files[i].name, path) == 0) {
-            vnode_of(out, &s_files[i]);
-            return true;
+    vnode_of(out, n);
+    return true;
+}
+
+/* Makes an entry of `name` (K_VFS_NAME_MAX characters at most) in `dir`;
+ * NULL when the table is full, the name is there already or is "." or
+ * "..". The caller has checked that dir is a directory. */
+static struct k_ramfs_node *make_entry(struct k_ramfs_node *dir, const char *name, size_t len)
+{
+    if (len == 0u || len > K_VFS_NAME_MAX || child_of(dir, name, len) != NULL) {
+        return NULL;
+    }
+    if ((len == 1u && name[0] == '.') || (len == 2u && name[0] == '.' && name[1] == '.')) {
+        return NULL;
+    }
+    for (uint32_t e = 1u; e < K_RAMFS_NODES; e++) {
+        if (!s_nodes[e].used) {
+            struct k_ramfs_node *n = &s_nodes[e];
+            memset(n, 0, sizeof(*n));
+            n->used = true;
+            memcpy(n->name, name, len);
+            n->name[len] = '\0';
+            n->parent = (uint16_t)(dir - s_nodes);
+            return n;
         }
     }
-    return false;
+    return NULL;
 }
 
 static bool ramfs_create(const char *path, k_vnode *out)
 {
-    if (!single_name(path)) {
+    const char *last;
+    size_t len;
+    struct k_ramfs_node *dir = parent_of(path, &last, &len);
+    if (dir == NULL) {
         return false;
     }
-    for (uint32_t i = 0u; i < K_RAMFS_FILES; i++) {
-        if (s_files[i].used && strcmp(s_files[i].name, path) == 0) {
-            return false;   /* there already: not created, not an error for open */
+    struct k_ramfs_node *n = make_entry(dir, last, len);
+    if (n == NULL) {
+        return false;
+    }
+    n->dir = false;
+    vnode_of(out, n);
+    return true;
+}
+
+static bool ramfs_mkdir(const char *path)
+{
+    const char *last;
+    size_t len;
+    struct k_ramfs_node *dir = parent_of(path, &last, &len);
+    if (dir == NULL) {
+        return false;
+    }
+    struct k_ramfs_node *n = make_entry(dir, last, len);
+    if (n == NULL) {
+        return false;
+    }
+    n->dir = true;
+    return true;
+}
+
+static bool ramfs_remove(const char *path, bool directory)
+{
+    const char *last;
+    size_t len;
+    struct k_ramfs_node *dir = parent_of(path, &last, &len);
+    if (dir == NULL) {
+        return false;
+    }
+    struct k_ramfs_node *n = child_of(dir, last, len);
+    if (n == NULL || n->dir != directory) {
+        return false;
+    }
+    if (n->dir) {
+        uint16_t parent = (uint16_t)(n - s_nodes);
+        for (uint32_t e = 1u; e < K_RAMFS_NODES; e++) {
+            if (s_nodes[e].used && s_nodes[e].parent == parent) {
+                return false;   /* not empty */
+            }
+        }
+    } else {
+        for (uint32_t i = 0u; i < K_RAMFS_MAX_PAGES; i++) {
+            if (n->pages[i] != 0u) {
+                (void)k_page_release(n->pages[i]);
+            }
         }
     }
-    for (uint32_t i = 0u; i < K_RAMFS_FILES; i++) {
-        if (!s_files[i].used) {
-            s_files[i].used = true;
-            uint32_t len = (uint32_t)strcspn(path, "/");
-            memcpy(s_files[i].name, path, len);
-            s_files[i].name[len] = '\0';
-            s_files[i].size = 0u;
-            memset(s_files[i].pages, 0, sizeof(s_files[i].pages));
-            vnode_of(out, &s_files[i]);
-            return true;
-        }
-    }
-    return false;
+    memset(n, 0, sizeof(*n));
+    return true;
 }
 
 static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n)
 {
-    struct k_ramfs_file *f = file_of(file);
-    if (f == NULL) {
+    struct k_ramfs_node *f = node_of(file);
+    if (f == NULL || f->dir) {
         return -1;
     }
     uint32_t end = pos + n;
@@ -125,8 +286,8 @@ static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t 
         if (take > end - pos) {
             take = end - pos;
         }
-        if (f->pages[page] != NULL) {
-            memcpy(buf + done, f->pages[page] + off, take);
+        if (f->pages[page] != 0u) {
+            memcpy(buf + done, k_page_kernel_va(f->pages[page]) + off, take);
         } else {
             memset(buf + done, 0, take);   /* a hole: never written, reads as zero */
         }
@@ -138,8 +299,8 @@ static int ramfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t 
 
 static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n)
 {
-    struct k_ramfs_file *f = file_of(file);
-    if (f == NULL) {
+    struct k_ramfs_node *f = node_of(file);
+    if (f == NULL || f->dir) {
         return -1;
     }
     uint32_t end = pos + n;
@@ -153,8 +314,8 @@ static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t
     /* The pages the write touches exist before any byte is copied, so a
      * full arena leaves the file as it was. */
     for (uint32_t i = pos / K_PAGE; i <= last; i++) {
-        if (f->pages[i] == NULL) {
-            f->pages[i] = k_page_kernel_va(k_page_alloc());
+        if (f->pages[i] == 0u) {
+            f->pages[i] = k_page_alloc();
         }
     }
     uint32_t done = 0u;
@@ -165,7 +326,7 @@ static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t
         if (take > end - pos) {
             take = end - pos;
         }
-        memcpy(f->pages[page] + off, buf + done, take);
+        memcpy(k_page_kernel_va(f->pages[page]) + off, buf + done, take);
         done += take;
         pos += take;
     }
@@ -178,5 +339,10 @@ static int ramfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t
 
 void k_ramfs_mount(void)
 {
-    k_vfs_mount(K_RAMFS_MOUNT, ramfs_lookup, ramfs_create);
+    memset(s_nodes, 0, sizeof(s_nodes));
+    s_nodes[RAMFS_ROOT].used = true;
+    s_nodes[RAMFS_ROOT].dir = true;
+    s_nodes[RAMFS_ROOT].parent = RAMFS_ROOT;
+    strcpy(s_nodes[RAMFS_ROOT].name, K_RAMFS_MOUNT);
+    k_vfs_mount(K_RAMFS_MOUNT, ramfs_lookup, ramfs_create, ramfs_mkdir, ramfs_remove);
 }

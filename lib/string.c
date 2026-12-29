@@ -57,3 +57,34 @@ size_t strcspn(const char *s, const char *reject)
     }
     return (size_t)(p - s);
 }
+
+char *strcpy(char *dst, const char *src)
+{
+    char *d = dst;
+    while (*src != '\0') {
+        *d++ = *src++;
+    }
+    *d = '\0';
+    return dst;
+}
+
+char *strcat(char *dst, const char *src)
+{
+    char *d = dst;
+    while (*d != '\0') {
+        d++;
+    }
+    return strcpy(d, src);
+}
+
+int memcmp(const void *s1, const void *s2, size_t n)
+{
+    const unsigned char *a = s1;
+    const unsigned char *b = s2;
+    for (size_t i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            return (int)a[i] - (int)b[i];
+        }
+    }
+    return 0;
+}

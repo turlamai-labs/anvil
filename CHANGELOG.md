@@ -7,6 +7,19 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 12: directories one can make. The RAM file system is
+  one table of entries with a parent index, so a program can `mkdir`,
+  create files in the directory and `rmdir` it when it is empty;
+  `unlink` removes a file and gives its pages back (the file layer
+  refuses a file a descriptor still holds). Paths are cleaned by the
+  kernel (`k_vfs_normalize`): a relative path is put under the
+  process's working directory, `.` and `..` are resolved by name; each
+  process has a working directory (`chdir`, inherited over fork, kept
+  over exec); `/` is a directory listing the mount points. `mkdir` in
+  `sys/stat.h`, `chdir`, `unlink`, `rmdir` in `unistd.h`; `strcpy`,
+  `strcat` and `memcmp` in `lib/string`; the twelfth lesson; guide
+  chapter.
+
 - Bellows milestone 11: signals and alarms. Each process has a pending
   and a blocked word; a signal is taken when the kernel switches into
   the process or when its system call returns, never from an interrupt.
