@@ -910,6 +910,20 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         *result = (rc == 0) ? 0u : (uint32_t)-1;
         return true;
     }
+    case K_SYS_STAT: {
+        char path[K_VFS_PATH_MAX + 1u];
+        if (!cur || !k_user_str(path, a0, sizeof(path))) {
+            *result = (uint32_t)-1;
+            return true;
+        }
+        uint32_t words[2] = {0u, 0u};
+        int rc = k_file_stat(path, cur->cwd, &words[0], &words[1]);
+        if (rc == 0) {
+            k_user_out(a1, (const uint8_t *)words, sizeof(words));
+        }
+        *result = (rc == 0) ? 0u : (uint32_t)-1;
+        return true;
+    }
     case K_SYS_GETPID:
         *result = s_current;
         return true;

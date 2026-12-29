@@ -113,6 +113,17 @@ int k_file_mkdir(const char *path, const char *cwd)
     return k_vfs_mkdir(path, cwd) ? 0 : -1;
 }
 
+int k_file_stat(const char *path, const char *cwd, uint32_t *kind, uint32_t *size)
+{
+    k_vnode vnode;
+    if (!k_vfs_lookup(path, cwd, &vnode)) {
+        return -1;
+    }
+    *kind = (uint32_t)vnode.kind;
+    *size = vnode.kind == K_VNODE_FILE ? vnode.size : 0u;
+    return 0;
+}
+
 int k_file_chdir(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u])
 {
     if (!k_vfs_normalize(path, cwd, out)) {

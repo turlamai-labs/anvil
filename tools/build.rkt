@@ -104,7 +104,8 @@
            '(("unix/examples/user_hello.c" . "unix/boards/virt/user.ld")
              ("unix/examples/sh.c" . "unix/boards/virt/user.ld")
              ("unix/examples/echo.c" . "unix/boards/virt/user.ld")
-             ("unix/examples/cat.c" . "unix/boards/virt/user.ld"))
+             ("unix/examples/cat.c" . "unix/boards/virt/user.ld")
+             ("unix/examples/ls.c" . "unix/boards/virt/user.ld"))
            '("=== anvil / unix profile ==="
              "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
              "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
@@ -210,7 +211,10 @@
              "gone with code 12"
              "[shell] cd, a file, a pipeline and a background job"
              "user reports 63"
-             "gone with code 13")))
+             "gone with code 13"
+             "[stat] a file, a directory, a device, a listing, a heap"
+             "user reports 1023"
+             "gone with code 14")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
