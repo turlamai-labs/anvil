@@ -1,7 +1,7 @@
 #lang scribble/manual
 @(require scribble/example)
 
-@title{Anvil RTOS}
+@title{Anvil}
 @author{Ji Ren}
 
 A fixed-priority pre-emptive real-time operating system for Cortex-M4

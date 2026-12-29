@@ -9,11 +9,12 @@
 
 @title[#:tag "guide"]{Guide}
 
-Anvil is a family of two operating systems for Arm boards: Anvil RTOS
-runs on Cortex-M4 microcontrollers (STM32F4) and Bellows, its Unix-style
-kernel, runs on Cortex-A7 application processors (QEMU virt today,
-i.MX6ULL next). They are two systems, not two configurations of one:
-they share nothing above the hardware abstraction layer.
+This repository holds two operating systems for Arm boards: Anvil, a
+fixed-priority pre-emptive RTOS for Cortex-M4 microcontrollers (STM32F4),
+and Bellows, a Unix-style kernel for Cortex-A7 application processors
+(QEMU virt today, i.MX6ULL next). They are two systems, not two
+configurations of one: they share nothing above the hardware abstraction
+layer.
 
 @section{Getting started}
 
@@ -60,7 +61,7 @@ hardware        hal, and the board files inside each track
 The two tracks show two ways an OS grows around its kernel:
 
 @itemize[
- @item{Anvil RTOS is ``kernel as system'': user code is linked into
+ @item{Anvil is ``kernel as system'': user code is linked into
   the same image as the kernel, and the service layer is thin (the
   FreeRTOS and AUTOSAR OS names for the kernel's own calls).}
  @item{Bellows is a kernel with a user world above it: programs are
@@ -69,7 +70,7 @@ The two tracks show two ways an OS grows around its kernel:
   shell.}
 ]
 
-@subsection[#:tag "guide-rtos"]{Track 1: Anvil RTOS}
+@subsection[#:tag "guide-rtos"]{Track 1: Anvil}
 
 A fixed-priority pre-emptive RTOS for Cortex-M4. Read it in this order;
 each step uses only what the steps before it introduced. One idea per
@@ -146,7 +147,7 @@ Each milestone ends with a working image under QEMU and a smoke test in
 @filepath{tools/build.rkt} (@filepath{docs/ROADMAP.md} has the full list).
 
 @itemize[
- @item{Anvil RTOS. M1: boot and the first context switch. M2: waiting,
+ @item{Anvil. M1: boot and the first context switch. M2: waiting,
   semaphores, priority-inheriting mutexes, queues, event groups, memory
   pools, interrupt handlers. M3: the FreeRTOS API on the same kernel.
   M4: the AUTOSAR OS API on the same kernel.}

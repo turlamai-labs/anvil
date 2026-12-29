@@ -2,11 +2,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A family of two operating systems for Arm boards, built from one tree
-with one hardware abstraction layer and meant for real hardware, not only
-for reading:
+Two operating systems for Arm boards, built from one tree with one
+hardware abstraction layer and meant for real hardware, not only for
+reading:
 
-- **Anvil RTOS** (`rtos/`) — a fixed-priority pre-emptive RTOS for
+- **Anvil** (`rtos/`) — a fixed-priority pre-emptive RTOS for
   Cortex-M4 microcontrollers, also callable under the FreeRTOS and
   AUTOSAR OS names.
 - **Bellows** (`unix/`) — a Unix-style kernel for Cortex-A7 application
@@ -15,11 +15,12 @@ for reading:
 The two are separate systems that share only the HAL, the freestanding
 library and the build tool. Pick one directory and stay in it: each
 track holds its own kernel, compatibility layers, examples, board files
-and manual.
+and manual. The repository carries the name of the first system; "Anvil"
+alone means the RTOS, "Anvil and Bellows" the pair.
 
-**Status: Anvil RTOS milestone M4 complete, Bellows milestone M9 complete.**
+**Status: Anvil milestone M4 complete, Bellows milestone M9 complete.**
 Both tracks build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
-No board is qualified yet; the first targets are STM32F4 (Anvil RTOS) and
+No board is qualified yet; the first targets are STM32F4 (Anvil) and
 i.MX6ULL (Bellows).
 
 ## First boot
@@ -40,7 +41,7 @@ Then open the manual of the track you want:
 
 | Track | Manual | Read it with |
 |---|---|---|
-| Anvil RTOS | `rtos/docs/manual.scrbl` | `raco scribble --html rtos/docs/manual.scrbl` |
+| Anvil | `rtos/docs/manual.scrbl` | `raco scribble --html rtos/docs/manual.scrbl` |
 | Bellows | `unix/docs/manual.scrbl` | `raco scribble --html unix/docs/manual.scrbl` |
 
 Both start with the same shared chapter (`docs/common.scrbl`): how to
@@ -62,12 +63,12 @@ lib/             freestanding string helpers
 tools/           Racket build tool (build, run, test, check, dist)
 docs/            shared manual chapter, roadmap, ADRs, HISTORY
 
-rtos/            Anvil RTOS
+rtos/            Anvil
   kernel/          task, scheduler, tick, wait lists, one file per primitive (no CPU code)
   compat/          FreeRTOS layer in FreeRTOS's header layout; AUTOSAR OS layer (one file per concept)
   examples/        one lesson per file; the entry point lives here too
   boards/          STM32F4 board driver and linker scripts
-  docs/            the Anvil RTOS manual
+  docs/            the Anvil manual
 
 unix/            Bellows
   kernel/          kernel threads, ELF loader, processes (fork with copy on write, execve, waitpid)
@@ -87,18 +88,18 @@ enforces this; `test` runs it before compiling.
 
 ## Taking one system into a project
 
-A product that runs Anvil RTOS does not need Bellows, and a project that
+A product that runs Anvil does not need Bellows, and a project that
 runs Bellows does not need the RTOS. `dist` packs one track with exactly
 what it depends on and nothing of the other:
 
 ```
 racket tools/build.rkt dist rtos --version 0.1.0
-# -> build/dist/anvil-rtos-0.1.0.zip
+# -> build/dist/anvil-0.1.0.zip
 racket tools/build.rkt dist unix --version 0.1.0
 # -> build/dist/bellows-0.1.0.zip
 ```
 
-Each archive holds one directory (`anvil-rtos-0.1.0/` or `bellows-0.1.0/`)
+Each archive holds one directory (`anvil-0.1.0/` or `bellows-0.1.0/`)
 with the track (`rtos/` or `unix/`), `hal/`, `lib/`, `tools/`, the shared
 manual chapters, `LICENSE` and a `MANIFEST.sha1` of every file. Only files
 tracked by git are packed, so build output never ships, and the same

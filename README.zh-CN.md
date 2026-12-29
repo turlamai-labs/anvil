@@ -2,20 +2,21 @@
 
 **[English](README.md)** · 简体中文
 
-一个面向 Arm 开发板的操作系统家族，来自同一棵源码树、共用一套硬件抽象层，目标是
+两个面向 Arm 开发板的操作系统，来自同一棵源码树、共用一套硬件抽象层，目标是
 真实硬件，不只是拿来读：
 
-- **Anvil RTOS**（`rtos/`）：面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也能以
+- **Anvil**（`rtos/`）：面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也能以
   FreeRTOS 和 AUTOSAR OS 的名字调用。
 - **Bellows**（`unix/`）：面向 Cortex-A7 应用处理器的 Unix 风格内核：用户态、页表、
   进程、文件、管道、shell。
 
 两者是两个独立的系统，只共用 HAL、freestanding 库和构建工具。选一个目录待在里面
-就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。
+就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。仓库用的是第一个
+系统的名字：单说「Anvil」指 RTOS，「Anvil 和 Bellows」指两者。
 
-**状态：Anvil RTOS 里程碑 M4 完成，Bellows 里程碑 M9 完成。** 两条线均以
+**状态：Anvil 里程碑 M4 完成，Bellows 里程碑 M9 完成。** 两条线均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
-首批目标是 STM32F4（Anvil RTOS）和 i.MX6ULL（Bellows）。
+首批目标是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。
 
 ## 第一次启动
 
@@ -34,7 +35,7 @@ racket tools/build.rkt test            # 两条线一起跑，CI 也是这样
 
 | 线 | 手册 | 阅读方式 |
 |---|---|---|
-| Anvil RTOS | `rtos/docs/manual.scrbl` | `raco scribble --html rtos/docs/manual.scrbl` |
+| Anvil | `rtos/docs/manual.scrbl` | `raco scribble --html rtos/docs/manual.scrbl` |
 | Bellows | `unix/docs/manual.scrbl` | `raco scribble --html unix/docs/manual.scrbl` |
 
 两本手册的开头是同一章（`docs/common.scrbl`）：怎么构建、什么是内核、什么是操作
@@ -55,12 +56,12 @@ lib/             freestanding 字符串辅助函数
 tools/           Racket 构建工具（build、run、test、check、dist）
 docs/            共享的手册章节、路线图、ADR、HISTORY
 
-rtos/            Anvil RTOS
+rtos/            Anvil
   kernel/          任务、调度器、tick、等待队列，每个原语一个文件（不含任何 CPU 相关代码）
   compat/          FreeRTOS 兼容层（按 FreeRTOS 的头文件布局）；AUTOSAR OS 兼容层（一个概念一个文件）
   examples/        一课一个文件；入口也在这里
   boards/          STM32F4 板级驱动与链接脚本
-  docs/            Anvil RTOS 手册
+  docs/            Anvil 手册
 
 unix/            Bellows
   kernel/          内核线程、ELF 加载器、进程（写时复制的 fork、execve、waitpid）与轮转调度器、
@@ -77,17 +78,17 @@ unix/            Bellows
 
 ## 把其中一个系统带进项目
 
-跑 Anvil RTOS 的产品不需要 Bellows，跑 Bellows 的项目也不需要 RTOS。`dist` 只打包
+跑 Anvil 的产品不需要 Bellows，跑 Bellows 的项目也不需要 RTOS。`dist` 只打包
 一条线和它依赖的东西，另一条线一个文件都不带：
 
 ```
 racket tools/build.rkt dist rtos --version 0.1.0
-# -> build/dist/anvil-rtos-0.1.0.zip
+# -> build/dist/anvil-0.1.0.zip
 racket tools/build.rkt dist unix --version 0.1.0
 # -> build/dist/bellows-0.1.0.zip
 ```
 
-每个压缩包里只有一个目录（`anvil-rtos-0.1.0/` 或 `bellows-0.1.0/`），含该线的目录
+每个压缩包里只有一个目录（`anvil-0.1.0/` 或 `bellows-0.1.0/`），含该线的目录
 （`rtos/` 或 `unix/`）、`hal/`、`lib/`、`tools/`、共享的手册章节、`LICENSE`，以及每个
 文件的 `MANIFEST.sha1`。只打包 git 跟踪的文件，所以构建产物不会混进去；同一个提交
 打出来的包字节完全一致。把这个目录放进项目，`racket tools/build.rkt build <track>`
@@ -123,7 +124,7 @@ racket tools/build.rkt dist unix --version 0.1.0
 [设计决策](docs/adr/0001-two-kernel-profiles.md)和[刻意不做的事](docs/HISTORY.md)。
 
 [Kiln](https://github.com/turlamai-labs/kiln) 是 Racket 到 Cortex-M4 的编译器，
-属于独立项目；后续里程碑可以让它以 Anvil RTOS 为目标。
+属于独立项目；后续里程碑可以让它以 Anvil 为目标。
 
 ## 参与
 

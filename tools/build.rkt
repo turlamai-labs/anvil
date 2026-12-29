@@ -558,12 +558,12 @@
 ;; for the same commit.
 ;;
 ;;   racket tools/build.rkt dist rtos --version 0.1.0
-;;   -> build/dist/anvil-rtos-0.1.0.zip, containing anvil-rtos-0.1.0/
+;;   -> build/dist/anvil-0.1.0.zip, containing anvil-0.1.0/
 ;;      with <track>/, hal/, lib/, tools/, docs/common.scrbl, docs/hal.scrbl,
 ;;      LICENSE and MANIFEST.sha1. (dist unix -> bellows-0.1.0.zip)
 
 ;; product name of each track, as it appears in the archive name
-(define dist-names '#hash((rtos . "anvil-rtos") (unix . "bellows")))
+(define dist-names '#hash((rtos . "anvil") (unix . "bellows")))
 
 (define dist-shared '("hal/" "lib/" "tools/" "docs/common.scrbl" "docs/hal.scrbl" "LICENSE"))
 
