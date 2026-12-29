@@ -1,10 +1,19 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * Path resolution. The mount table is a short array searched in order;
- * the rest of the path, below the mount point, belongs to the file
- * system that mounted it. The device table is a file system too (the
+ * Path resolution. A path is first made absolute and clean
+ * (k_vfs_normalize): a relative path is put under the process's working
+ * directory, "." is dropped and ".." takes one component off. Then the
+ * mount table, a short array searched in order, decides by the first
+ * component which file system owns the path; the rest of the path,
+ * below the mount point, belongs to that file system, which walks it
+ * and answers with a vnode. The device table is a file system too (the
  * one behind /dev): its root is the table, and it has no directories.
+ *
+ * The mount table is keyed on the first component only, so nothing is
+ * mounted inside a directory and there are no symbolic links: which is
+ * why ".." can be resolved by name, before any file system is asked,
+ * with the same answer a walk would give.
  */
 
 #include <lib/string.h>
@@ -15,6 +24,8 @@ struct k_mount {
     const char *prefix;
     k_vfs_lookup_fn lookup;
     k_vfs_create_fn create;   /* NULL: read-only */
+    k_vfs_mkdir_fn mkdir;    /* NULL: no directories of its own */
+    k_vfs_remove_fn remove;  /* NULL: read-only */
 };
 
 static struct k_mount s_mounts[K_MAX_MOUNTS];
@@ -56,7 +67,8 @@ static bool dev_lookup(const char *path, k_vnode *out)
     return true;
 }
 
-bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create)
+bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,
+                k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove)
 {
     for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
         if (s_mounts[i].prefix != NULL && strcmp(s_mounts[i].prefix, prefix) == 0) {
@@ -68,46 +80,116 @@ bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn cre
             s_mounts[i].prefix = prefix;
             s_mounts[i].lookup = lookup;
             s_mounts[i].create = create;
+            s_mounts[i].mkdir = mkdir;
+            s_mounts[i].remove = remove;
             return true;
         }
     }
     return false;
 }
 
-/* The grammar of the part below the mount point: components of 1 to
- * K_VFS_NAME_MAX characters separated by one '/', none of them "." or
- * ".." (those are not names here; they would need a parent). "" is the
- * mount point itself. */
+/* The grammar of a path: components of 1 to K_VFS_NAME_MAX characters
+ * separated by one or more '/', each component "." or ".." or a name.
+ * A path may start with '/' (absolute) or not (relative to the working
+ * directory). "" is the working directory. */
 static bool components_ok(const char *path)
 {
     const char *p = path;
-    if (*p == '\0') {
-        return true;
+    while (*p == '/') {
+        p++;
     }
-    for (;;) {
+    while (*p != '\0') {
         const char *start = p;
         while (*p != '\0' && *p != '/') {
             p++;
         }
-        uint32_t len = (uint32_t)(p - start);
-        if (len == 0u || len > K_VFS_NAME_MAX) {
+        if ((uint32_t)(p - start) > K_VFS_NAME_MAX) {
             return false;
         }
-        if (len <= 2u && start[0] == '.' && (len == 1u || start[1] == '.')) {
+        while (*p == '/') {
+            p++;
+        }
+    }
+    return true;
+}
+
+bool k_vfs_normalize(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u])
+{
+    if (path == NULL || !components_ok(path)) {
+        return false;
+    }
+    char abs[K_VFS_PATH_MAX + 1u];
+    if (path[0] == '/') {
+        if (strlen(path) > K_VFS_PATH_MAX) {
             return false;
+        }
+        strcpy(abs, path);
+    } else {
+        const char *base = (cwd != NULL) ? cwd : "/";
+        if (strlen(base) + 1u + strlen(path) > K_VFS_PATH_MAX) {
+            return false;
+        }
+        strcpy(abs, base);
+        if (abs[strlen(abs) - 1u] != '/') {
+            strcat(abs, "/");
+        }
+        strcat(abs, path);
+    }
+    /* Clean: every component is appended to out; ".." takes the last one
+     * off, "." and empty components are dropped, so the root's ".." is
+     * the root. */
+    uint32_t n = 0u;   /* the number of components in out */
+    size_t len = 0u;
+    out[0] = '\0';
+    const char *p = abs;
+    while (*p != '\0') {
+        while (*p == '/') {
+            p++;
         }
         if (*p == '\0') {
-            return true;
+            break;
         }
-        p++;   /* past the '/' */
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        size_t clen = (size_t)(p - start);
+        if (clen == 1u && start[0] == '.') {
+            continue;
+        }
+        if (clen == 2u && start[0] == '.' && start[1] == '.') {
+            if (n > 0u) {
+                while (len > 0u && out[len - 1u] != '/') {
+                    len--;
+                }
+                len--;   /* the '/' before it */
+                out[len] = '\0';
+                n--;
+            }
+            continue;
+        }
+        if (len + 1u + clen > K_VFS_PATH_MAX) {
+            return false;
+        }
+        out[len++] = '/';
+        memcpy(out + len, start, clen);
+        len += clen;
+        out[len] = '\0';
+        n++;
     }
+    if (len == 0u) {
+        out[0] = '/';
+        out[1] = '\0';
+    }
+    return true;
 }
 
 /* The mount that owns the path (the one lookup goes to), or NULL. The
- * grammar check and the split are shared by lookup and create. */
+ * split is shared by every operation. `rest` is the path below the
+ * mount point, in the clean form k_vfs_normalize makes. */
 static struct k_mount *mount_for(const char *path, const char **rest)
 {
-    if (path == NULL || path[0] != '/') {
+    if (path[0] != '/') {
         return NULL;
     }
     /* Split at the first '/': the mount point and the rest. */
@@ -123,9 +205,6 @@ static struct k_mount *mount_for(const char *path, const char **rest)
     if (*r == '/') {
         r++;
     }
-    if (!components_ok(r)) {
-        return NULL;
-    }
     char prefix[K_VFS_NAME_MAX + 1u];
     memcpy(prefix, p, prefix_len);
     prefix[prefix_len] = '\0';
@@ -138,28 +217,81 @@ static struct k_mount *mount_for(const char *path, const char **rest)
     return NULL;
 }
 
-bool k_vfs_lookup(const char *path, k_vnode *out)
+/* "/": the directory of mount points, in table order. It is the kernel's
+ * own, not a file system's. */
+static bool root_readdir(const k_vnode *dir, uint32_t index, const char **name)
 {
-    const char *rest;
-    struct k_mount *m = mount_for(path, &rest);
-    if (m == NULL) {
-        return false;
+    (void)dir;
+    uint32_t i = 0u;
+    for (unsigned m = 0; m < K_MAX_MOUNTS; m++) {
+        if (s_mounts[m].prefix != NULL) {
+            if (i == index) {
+                *name = s_mounts[m].prefix;
+                return true;
+            }
+            i++;
+        }
     }
+    return false;
+}
+
+static bool lookup_mount(struct k_mount *m, const char *rest, k_vnode *out)
+{
     k_vnode_init(out, "");
     out->kind = K_VNODE_NONE;
     return m->lookup(rest, out);
 }
 
-bool k_vfs_create(const char *path, k_vnode *out)
+bool k_vfs_lookup(const char *path, const char *cwd, k_vnode *out)
 {
+    char abs[K_VFS_PATH_MAX + 1u];
     const char *rest;
-    struct k_mount *m = mount_for(path, &rest);
+    struct k_mount *m = k_vfs_normalize(path, cwd, abs) ? mount_for(abs, &rest) : NULL;
+    if (m == NULL) {
+        if (k_vfs_normalize(path, cwd, abs) && abs[0] == '/' && abs[1] == '\0') {
+            k_vnode_init(out, "/");
+            out->kind = K_VNODE_DIR;
+            out->readdir = root_readdir;
+            return true;
+        }
+        return false;
+    }
+    return lookup_mount(m, rest, out);
+}
+
+bool k_vfs_create(const char *path, const char *cwd, k_vnode *out)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    const char *rest;
+    struct k_mount *m = k_vfs_normalize(path, cwd, abs) ? mount_for(abs, &rest) : NULL;
     if (m == NULL || m->create == NULL) {
         return false;
     }
     k_vnode_init(out, "");
     out->kind = K_VNODE_NONE;
     return m->create(rest, out);
+}
+
+bool k_vfs_mkdir(const char *path, const char *cwd)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    const char *rest;
+    struct k_mount *m = k_vfs_normalize(path, cwd, abs) ? mount_for(abs, &rest) : NULL;
+    if (m == NULL || m->mkdir == NULL || *rest == '\0') {
+        return false;
+    }
+    return m->mkdir(rest);
+}
+
+bool k_vfs_remove(const char *path, const char *cwd, bool directory)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    const char *rest;
+    struct k_mount *m = k_vfs_normalize(path, cwd, abs) ? mount_for(abs, &rest) : NULL;
+    if (m == NULL || m->remove == NULL || *rest == '\0') {
+        return false;
+    }
+    return m->remove(rest, directory);
 }
 
 bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
@@ -172,5 +304,5 @@ bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 
 void k_vfs_mount_dev(void)
 {
-    k_vfs_mount("dev", dev_lookup, NULL);
+    k_vfs_mount("dev", dev_lookup, NULL, NULL, NULL);
 }

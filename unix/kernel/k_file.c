@@ -12,6 +12,7 @@
 #include <lib/string.h>
 
 #include <unix/kernel/k_file.h>
+#include <unix/kernel/k_proc.h>
 
 struct k_file {
     k_vnode vnode;
@@ -94,12 +95,56 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
     if (!pid_ok(pid)) {
         return K_FD_NONE;
     }
-    if (!k_vfs_lookup(path, &vnode)) {
-        if ((flags & K_OPEN_CREAT) == 0u || !k_vfs_create(path, &vnode)) {
+    const char *cwd = k_proc_cwd(pid);
+    if (!k_vfs_lookup(path, cwd, &vnode)) {
+        if ((flags & K_OPEN_CREAT) == 0u || !k_vfs_create(path, cwd, &vnode)) {
             return K_FD_NONE;
         }
     }
     return k_file_open_vnode(pid, &vnode, flags);
+}
+
+int k_file_mkdir(const char *path, const char *cwd)
+{
+    return k_vfs_mkdir(path, cwd) ? 0 : -1;
+}
+
+int k_file_chdir(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u])
+{
+    if (!k_vfs_normalize(path, cwd, out)) {
+        return -1;
+    }
+    k_vnode dir;
+    if (!k_vfs_lookup(out, "/", &dir) || dir.kind != K_VNODE_DIR) {
+        return -1;
+    }
+    return 0;
+}
+
+/* Whether a descriptor of any process holds the file of vnode `v`: the
+ * description holds its vnode by value, so the file system's own handle
+ * (fs_data) is what identifies the file. */
+static bool file_is_open(const k_vnode *v)
+{
+    for (unsigned i = 0; i < K_OPEN_MAX; i++) {
+        if (s_open[i].used && s_open[i].vnode.kind == K_VNODE_FILE &&
+            s_open[i].vnode.fs_data == v->fs_data && s_open[i].vnode.read == v->read) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int k_file_unlink(const char *path, const char *cwd, bool directory)
+{
+    k_vnode v;
+    if (!k_vfs_lookup(path, cwd, &v) || (v.kind == K_VNODE_DIR) != directory) {
+        return -1;
+    }
+    if (!directory && file_is_open(&v)) {
+        return -1;
+    }
+    return k_vfs_remove(path, cwd, directory) ? 0 : -1;
 }
 
 int k_file_dup(k_pid pid, int fd)

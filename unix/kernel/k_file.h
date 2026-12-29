@@ -94,3 +94,16 @@ void k_file_fork(k_pid parent, k_pid child);
 
 /* Closes every descriptor of the process: the process has exited. */
 void k_file_exit(k_pid pid);
+
+/* The entry calls of the writable file system (k_ramfs.c), on paths
+ * relative to `cwd`. mkdir: makes a directory, 0 or -1 when nothing is
+ * mounted there, the file system cannot, or the entry is there. chdir:
+ * the path must be a directory; writes its clean absolute form to
+ * `out` (the new working directory of the caller), 0 or -1. unlink:
+ * removes a file (`directory` false) or an empty directory (true); -1
+ * when no process may remove a file a descriptor still holds (Bellows
+ * has no "unlinked but open" file), as well as for the reasons mkdir
+ * fails. */
+int k_file_mkdir(const char *path, const char *cwd);
+int k_file_chdir(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u]);
+int k_file_unlink(const char *path, const char *cwd, bool directory);

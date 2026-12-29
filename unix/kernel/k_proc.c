@@ -65,6 +65,9 @@ struct k_proc {
     uint32_t alarm_tick;   /* 0: none; else the tick SIGALRM is sent at */
     hal_user_ctx sig_ctx;
     uint32_t killed_by;    /* the signal the process ends by, 0 none */
+    /* The working directory (k_proc.h): a clean absolute path, "/" at
+     * spawn, copied at fork, kept over exec. */
+    char cwd[K_VFS_PATH_MAX + 1u];
 };
 
 static void sig_reset(struct k_proc *p);
@@ -271,7 +274,7 @@ static k_pid proc_slot_free(void)
 k_pid k_proc_spawn(const char *path, uint32_t arg)
 {
     k_vnode file;
-    if (!k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE || file.data == NULL) {
+    if (!k_vfs_lookup(path, "/", &file) || file.kind != K_VNODE_FILE || file.data == NULL) {
         /* data NULL: a file whose bytes are not in place (k_ramfs.c) is
          * data, not a program. */
         k_printf("k_proc: %s is not a program\n", path);
@@ -297,6 +300,7 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->restart = false;
     p->wait_status = 0u;
     p->thread_stack = 0u;
+    strcpy(p->cwd, "/");
     sig_reset(p);
     ctx_start(&p->ctx, entry, arg, 0u, K_PROC_STACK_TOP);
     k_printf("[unix  ] proc %" PRIu32 " (%s): %s, %" PRIu32 " bytes, entry %#" PRIx32 "\n",
@@ -881,6 +885,31 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         *result = old;
         return true;
     }
+    case K_SYS_MKDIR:
+    case K_SYS_CHDIR:
+    case K_SYS_UNLINK:
+    case K_SYS_RMDIR: {
+        char path[K_VFS_PATH_MAX + 1u];
+        if (!cur || !k_user_str(path, a0, sizeof(path))) {
+            *result = (uint32_t)-1;
+            return true;
+        }
+        int rc;
+        if (nr == K_SYS_CHDIR) {
+            char dir[K_VFS_PATH_MAX + 1u];
+            rc = k_file_chdir(path, cur->cwd, dir);
+            if (rc == 0) {
+                strcpy(cur->cwd, dir);
+                k_printf("[unix  ] proc %" PRIu32 ": chdir %s\n", (uint32_t)s_current, dir);
+            }
+        } else if (nr == K_SYS_MKDIR) {
+            rc = k_file_mkdir(path, cur->cwd);
+        } else {
+            rc = k_file_unlink(path, cur->cwd, nr == K_SYS_RMDIR);
+        }
+        *result = (rc == 0) ? 0u : (uint32_t)-1;
+        return true;
+    }
     case K_SYS_GETPID:
         *result = s_current;
         return true;
@@ -1080,6 +1109,7 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         memcpy(child->sig_handler, cur->sig_handler, sizeof(child->sig_handler));
         child->sig_mask = cur->sig_mask;
         child->sig_tramp = cur->sig_tramp;
+        strcpy(child->cwd, cur->cwd);   /* the working directory is inherited */
         /* The child starts where its parent called fork: the same
          * registers (its own copy of the stack they point at), r0 = 0,
          * which is fork's result there. The parent's fork returns the
@@ -1103,6 +1133,20 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
 k_pid k_proc_current(void)
 {
     return s_current;
+}
+
+const char *k_proc_cwd(k_pid pid)
+{
+    struct k_proc *p = proc_slot(pid);
+    return (p != NULL) ? p->cwd : "/";
+}
+
+void k_proc_set_cwd(const char *cwd)
+{
+    struct k_proc *p = proc_slot(s_current);
+    if (p != NULL) {
+        strcpy(p->cwd, cwd);
+    }
 }
 
 void k_proc_reap(k_pid pid)
@@ -1145,7 +1189,7 @@ int k_proc_exec(const char *path, uint32_t arg)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
-    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE ||
+    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) || file.kind != K_VNODE_FILE ||
         file.data == NULL || !k_elf_check(file.data, file.size, NULL)) {
         /* A thread does not exec: its image is not its own to replace. */
         return -1;
@@ -1174,7 +1218,7 @@ int k_proc_execve(const char *path, uint32_t argv)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
-    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, &file) || file.kind != K_VNODE_FILE ||
+    if (!cur || cur->thread_stack != 0u || !k_vfs_lookup(path, cur->cwd, &file) || file.kind != K_VNODE_FILE ||
         file.data == NULL || !k_elf_check(file.data, file.size, NULL)) {
         return -1;
     }

@@ -16,3 +16,11 @@ size_t strlen(const char *s);
 int strcmp(const char *s1, const char *s2);
 /* The length of the start of s that has no character of reject. */
 size_t strcspn(const char *s, const char *reject);
+/* Copies src with its terminator to dst (which must be large enough) and
+ * returns dst. */
+char *strcpy(char *dst, const char *src);
+/* Appends src to the end of dst and returns dst. */
+char *strcat(char *dst, const char *src);
+/* Compares the first n characters; 0 when equal, otherwise the difference
+ * of the first pair that differs. */
+int memcmp(const void *s1, const void *s2, size_t n);

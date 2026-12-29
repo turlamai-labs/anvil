@@ -145,6 +145,25 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * have passed (0 cancels). Returns the seconds that were left before. */
 #define K_SYS_ALARM 38u
 
+/* The directory calls (k_file.h; the file system is k_ramfs.c). Each
+ * takes a path in a0, relative to the calling process's working
+ * directory; each returns 0 or -1. mkdir makes a directory; chdir makes
+ * it the working directory (a directory it must be; fork copies it, exec
+ * keeps it); unlink removes a file nobody has open; rmdir removes an
+ * empty directory. */
+#define K_SYS_MKDIR 39u
+#define K_SYS_CHDIR 40u
+#define K_SYS_UNLINK 41u
+#define K_SYS_RMDIR 42u
+
+/* The working directory of process `pid`, a clean absolute path ("/"
+ * for a process that was never given one, and for a bad pid). */
+const char *k_proc_cwd(k_pid pid);
+
+/* Makes `cwd` (a clean absolute path, as k_file_chdir writes it) the
+ * working directory of the running process. */
+void k_proc_set_cwd(const char *cwd);
+
 /* Sends `sig` to process `pid` from inside the kernel (SIGPIPE from the
  * pipe). SIGKILL makes the process runnable at once so that the kernel
  * ends it; any other signal waits for the process to run again. */

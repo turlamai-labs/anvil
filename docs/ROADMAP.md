@@ -32,6 +32,7 @@ milestones additionally require a run on the real board.
 | M9 | (1) Waiting for another process: blocking pipes with end-of-file and broken pipes (`k_pipe.c`), a woken call restarted rather than resumed (`k_proc_block`/`k_proc_wake`, `hal_user_ctx_restart`), copy on write for the kernel's own writes into user memory (`k_proc_user_writable`). (2) A shell: `execve` with an argument vector (`k_proc_execve`), `waitpid` for any child (`K_PID_ANY`, the code written by the restarted caller), `dup2`, `/bin/sh` and `/bin/echo`. (3) `sbrk` (`k_proc_sbrk`, pages on demand). (4) `select` over the vnode `ready` and `wait` hooks (`k_file_select`, `unix/compat/posix/sys/select.h`) | done |
 | M10 | Tickless idle: `hal_tick_sleep`/`hal_tick_wake` on the generic timer (one-shot in `hal/arm-a/gtimer.c`, the 32-bit value limit, the edge-triggered line and the latched interrupt acknowledged by the handler), the idle loop of `k_proc_run` sleeps until the earliest `wake_tick`, `k_proc_idle_stats`; guide chapter | done |
 | M11 | Signals and alarms: pending and blocked words per process with the POSIX numbers (`K_SIG_*`), delivery at the switch into a process or at the return from a system call (`signal_take`, the `k_proc_syscall` wrapper), handlers entered through a user trampoline (`K_SYS_SIGACTION`, `K_SYS_SIGRETURN`) with the frame kept in the kernel, `K_SYS_KILL`, `K_SYS_SIGPROCMASK`, `K_SYS_ALARM` delivered from the tick or the tickless wake, `SIGPIPE` from a pipe with no reader, `unix/compat/posix/signal.h`; guide chapter | done |
+| M12 | Directories one can make: paths cleaned by the kernel (`k_vfs_normalize`: absolute under the process's working directory, `.` and `..` resolved by name, correct with no symlinks and no mounts below the first component), a root vnode listing the mount points, the RAM file system as one table of entries with a parent index (`k_ramfs_node`: the root, directories and files), `mkdir`, `unlink` (pages given back), `rmdir` of an empty directory (`k_vfs_mkdir`/`k_vfs_remove`, the file layer refusing an open file), the working directory per process (`cwd`, inherited over fork, kept over exec; `K_SYS_CHDIR`), `K_SYS_MKDIR`/`K_SYS_UNLINK`/`K_SYS_RMDIR`, `sys/stat.h`; guide chapter | done |
 
 ## Shared
 
@@ -41,7 +42,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M9 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M12 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |

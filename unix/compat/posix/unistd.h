@@ -123,3 +123,27 @@ static inline unsigned sleep(unsigned seconds)
     hal_user_syscall(K_SYS_SLEEP, seconds * K_PROC_TICKS_PER_SECOND, 0u, 0u);
     return 0u;
 }
+
+/* The working directory (k_proc.h): chdir makes the directory the
+ * process's working directory (0) or returns -1 when the path is not a
+ * directory. Relative paths of open, exec and the calls below start
+ * there. */
+static inline int chdir(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_CHDIR, (uint32_t)path, 0u, 0u);
+}
+
+/* Removes a file (k_ramfs.c); -1 when there is none, when it is a
+ * directory, or when a process still has it open (the kernel keeps an
+ * open file whole, so it refuses rather than removing the name only). */
+static inline int unlink(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_UNLINK, (uint32_t)path, 0u, 0u);
+}
+
+/* Removes a directory that is empty; -1 when it is not empty or is a
+ * file. */
+static inline int rmdir(const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_RMDIR, (uint32_t)path, 0u, 0u);
+}

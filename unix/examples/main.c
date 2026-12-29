@@ -306,6 +306,11 @@ static void lesson_processes(void)
     k_proc_reap(signalled);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)signalled,
              code);
+    /* Directories, the working directory and removal (unix/examples, arg 12). */
+    k_pid dirs = k_proc_spawn(PROGRAM, 12u);
+    k_proc_run(dirs, &code, &faulted);
+    k_proc_reap(dirs);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)dirs, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

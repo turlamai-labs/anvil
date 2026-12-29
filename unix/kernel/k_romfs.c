@@ -167,5 +167,5 @@ bool k_romfs_mount(const uint8_t *image, uint32_t size)
     }
     s_image = image;
     s_size = size;
-    return k_vfs_mount(K_ROMFS_MOUNT, romfs_lookup, NULL);
+    return k_vfs_mount(K_ROMFS_MOUNT, romfs_lookup, NULL, NULL, NULL);
 }
