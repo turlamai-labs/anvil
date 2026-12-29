@@ -197,6 +197,71 @@ standard's own error for the rest.
   short enough that a reader can see every object the OS will have.}
 ]
 
+@section[#:tag "guide-rtos-m5"]{RTOS: sleeping without a tick}
+
+A periodic tick is a bargain: the kernel always knows the time, and it
+pays for that with one interrupt every millisecond, including the
+thousands of milliseconds in a row when the only thing the processor
+has to do is run the idle task. On a microcontroller that interrupt is
+what keeps the core out of its low-power states. @secref["guide-rtos-m2"]
+showed a task blocking without polling; this chapter does the same for
+the whole processor: when nothing is ready, the idle task stops the tick.
+
+The pieces, from the bottom up:
+
+@itemize[
+ @item{@filepath{hal/hal.h}, tickless idle. @racket[hal_tick_sleep] stops
+  the periodic tick and loads the hardware timer once, for as many
+  ticks as the kernel asked; @racket[hal_tick_wake] counts what passed
+  while the tick was stopped and starts the periodic tick again. The
+  board may put the processor into a deeper sleep state between the two
+  through @racket[hal_board_sleep] and @racket[hal_board_wake]; the
+  defaults in @filepath{hal/power.c} do nothing.}
+ @item{@filepath{hal/arm-m/arm-m.c}: the SysTick one-shot. SysTick has a
+  24-bit counter, so a single sleep can cover at most
+  @tt{0xFFFFFF / cycles-per-tick} ticks (about one second at 16 MHz and
+  1 kHz); the idle task simply asks again. An interrupt that arrives
+  early (a key press, a peripheral) wakes the core; the ticks that passed
+  are counted from the counter and the fraction of a tick that remains
+  becomes the first, shorter period of the restarted tick, so time does
+  not drift.}
+ @item{@filepath{rtos/kernel/k_sched.c}: @racket[k_sched_next_wake] is
+  the earliest deadline among the sleeping and timed-waiting tasks, and
+  the smallest value a wake hook reports. The tick hook now receives the
+  number of ticks that passed, since the idle task hands over the whole
+  sleep in one call.}
+ @item{@filepath{rtos/compat/autosar/os_alarms.c}: alarms live outside
+  the task table, so the AUTOSAR layer registers a wake hook that
+  returns the ticks until the next alarm expires; without it, the idle
+  task would sleep through an alarm. This is the pattern every layer
+  that keeps its own timers has to follow.}
+ @item{@filepath{rtos/examples/demo_tickless.c}: the measurement. A
+  task that is the only deadline in the system sleeps 300 ticks; the
+  statistics from @racket[k_idle_stats] show the tick stopped for every
+  tick of the sleep, with at most one tick interrupt per stop.}
+]
+
+The one subtlety is the stop itself. The idle task masks interrupts,
+asks for the next deadline, has the HAL stop the tick and only then
+executes the sleep instruction; if a tick interrupt had already become
+pending between those steps, @racket[hal_tick_sleep] stops nothing and
+returns @racketid{#f}, so a tick is never lost, only repeated. Under
+QEMU the emulated SysTick may raise one extra interrupt when the one-shot
+is started; it shows up as a stop of zero ticks in the statistics and
+does not change what the lesson measures.
+
+@itemize[
+ @item{@bold{What a reader should take away.} A tickless idle is not a
+  driver; it is a protocol between the scheduler, which knows the next
+  deadline, and the HAL, which can turn it into one hardware timer. The
+  wake hook is how a layer above the kernel adds deadlines without the
+  kernel knowing what a timer object is.}
+ @item{@bold{What is left for the hardware milestone.} A lower clock, a
+  regulator or a stop mode with a wake-up timer belongs to the board,
+  in @racket[hal_board_sleep]; QEMU has nothing to save, so this
+  chapter stops at the sleep instruction.}
+]
+
 @include-section["../../docs/hal.scrbl"]
 
 @section[#:tag "ref-rtos"]{RTOS API}
@@ -213,7 +278,14 @@ level and switches.}
 @defproc[(k_sleep [ticks exact-nonnegative-integer?]) void?]{Blocks for the
 given number of kernel ticks.}
 
-@defproc[(k_ticks) uint32?]{Tick counter since boot.}
+@defproc[(k_ticks) uint32?]{Tick counter since boot, counted in whole
+ticks while the idle task sleeps with the tick stopped.}
+
+@defproc[(k_idle_stats [sleeps (box/c exact-nonnegative-integer?)]
+[ticks_asleep (box/c exact-nonnegative-integer?)]) void?]{Writes how many
+times the idle task stopped the tick and how many ticks passed while it
+was stopped. The difference across a sleep shows what the sleep cost:
+see @secref["guide-rtos-m5"].}
 
 @subsection{Synchronisation}
 

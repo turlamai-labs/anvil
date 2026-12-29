@@ -24,12 +24,31 @@ uint8_t k_task_pool_size(void)
     return K_MAX_TASKS;
 }
 
+/* The idle task is where power is saved. With interrupts masked it asks the
+ * scheduler how long it may sleep, has the HAL stop the tick and load a
+ * one-shot timer for that long, sleeps until an interrupt, then counts the
+ * ticks that passed while the tick was stopped and hands them to the
+ * scheduler in one go. Nothing runs in between: a task that became ready
+ * did so in the interrupt that woke the CPU. */
 static void idle_entry(void *arg)
 {
     (void)arg;
     for (;;) {
+        bool crit = hal_critical_enter();
+        bool stopped = hal_tick_sleep(k_sched_next_wake());
         hal_wait_for_interrupt();
+        uint32_t elapsed = hal_tick_wake();
+        if (stopped) {
+            k_sched_idle_slept(elapsed);
+        }
+        k_sched_tick_n(elapsed);
+        hal_critical_exit(crit);
     }
+}
+
+void k_idle_stats(uint32_t *sleeps, uint32_t *ticks_asleep)
+{
+    k_sched_idle_stats(sleeps, ticks_asleep);
 }
 
 k_task *k_task_create(const char *name, uint8_t prio, void (*entry)(void *), void *arg,

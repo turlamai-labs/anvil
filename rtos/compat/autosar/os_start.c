@@ -52,8 +52,10 @@ __attribute__((noreturn)) void StartOS(AppModeType mode)
     }
     os_alarms_autostart(mode);
     os_tasks_autostart(mode);
-    /* Alarms expire from the kernel tick, in interrupt context. */
+    /* Alarms expire from the kernel tick, in interrupt context, and the
+     * idle task sleeps no longer than the earliest alarm. */
     k_sched_set_tick_hook(os_alarm_tick);
+    k_sched_set_wake_hook(os_alarm_next);
     k_start();
 }
 
@@ -61,6 +63,7 @@ __attribute__((noreturn)) void ShutdownOS(StatusType error)
 {
     bool crit = hal_critical_enter();
     k_sched_set_tick_hook(NULL);
+    k_sched_set_wake_hook(NULL);
     hal_critical_exit(crit);
 #if OS_USE_SHUTDOWN_HOOK
     ShutdownHook(error);

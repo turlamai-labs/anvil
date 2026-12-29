@@ -43,16 +43,40 @@ static void alarm_expire(Os_AlarmControlType *a)
     }
 }
 
-/* Called from the kernel tick with interrupts masked. */
-void os_alarm_tick(void)
+/* Called from the kernel tick with interrupts masked; `ticks` is the number
+ * of ticks the call stands for (more than one after the idle task slept).
+ * An alarm whose deadline lies inside that span expires once for the span;
+ * a periodic alarm then continues from its next multiple. */
+void os_alarm_tick(uint32_t ticks)
 {
-    s_counter++;
+    s_counter += ticks;
     for (Os_AlarmControlType *const *p = os_alarm_table; *p != NULL; p++) {
         Os_AlarmControlType *a = *p;
-        if (a->active && (int32_t)(s_counter - a->start) >= 0) {
+        while (a->active && (int32_t)(s_counter - a->start) >= 0) {
             alarm_expire(a);
         }
     }
+}
+
+/* Ticks until the earliest active alarm, 0 when none is active: the
+ * kernel's idle task sleeps no longer than this. */
+uint32_t os_alarm_next(void)
+{
+    uint32_t best = 0;
+    for (Os_AlarmControlType *const *p = os_alarm_table; *p != NULL; p++) {
+        Os_AlarmControlType *a = *p;
+        if (!a->active) {
+            continue;
+        }
+        int32_t left = (int32_t)(a->start - s_counter);
+        if (left <= 0) {
+            return 1;
+        }
+        if (best == 0u || (uint32_t)left < best) {
+            best = (uint32_t)left;
+        }
+    }
+    return best;
 }
 
 StatusType SetRelAlarm(AlarmType id, TickType increment, TickType cycle)

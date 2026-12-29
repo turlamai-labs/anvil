@@ -18,7 +18,7 @@ track holds its own kernel, compatibility layers, examples, board files
 and manual. The repository carries the name of the first system; "Anvil"
 alone means the RTOS, "Anvil and Bellows" the pair.
 
-**Status: Anvil milestone M4 complete, Bellows milestone M9 complete.**
+**Status: Anvil milestone M5 complete, Bellows milestone M9 complete.**
 Both tracks build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
 No board is qualified yet; the first targets are STM32F4 (Anvil) and
 i.MX6ULL (Bellows).
@@ -111,8 +111,9 @@ and `racket tools/build.rkt build <track>` works there unchanged.
 | Area | Current evidence | Boundary |
 |---|---|---|
 | rtos boot | QEMU netduinoplus2, USART1 console | Clock tree (PLL) not configured; HSI only |
-| rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | No tickless idle |
-| rtos sync | Semaphores, priority-inheriting mutexes, queues, event groups, memory pools, tick timeouts, ISR-safe gives, interrupt registration | No software timers yet (M5) |
+| rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | — |
+| rtos power | Tickless idle: SysTick one-shot until the next deadline, ticks counted on wake, board sleep/wake hooks | No stop mode or RTC wake-up before H1 |
+| rtos sync | Semaphores, priority-inheriting mutexes, queues, event groups, memory pools, tick timeouts, ISR-safe gives, interrupt registration | No software timers yet (M6) |
 | rtos compat | `rtos/compat/freertos`: tasks, queues, semaphores, mutexes, event groups, static allocation only | No software timers, no stream buffers, no recursive mutex (by design) |
 | rtos compat | `rtos/compat/autosar`: declared tasks, events, resources, alarms, spinlocks, interrupt control, hooks, X-macro configuration | No schedule tables, no multiple activations, no per-switch hooks |
 | unix boot | QEMU virt, PL011 console, generic counter as time base | Programs run as processes (M6), not linked into the image |

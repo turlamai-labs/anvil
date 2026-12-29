@@ -15,8 +15,10 @@ to teach one mechanism in the smallest code that runs on real hardware.
 ## Source map
 
 - `hal/` — the hardware abstraction: console, interrupts, time, panic,
-  context switch, MMU and user-mode interfaces (`hal.h`, `mmu.h`, `user.h`);
-  no kernel code below it. `hal/arm-m/` and `hal/arm-a/` are the two ports.
+  context switch, MMU and user-mode interfaces (`hal.h`, `mmu.h`, `user.h`),
+  tickless idle (`hal_tick_sleep`, `hal_tick_wake`) with the board's
+  sleep/wake hooks (`power.c`); no kernel code below it. `hal/arm-m/` and
+  `hal/arm-a/` are the two ports.
 - `lib/` — freestanding string helpers.
 - `rtos/` — Anvil: `kernel/` (one file per primitive, no CPU code),
   `compat/freertos` and `compat/autosar` (thin layers in the historical

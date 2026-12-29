@@ -19,6 +19,18 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Anvil tickless idle: when nothing is ready, the idle task stops the
+  1 kHz tick, loads SysTick once for the time until the next deadline
+  and sleeps; on wake the HAL counts the ticks that passed and keeps the
+  fraction of a tick, so `k_ticks` and `hal_millis` do not drift. Board
+  sleep/wake hooks (`hal_board_sleep`, `hal_board_wake`, weak defaults in
+  `hal/power.c`) let a board enter a deeper sleep state. `k_sched_next_wake`
+  collects the deadlines of sleeping and timed-waiting tasks and of a
+  wake hook; the AUTOSAR layer registers `os_alarm_next` so alarms are
+  not slept through. `k_idle_stats` reports the stops and the ticks
+  spent with the tick stopped. Lesson 7 (`rtos/examples/demo_tickless.c`)
+  measures a 300-tick sleep and a 200-tick timed wait; the manual has the
+  chapter "RTOS: sleeping without a tick".
 - `racket tools/build.rkt dist <track> --version X` packs one track into
   a source bundle (`anvil-X.zip` or `bellows-X.zip`) with the HAL,
   the library, the build tool, the shared manual chapters, `LICENSE` and

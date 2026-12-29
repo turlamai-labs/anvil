@@ -76,6 +76,32 @@ uint32_t hal_tick_hz(void);
 /* Milliseconds since boot (free running, wraps after ~49 days). */
 uint32_t hal_millis(void);
 
+/* Tickless idle --------------------------------------------------------------
+ * The kernel's idle task stops the periodic tick while nothing is ready,
+ * so that the CPU sleeps through its own tick interrupt. Both calls run
+ * with interrupts masked, around hal_wait_for_interrupt(). */
+
+/* Stops the tick. `ticks` is how many ticks the kernel may sleep before it
+ * needs the tick again (0: no deadline known). The HAL never sleeps longer
+ * than it can measure in one go and may be woken earlier by any interrupt;
+ * it calls the board's hal_board_sleep(). A tick that fired just before
+ * this call is left pending and nothing is stopped: returns false, and
+ * hal_tick_wake() then reports nothing. */
+bool hal_tick_sleep(uint32_t ticks);
+
+/* Calls the board's hal_board_wake(), counts the ticks that passed while
+ * the tick was stopped, advances hal_millis() by them and restarts the
+ * periodic tick. Returns the counted ticks; a fraction of a tick is kept,
+ * not lost, so hal_millis() does not drift. */
+uint32_t hal_tick_wake(void);
+
+/* Board hooks around the sleep instruction. A board that can go deeper
+ * than the sleep the instruction enters (a lower clock, a regulator, a
+ * stop mode with a wake-up timer) does it in hal_board_sleep and puts
+ * everything back in hal_board_wake. Weak empty defaults live in hal/. */
+void hal_board_sleep(void);
+void hal_board_wake(void);
+
 /* Boot --------------------------------------------------------------------- */
 
 /* Configures clocks, console and the kernel tick. Called once from kmain. */
