@@ -10,6 +10,7 @@
 #include <unix/kernel/k_proc.h>
 
 #include <hal/hal.h>
+#include <unix/kernel/k_cache.h>
 #include <unix/kernel/k_elf.h>
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_page.h>
@@ -167,10 +168,14 @@ struct load_src {
 };
 
 /* Reads `n` bytes of the program at `off` into a kernel buffer through
- * the vnode, as far as the file goes. */
+ * the page cache when the file can be held in it, else through the
+ * vnode, as far as the file goes. */
 static int read_file_bytes(const k_vnode *file, uint32_t off, uint8_t *buf, uint32_t n)
 {
     uint32_t done = 0u;
+    if (k_cacheable(file)) {
+        return k_cache_read(file, off, buf, n);
+    }
     while (done < n) {
         int got = file->read(file, off + done, buf + done, n - done);
         if (got <= 0) {
@@ -826,8 +831,9 @@ static uint32_t fmap_bytes(const struct k_fmap *m, uint32_t i)
     return (left < K_PAGE) ? left : K_PAGE;
 }
 
-/* Reads page `i` of the mapping from the file into a new page and maps
- * it at the page's address: writable for a shared mapping (the write
+/* Maps page `i` of the mapping: the page the cache holds for that page of
+ * the file, read in on a miss (k_cache.h), so a descriptor's write and a
+ * mapping's read are one page. Writable for a shared mapping (the write
  * goes back to the file at munmap), read-only for a private one (the
  * write fault then copies it, as a page of a fork is copied). False when
  * the page is already mapped or the file does not answer. */
@@ -839,11 +845,15 @@ static bool fmap_fill(struct k_proc *cur, struct k_fmap *m, uint32_t i)
     if (hal_mmu_user_page(cur->space->table, va, &pa, &writable)) {
         return false;
     }
-    uint32_t page = k_page_alloc();
-    uint32_t n = fmap_bytes(m, i);
-    if (n != 0u && m->file.read(&m->file, m->offset + i * K_PAGE, k_page_kernel_va(page), n) < 0) {
-        (void)k_page_release(page);
-        return false;
+    uint32_t page = k_cache_page(&m->file, i + m->offset / K_PAGE);
+    if (page == 0u) {
+        /* Out of the cache: a page of the mapping's own, read directly. */
+        page = k_page_alloc();
+        uint32_t n = fmap_bytes(m, i);
+        if (n != 0u && m->file.read(&m->file, m->offset + i * K_PAGE, k_page_kernel_va(page), n) < 0) {
+            (void)k_page_release(page);
+            return false;
+        }
     }
     hal_mmu_user_map(cur->space->table, va, page, K_PAGE);
     hal_mmu_user_protect(cur->space->table, va, K_PAGE, m->shared);

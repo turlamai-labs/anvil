@@ -220,6 +220,11 @@ static void list_dir(int con, const char *title, const char *path)
 
 /* Whether the first n bytes of two texts are the same (no string.h in a
  * program: five bytes are compared a byte at a time). */
+static char pattern(uint32_t at)
+{
+    return (char)('a' + (at % 26u));   /* the letter at a byte of a made file */
+}
+
 static int same(const char *a, const char *b, unsigned n)
 {
     for (unsigned i = 0u; i < n; i++) {
@@ -1336,6 +1341,117 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         }
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 21u, 0u, 0u);
+    }
+
+    /* Lesson 22: the page cache. A file of three pages is written and
+     * mapped shared. The mapping's pages are the cache's pages, so what
+     * the descriptor writes at offset 100 is what the mapping reads at
+     * 100, and the other way round, before the munmap. A read of the
+     * whole file through a new descriptor gives every byte as it was
+     * left, through the mapping and through the descriptor. A file made
+     * empty (O_TRUNC) starts over: its old pages are not the new file's.
+     * Two files of sixteen pages each, read one after the other and the
+     * first again, fill the cache (thirty-two pages) and push pages out;
+     * the bytes are the same after the push. One bit per check, 63 when
+     * all pass. */
+    if (arg == 22u) {
+        static const char path[] = "/disk/page22";
+        static const char wide_a[] = "/disk/wide22a";
+        static const char wide_b[] = "/disk/wide22b";
+        static uint8_t buf[128];
+        uint32_t r = 0u;
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC);
+        for (uint32_t off = 0u; off < 12288u; off += 128u) {
+            for (unsigned i = 0u; i < 128u; i++) {
+                buf[i] = (uint8_t)pattern(off + i);
+            }
+            (void)write(fd, buf, 128u);
+        }
+        close(fd);
+        fd = open(path, O_RDWR);
+        volatile uint8_t *m = mmap(NULL, 8192u, 0, MAP_SHARED, fd, 0);
+        if (m != MAP_FAILED && m[0] == (uint8_t)pattern(0u) && m[4099] == (uint8_t)pattern(4099u) &&
+            m[8191] == (uint8_t)pattern(8191u)) {
+            r += 1u;
+        }
+        /* The descriptor writes into the page the mapping shows. */
+        if (lseek(fd, 100, 0) == 100 && write(fd, "QQQQ", 4u) == 4 && m[100] == 'Q' && m[104] == (uint8_t)pattern(104u)) {
+            r += 2u;
+        }
+        /* The mapping writes into the page the descriptor reads. */
+        m[200] = 'W';
+        m[5000] = 'M';
+        if (lseek(fd, 200, 0) == 200 && read(fd, buf, 1u) == 1 && buf[0] == 'W' &&
+            lseek(fd, 5000, 0) == 5000 && read(fd, buf, 1u) == 1 && buf[0] == 'M') {
+            r += 4u;
+        }
+        (void)munmap((void *)m, 8192u);
+        close(fd);
+        /* Everything as it was left, through a descriptor of its own. */
+        fd = open(path, O_RDONLY);
+        int all = 1;
+        for (uint32_t off = 0u; off < 12288u && all; off += 128u) {
+            if (read(fd, buf, 128u) != 128) {
+                all = false;
+                break;
+            }
+            for (unsigned i = 0u; i < 128u; i++) {
+                uint32_t at = off + i;
+                char want = (at >= 100u && at < 104u) ? 'Q' : (at == 200u) ? 'W' : (at == 5000u) ? 'M' : pattern(at);
+                if ((char)buf[i] != want) {
+                    all = false;
+                }
+            }
+        }
+        if (all) {
+            r += 8u;
+        }
+        close(fd);
+        /* Made empty: the new file is not the old one's pages. */
+        fd = open(path, O_WRONLY | O_TRUNC);
+        (void)write(fd, "abc", 3u);
+        close(fd);
+        fd = open(path, O_RDONLY);
+        if (read(fd, buf, 128u) == 3 && buf[0] == 'a' && buf[1] == 'b' && buf[2] == 'c' && read(fd, buf, 8u) == 0) {
+            r += 16u;
+        }
+        close(fd);
+        /* More pages than the cache holds: the bytes survive the push. */
+        for (unsigned which = 0u; which < 2u; which++) {
+            fd = open(which == 0u ? wide_a : wide_b, O_WRONLY | O_CREAT | O_TRUNC);
+            for (uint32_t off = 0u; off < 65536u; off += 128u) {
+                for (unsigned i = 0u; i < 128u; i++) {
+                    buf[i] = (uint8_t)pattern(off + i + which * 65536u);
+                }
+                if (write(fd, buf, 128u) != 128) {
+                    all = 0;
+                }
+            }
+            close(fd);
+        }
+        if (all) {
+            for (unsigned pass = 0u; pass < 3u && all; pass++) {
+                fd = open(pass == 1u ? wide_b : wide_a, O_RDONLY);
+                for (uint32_t off = 0u; off < 65536u && all; off += 128u) {
+                    if (read(fd, buf, 128u) != 128) {
+                        all = 0;
+                        break;
+                    }
+                    for (unsigned i = 0u; i < 128u; i++) {
+                        uint32_t at = off + i + (pass == 1u ? 65536u : 0u);
+                        if ((char)buf[i] != pattern(at)) {
+                            all = 0;
+                        }
+                    }
+                }
+                close(fd);
+            }
+        }
+        if (all) {
+            r += 32u;
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 22u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

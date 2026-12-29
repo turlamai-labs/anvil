@@ -175,5 +175,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   environment, carried by execve and kept by the shell. M19: names of
   a file, linked and renamed. M20: a file mapped into memory, private
   and shared. M21: the futex, and a mutex and a condition variable over
-  it.}
+  it. M22: the page cache, one copy of a file's page for every reader
+  and every mapping.}
 ]

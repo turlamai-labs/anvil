@@ -7,6 +7,15 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 22: the page cache (`k_cache.c`). A file's page is
+  read in once and kept (thirty-two pages, named by the vnode's read
+  function and the file system's handle); reads through a descriptor,
+  the program loader and a mapping's page fault take the same page, so a
+  descriptor's write is what a mapping reads. Writes go through the
+  file first and into the cached page; when the cache is full a page
+  nobody maps is pushed out; a file made empty or removed drops its
+  pages. The twenty-second lesson; guide chapter.
+
 - Bellows milestone 21: the futex. `K_SYS_FUTEX_WAIT` compares a word
   of the program's memory with a value and sleeps the caller unless
   they differ; `K_SYS_FUTEX_WAKE` wakes up to n waiters on that address

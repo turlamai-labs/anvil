@@ -100,6 +100,7 @@
              "unix/kernel/k_file.c" "unix/kernel/k_user.c" "unix/kernel/k_romfs.c"
              "unix/kernel/k_page.c" "unix/kernel/k_ramfs.c" "unix/kernel/k_pipe.c"
              "unix/kernel/k_blk.c" "unix/kernel/k_virtio_blk.c" "unix/kernel/k_diskfs.c"
+             "unix/kernel/k_cache.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "unix/examples/main.c"
              "unix/boards/virt/board.c")
@@ -245,10 +246,13 @@
              "futex wake at "
              "user reports 31"
              "gone with code 21"
+             "user reports 63"
+             "gone with code 22"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"
-             "[unix  ] idle: 2 sleeps, 20 ticks with the tick stopped")
+             "[unix  ] idle: 2 sleeps, 20 ticks with the tick stopped"
+             "[unix  ] cache: ")
            #t))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
