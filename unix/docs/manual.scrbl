@@ -1,100 +1,20 @@
 #lang scribble/manual
 @(require scribble/example)
 
-@title{anvil}
+@title{Bellows}
 @author{Ji Ren}
 
-A two-profile teaching operating system that runs on real hardware: an RTOS
-for Cortex-M4 boards (STM32F4) and a Unix-style kernel for Cortex-A7 boards
-(i.MX6ULL). Both share one hardware abstraction layer and one build tool.
+A Unix-style kernel for Cortex-A7 application processors, the second
+track of the Anvil family: kernel threads, page tables, user mode,
+system calls, ELF programs, pipes and a shell, each built on the one
+before it. The shared introduction, the kernel-versus-system chapter
+and the HAL reference are in @filepath{docs/common.scrbl}.
 
 @table-of-contents[]
 
-@section{Getting started}
+@include-section["../../docs/common.scrbl"]
 
-Build and run a profile under QEMU:
-
-@racketmod[
-racket
-racket tools/build.rkt build rtos
-racket tools/build.rkt run   rtos
-racket tools/build.rkt test
-]
-
-@section[#:tag "guide"]{Guide}
-
-The guide is written milestone by milestone (see @filepath{docs/ROADMAP.md}).
-
-@subsection{Module map and reading order}
-
-One idea per file, and each file includes only what the layers beneath it
-provide (@tt{racket tools/build.rkt check} enforces the layering). Read the
-RTOS profile in this order; each step uses only what the steps before it
-introduced.
-
-@itemize[
- @item{@secref["guide-rtos-m1"]: @filepath{hal/arm-m/startup.S} brings the
-  chip to C, @filepath{hal/hal.h} is the whole interface the kernel is
-  allowed to see, and @filepath{hal/arm-m/port.S} switches stacks.}
- @item{@filepath{rtos/kernel/k_task.h}: the task control block. Every
-  blocking state is a field here, so read it before anything that blocks.}
- @item{@filepath{rtos/kernel/k_sched.c}: ready lists, the tick and the
-  choice of the next task.}
- @item{@filepath{rtos/kernel/k_wait.c}: wait lists and deadlines. This is
-  the one mechanism every primitive below is built from; it is kernel
-  private and nothing outside @filepath{rtos/kernel} includes it.}
- @item{One primitive per file, shortest first: @filepath{k_sem.c},
-  @filepath{k_mutex.c}, @filepath{k_queue.c}, @filepath{k_event.c},
-  @filepath{k_pool.c} under @filepath{rtos/kernel/}. Each header states
-  the rule the primitive adds on top of @filepath{k_wait.c}.}
- @item{@filepath{rtos/examples/}: one lesson per file, in the order
-  @filepath{demos.h} lists them. @filepath{main.c} only starts them.}
- @item{@filepath{rtos/compat/freertos/}: the FreeRTOS names for everything
-  above, one header and one source file each. Read it last, or first if
-  you already know FreeRTOS.}
- @item{@filepath{rtos/compat/autosar/}: the AUTOSAR OS (ISO 17356-3) names for
-  everything above, one concept per file. Read it after FreeRTOS; the
-  two together show what a legacy API costs and what it buys.}
-]
-
-@subsection{Milestone 1: boot and the first context switch}
-
-@itemize[
- @item{@secref["guide-rtos-m1"] runs a fixed-priority pre-emptive scheduler on
-  a Cortex-M4 under QEMU.}
- @item{@secref["guide-unix-m1"] boots a Cortex-A7 and reports uptime from
-  the generic counter.}
-]
-
-@subsection{Milestone 2: waiting and interrupt handlers}
-
-@itemize[
- @item{@secref["guide-rtos-m2"] adds semaphores, priority-inheriting
-  mutexes, queues, event groups, memory pools and interrupt registration
-  to the RTOS profile.}
- @item{@secref["guide-unix-m2"] gives the same Cortex-A7 its interrupt
-  path: a GICv2, the generic timer as the tick and a software-generated
-  interrupt, under the HAL contract the RTOS profile already keeps.}
-]
-
-@subsection[#:tag "guide-rtos-m1"]{RTOS: boot and scheduler}
-
-Sources to read, in order:
-
-@itemize[
- @item{@filepath{hal/arm-m/startup.S}: vector table, @tt{.data} copy,
-  @tt{.bss} clear, FPU enable, call to @racket[kmain].}
- @item{@filepath{hal/arm-m/arm-m.c}: SysTick as the kernel tick and the
-  millisecond time base.}
- @item{@filepath{rtos/kernel/k_sched.c}: one ready list per priority,
-  priority scan, time slicing, waking of sleeping tasks.}
- @item{@filepath{rtos/kernel/k_task.c}: static task pool and the initial
-  exception frame laid out by @racket[k_task_create].}
- @item{@filepath{hal/arm-m/port.S}: the PendSV handler that saves and restores
-  the software frame and the floating-point frame.}
-]
-
-@subsection[#:tag "guide-unix-m1"]{Unix: boot on Cortex-A7}
+@section[#:tag "guide-unix-m1"]{Bellows: boot on Cortex-A7}
 
 Sources to read, in order:
 
@@ -109,7 +29,7 @@ Sources to read, in order:
   addresses and the generic counter as the time base.}
 ]
 
-@subsection[#:tag "guide-unix-m2"]{Unix: the interrupt path}
+@section[#:tag "guide-unix-m2"]{Bellows: the interrupt path}
 
 The unix profile runs on QEMU's @tt{virt} machine, not on the
 @tt{raspi2b} of milestone 1: the BCM2836 interrupt controller is a
@@ -156,7 +76,7 @@ either. And the GIC's own state is never saved across a context switch,
 because there are no kernel threads to switch to yet; milestone 4 adds
 them, and with them the question of what a handler may block on.
 
-@subsection[#:tag "guide-unix-m3"]{Unix: translation}
+@section[#:tag "guide-unix-m3"]{Bellows: translation}
 
 Milestone 3 turns on the MMU. Until now every address the kernel used
 was a physical address; from here a pointer is a virtual address the
@@ -203,14 +123,14 @@ What this milestone does not do, and milestone 4 does: split the address
 space between kernel and user, and give the CPU a less privileged mode
 to run programs in (ADR 0004).
 
-@subsection[#:tag "guide-unix-m4"]{Unix: user mode}
+@section[#:tag "guide-unix-m4"]{Bellows: user mode}
 
 Milestone 4 moves the kernel into the top half of the address space and
 runs a program in the bottom half with less privilege than the kernel.
 The MMU does the separation; the CPU mode does the enforcement; the
 @tt{svc} instruction is the only door between them.
 
-@subsubsection{One table, two windows}
+@subsection{One table, two windows}
 
 With @tt{TTBCR.N = 1} the architecture looks at bit 31 of every address
 before it walks a table: zero means TTBR0, one means TTBR1. Both
@@ -243,7 +163,7 @@ kernel never appears in a user table, and the two halves do not need
 to be copied: @racket[hal_mmu_user_switch] writes one register and
 flushes the TLB.
 
-@subsubsection{The two modes}
+@subsection{The two modes}
 
 @itemize[
  @item{@bold{The kernel} runs in SVC mode. Its sections are mapped
@@ -266,7 +186,7 @@ mode. The kernel resumes at the label after the asm, and
 table, stack and mode and jumps there, from either the SVC handler
 (the program asked to exit) or an abort handler (the program faulted).
 
-@subsubsection{System calls}
+@subsection{System calls}
 
 The program traps with @tt{svc #0} (@racket[hal_user_syscall] in
 @filepath{hal/user.h}, the one CPU instruction outside
@@ -281,7 +201,7 @@ The kernel never trusts a user pointer: @racket[SYS_WRITE] copies the
 bytes into a kernel buffer, bounded to the length given, before it
 prints anything.
 
-@subsubsection{What the lesson shows}
+@subsection{What the lesson shows}
 
 @filepath{unix/examples/user_hello.c} runs twice. With argument 0 it
 also reads the kernel's text; that read is a section permission fault
@@ -293,7 +213,7 @@ line of output, not a dead kernel.
 What this milestone does not do, and milestone 6 will: run more than one
 program, load a program from a file, and map anything finer than 1 MB.
 
-@subsection[#:tag "guide-unix-m5"]{Unix: kernel threads}
+@section[#:tag "guide-unix-m5"]{Bellows: kernel threads}
 
 A kernel thread is a function with a stack of its own. The scheduler in
 @filepath{unix/kernel/k_thread.c} is a short file on purpose: an array of
@@ -341,7 +261,7 @@ system call enters the kernel in SVC mode on that stack, and returns to
 the same thread. After the last thread exits, @racket[k_thread_start]
 returns to its caller, which is thread 0 and never switched.
 
-@subsection[#:tag "guide-unix-m6"]{Unix: loading an ELF}
+@section[#:tag "guide-unix-m6"]{Bellows: loading an ELF}
 
 From here on a program is a file. @filepath{unix/examples/user_hello.c}
 is no longer linked into the kernel image: the build tool compiles it on
@@ -372,7 +292,7 @@ starts fresh each time: both runs report 4662, where the linked-in copy
 of milestone 4 reported 4661 and then 4662 on a variable it had already
 incremented.
 
-@subsection[#:tag "guide-unix-proc"]{Unix: processes}
+@section[#:tag "guide-unix-proc"]{Bellows: processes}
 
 A process is a program plus an address space of its own.
 @filepath{unix/kernel/k_proc.c} keeps at most eight of them in a static
@@ -430,7 +350,7 @@ exits with 7; the parent, back from fork, still sees its own copy
 4661 and 4761, are the address space copy: the child's write went to
 a section of its own, made at the write (@secref["guide-unix-cow"]).
 
-@subsection[#:tag "guide-unix-cow"]{Unix: pages and copy on write}
+@section[#:tag "guide-unix-cow"]{Bellows: pages and copy on write}
 
 Fork used to copy every section of the parent: 1 MB per section, most
 of it never written by either side. Milestone 8 makes the copy lazy
@@ -499,7 +419,7 @@ never copied, and neither are the parent's data page nor the fifteen
 stack pages neither side has touched yet: the copy is one page, and
 only the page written.
 
-@subsection[#:tag "guide-unix-m7"]{Unix: files}
+@section[#:tag "guide-unix-m7"]{Bellows: files}
 
 Until now a program could only talk to the kernel through two calls made
 for the lesson. Milestone 7 gives it what a Unix program expects: files.
@@ -561,7 +481,7 @@ reports 4242 and exits with 5. The process id never changed, and the
 kernel's line says so: @tt{proc 1 (user_hello): exec ... from
 /bin/user_hello}.
 
-@subsection[#:tag "guide-unix-m8"]{Unix: scheduling}
+@section[#:tag "guide-unix-m8"]{Bellows: scheduling}
 
 Until milestone 8 a process ran until it called the kernel, fork ran
 the child to its exit inside the parent's fork, and a program that never
@@ -654,7 +574,7 @@ since milestone 1; the unix profile now has round-robin with time
 slices, the way a time-sharing system does. Priorities, sleep and
 timers that wake processes are not here yet: docs/ROADMAP.md.}
 
-@subsection[#:tag "guide-unix-dir"]{Unix: directories}
+@section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
 many in it for a Unix: the mount point was the file system, and the
@@ -709,7 +629,7 @@ file in a directory; the directory record is made from the names.
 a way back up the walk), symlinks, a root directory above the mount
 points. Each is a lesson of its own; see docs/HISTORY.md.}
 
-@subsection[#:tag "guide-unix-ramfs"]{Unix: a writable file system}
+@section[#:tag "guide-unix-ramfs"]{Bellows: a writable file system}
 
 A ROM image can be read and that is all it can do. Milestone 8 (4)
 adds @filepath{unix/kernel/k_ramfs.c}, a file system a program can
@@ -749,7 +669,7 @@ open with the flag on @tt{/bin/none} both come back -1, and the
 report packs the three facts: the 16 bytes read back, 10 for the
 refused write and 1 for the refused create (1611). Exit 7.
 
-@subsection[#:tag "guide-unix-posix"]{Unix: the POSIX layer}
+@section[#:tag "guide-unix-posix"]{Bellows: the POSIX layer}
 
 A Unix program does not call @racket[hal_user_syscall]; it calls
 @tt{open}, @tt{read}, @tt{fork}. Milestone 8 (5) gives it those names:
@@ -823,7 +743,7 @@ write), thread-local storage, detached threads, @tt{munmap}, @tt{exec}
 from a thread (refused: its image is not its own to replace). Each
 needs something the kernel does not have yet; see docs/HISTORY.md.}
 
-@subsection[#:tag "guide-unix-wait"]{Unix: waiting for the other side}
+@section[#:tag "guide-unix-wait"]{Bellows: waiting for the other side}
 
 A pipe with a reader and no bytes in it is the first thing a process
 waits for that is not a child or a tick: the reader waits for the
@@ -911,7 +831,7 @@ nothing else left to run ends the run (@racket[k_proc_run] returns):
 a deadlock is not detected, it is just the end of the family. The next
 section adds @tt{select}.}
 
-@subsection[#:tag "guide-unix-shell"]{Unix: a shell, a heap, and @tt{select}}
+@section[#:tag "guide-unix-shell"]{Bellows: a shell, a heap, and @tt{select}}
 
 Milestone 9 (2) to (4) put the pieces a program needs to start other
 programs on top of the pipes of the last section: @tt{execve} with
@@ -1009,402 +929,10 @@ pipes between its programs (each is a descriptor or a pipe away);
 both); @tt{execve} has no environment, and a fault on a bad
 @racket{argv} is the program's.}
 
-@subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
-Milestone 2 adds the primitives every RTOS is built from. Start with
-@filepath{rtos/kernel/k_wait.c}: the wait-list helpers come first and
-every primitive is expressed through them.
+@include-section["../../docs/hal.scrbl"]
 
-@itemize[
- @item{A @bold{wait list} is a singly linked list ordered by effective
-  priority, FIFO among equals. A task that blocks leaves the ready list and
-  joins exactly one wait list; the object's give path moves it back.}
- @item{@racket[k_sem] counts, or hands itself to the first waiter. A give
-  from an interrupt handler is safe because it never blocks: it wakes the
-  waiter and pends the switch exception.}
- @item{@racket[k_mutex] is non-recursive and inherits priority: when a
-  higher-priority task blocks on it, the owner's effective priority is raised
-  before the waiter stops being runnable. The demo prints the owner's
-  effective priority at release; it is the waiter's priority, not its own.}
- @item{@racket[k_queue] stores pointers in caller-provided slots. Senders
-  and receivers each have a wait list; a receive wakes one sender and a send
-  wakes one receiver.}
- @item{@racket[k_event] is a word of bits that tasks wait on. A waiter asks
-  for all or any of a set of bits. One @racket[k_event_set] can release
-  several tasks; with clear-on-exit the consumed bits are cleared before the
-  waiter resumes, so an event is delivered to exactly one task even when
-  several wait for the same bits. This is the difference between an event
-  and a flag: an event is consumed.}
- @item{@racket[k_mempool] hands out fixed-size blocks from caller-provided
-  storage. The free list is threaded through the blocks themselves, so the
-  pool has no side table. A free wakes one blocked allocator, and a double
-  free panics at the call that made it instead of corrupting a list later.}
- @item{Interrupt lines are registered with @racket[hal_irq_attach] and the
-  Cortex-M vector table routes every external line through one C entry,
-  @racket[hal_irq_isr]. PendSV and SysTick run at the lowest priorities so a
-  give from a peripheral interrupt takes effect as soon as the handler
-  returns.}
-]
-
-The lessons in @filepath{rtos/examples/} run all six in a deterministic
-order; @tt{racket tools/build.rkt test} asserts that order.
-
-@subsection[#:tag "guide-rtos-m3"]{RTOS: the same kernel through the FreeRTOS API}
-
-@filepath{rtos/compat/freertos/} is the one directory where history is welcome.
-It gives the FreeRTOS names to the primitives of milestone 2 so that a
-reader who already knows FreeRTOS can start from what they know and read
-backwards, and so that code written for FreeRTOS compiles against a kernel
-small enough to read in an afternoon. The headers mirror FreeRTOS's own
-(@filepath{FreeRTOS.h}, @filepath{task.h}, @filepath{queue.h},
-@filepath{semphr.h}, @filepath{event_groups.h}); each has one
-@filepath{.c} file.
-
-The mapping, in the order the demo @filepath{rtos/examples/demo_freertos.c}
-uses it:
-
-@tabular[#:sep @hspace[2]
-         #:column-properties '(left left left)
-         #:row-properties '(((#:alignment left)))]{
- @list[
-  @list[@elem{@bold{FreeRTOS call}} @elem{@bold{anvil call}} @elem{@bold{Where the difference lives}}]
-  @list[@elem{@racket[xTaskCreateStatic]} @elem{@racket[k_task_create]}
-        @elem{priority direction flipped: 0 is lowest for FreeRTOS, highest for anvil}]
-  @list[@elem{@racket[vTaskDelay]} @elem{@racket[k_sleep]} @elem{same ticks}]
-  @list[@elem{@racket[taskENTER_CRITICAL]} @elem{@racket[hal_critical_enter]}
-        @elem{nesting counted by the compat layer}]
-  @list[@elem{@racket[xQueueCreateStatic], @racket[xQueueSend], @racket[xQueueReceive]}
-        @elem{two @racket[k_sem] and a ring}
-        @elem{FreeRTOS copies items; anvil's @racket[k_queue] passes pointers}]
-  @list[@elem{@racket[xSemaphoreTake], @racket[xSemaphoreGive]}
-        @elem{@racket[k_sem_take] / @racket[k_mutex_lock]}
-        @elem{one handle type, dispatched on a kind field}]
-  @list[@elem{@racket[xEventGroupWaitBits]} @elem{@racket[k_event_wait]}
-        @elem{return value: bits that satisfied the wait, not the whole group}]
-  @list[@elem{@racket[vTaskStartScheduler]} @elem{@racket[k_start]} @elem{}]
- ]
-}
-
-Three things FreeRTOS does that the compat layer deliberately does not:
-
-@itemize[
- @item{@racket[xTaskCreate], @racket[xQueueCreate] and the other
-  @racket[Create] functions allocate from a heap. Only the
-  @racketid{...Static} variants exist here, as they do in FreeRTOS with
-  @racketid{configSUPPORT_DYNAMIC_ALLOCATION} set to 0.}
- @item{A FreeRTOS mutex is recursive. Locking an anvil mutex twice panics.}
- @item{@racket[pxHigherPriorityTaskWoken] is accepted and always set to
-  false: a wake from an interrupt pends the context switch itself.}
-]
-
-The priority flip is the one that bites. @filepath{demo_freertos.c} gives
-its tasks FreeRTOS priorities near @racketid{configMAX_PRIORITIES}; with
-small numbers they would sit below the CPU-bound task of lesson 1 and
-never run.
-
-@subsection{Milestone 3: the FreeRTOS API on the same kernel}
-
-@itemize[
- @item{@secref["guide-rtos-m3"] maps every FreeRTOS call to the anvil
-  primitive it lands on and lists what the compat layer leaves out.}
-]
-
-@subsection[#:tag "guide-rtos-m4"]{RTOS: the same kernel through the AUTOSAR OS API}
-
-@filepath{rtos/compat/autosar/} is the second place where history is welcome,
-and it is a different kind of history. FreeRTOS is what people write;
-AUTOSAR OS (ISO 17356-3, OSEK with extensions) is what car makers
-certify. Its model is static to the point of being configured rather
-than programmed: tasks are declared, never created; a task runs once per
-activation; a basic task runs to completion, an extended task may wait
-for events; shared data is protected by resources with a priority
-ceiling; alarms on a counter activate tasks or set events. Every
-object is written the way a generator would write it, as a list
-expanded by X macros in the application's configuration.
-
-The demo @filepath{rtos/examples/demo_autosar.c} is one configuration
-block and three task bodies. It uses one-shot and periodic alarms, an
-ISR that sets an event, an extended task that waits twice, a resource
-and a spinlock. The mapping:
-
-@tabular[#:sep @hspace[2]
-         #:column-properties '(left left left)
-         #:row-properties '(((#:alignment left)))]{
- @list[
-  @list[@elem{@bold{AUTOSAR service}} @elem{@bold{anvil call}} @elem{@bold{Where the difference lives}}]
-  @list[@elem{@racket[ActivateTask]} @elem{@racket[k_task_create]}
-        @elem{an activation is one kernel task over the declared stack; the stack is reused}]
-  @list[@elem{@racket[TerminateTask], @racket[ChainTask]} @elem{@racket[k_task_exit]}
-        @elem{the control block, not the kernel task, keeps the state}]
-  @list[@elem{@racket[WaitEvent], @racket[SetEvent]} @elem{@racket[k_event_wait], @racket[k_event_set]}
-        @elem{the bits stay set until @racket[ClearEvent]; only extended tasks may wait}]
-  @list[@elem{@racket[GetResource], @racket[ReleaseResource]} @elem{@racket[k_mutex_lock], @racket[k_mutex_unlock]}
-        @elem{priority inheritance instead of a configured ceiling; released in LIFO order}]
-  @list[@elem{@racket[SetRelAlarm], @racket[SetAbsAlarm], @racket[CancelAlarm]} @elem{a deadline walked from the tick hook}
-        @elem{expiry runs in interrupt context, as the standard puts it}]
-  @list[@elem{@racket[GetSpinlock], @racket[ReleaseSpinlock]} @elem{a short critical section}
-        @elem{one core: the spin degenerates; the deadlock checks are kept}]
-  @list[@elem{@racket[SuspendAllInterrupts], @racket[ResumeAllInterrupts]} @elem{@racket[hal_critical_enter]}
-        @elem{nesting counted by the compat layer}]
-  @list[@elem{@racket[StartOS]} @elem{@racket[k_start]} @elem{hooks, ISR table, autostarted alarms and tasks first}]
- ]
-}
-
-What the standard specifies that this port does not reproduce, and
-why, is in @secref["guide-rtos-m4-gaps"]. The one rule a reader must
-take away is the call level: the standard sorts every service by where
-it may be called from (task, ISR level, hooks), and this port checks
-the task and ISR levels and returns @racket[E_OS_CALLLEVEL] or the
-standard's own error for the rest.
-
-@subsubsection[#:tag "guide-rtos-m4-gaps"]{What the port leaves out}
-
-@itemize[
- @item{@bold{Schedule tables.} An alarm with a cycle covers the periodic
-  case; a schedule table is a list of such alarms on one timeline.}
- @item{@bold{Multiple activations.} A task that is already ready, running
-  or waiting refuses a second @racket[ActivateTask] with
-  @racket[E_OS_LIMIT]. The standard allows a configured limit above one.}
- @item{@bold{Priority ceilings.} The kernel's mutex inherits the
-  priority of its waiters, which needs no configuration and is never
-  wrong; the configured ceiling is stored and not used.}
- @item{@bold{Category 1 interrupts and OS-application protection.} No
-  memory protection on this core, so @racket[SuspendOSInterrupts] is
-  the same as @racket[SuspendAllInterrupts].}
- @item{@bold{Hooks that fire on every switch.} @racket[PreTaskHook] and
-  @racket[PostTaskHook] expand to nothing: the kernel has no switch
-  hook. @racket[StartupHook], @racket[ShutdownHook] and
-  @racket[ErrorHook] are weak definitions the application overrides.}
- @item{@bold{A generated configuration.} The X-macro block stands in
-  for the generator. It is written by hand in the demo, and it is
-  short enough that a reader can see every object the OS will have.}
-]
-
-@subsection{Milestone 4: the AUTOSAR OS API on the same kernel}
-
-@itemize[
- @item{@secref["guide-rtos-m4"] maps every AUTOSAR OS service to the
-  anvil primitive it lands on, and @secref["guide-rtos-m4-gaps"]
-  lists what the port leaves out and why.}
-]
-
-@subsection{Milestone 3 (unix): translation}
-
-@itemize[
- @item{@secref["guide-unix-m3"] builds the first page table (1 MB
-  sections), turns on the MMU and both caches from the bootstrap, and
-  makes aborts report the fault address.}
-]
-
-@subsection{Milestone 4 (unix): user mode}
-
-@itemize[
- @item{@secref["guide-unix-m4"] moves the kernel to the top half of the
-  address space (TTBR1), gives a program its own table (TTBR0) and the
-  unprivileged CPU mode, and opens the system call door in both
-  directions.}
-]
-
-@subsection{Milestone 5 (unix): kernel threads}
-
-@itemize[
- @item{@secref["guide-unix-m5"] gives the kernel threads with stacks of
- their own: a cooperative round-robin scheduler over a static array, and
- a stack swap written in assembly (@racket[hal_ctx_switch]).}
-]
-
-@subsection{Milestone 6 (unix): processes}
-
-@itemize[
- @item{@secref["guide-unix-m6"] loads a program from an ELF file
- (@racket[k_elf_load]): the program is built apart from the kernel and
- mapped, copied and run from its file bytes.}
- @item{@secref["guide-unix-proc"] gives each run an address space of
- its own (@racket[k_proc_spawn], @racket[k_proc_run]) and the three
- system calls a Unix is built on: fork, wait and exit.}
- @item{Not yet: second-level pages (they arrive with copy on write,
- milestone 8).}
-]
-
-@subsection{Milestone 7 (unix): files}
-
-@itemize[
- @item{@secref["guide-unix-m7"] gives the kernel files: character devices
- (@racket[k_dev_register]), a mount table and path lookup
- (@racket[k_vfs_lookup]), open file descriptions and descriptors
- (@racket[k_file_open]), a ROM file system (@racket[k_romfs_mount]) and
- exec (@racket[k_proc_exec]).}
- @item{Not yet: directories, dup, pipes, a writable file system (they
- arrive with milestone 8).}
- @item{The sixth run (argument 6) writes a file.}
-]
-
-@subsection{Milestone 8 (unix): scheduling}
-
-@itemize[
- @item{@secref["guide-unix-m8"] gives the unix profile its scheduler: a
- round-robin loop over the @tt{RUNNING} processes (@racket[k_proc_run],
- @racket[pick_next]), processes that give up the CPU (@racket[K_SYS_YIELD])
- or block for a child (@racket[K_SYS_WAIT], state @tt{BLOCKED}), and
- preemption at the tick interrupt after a time slice
- (@racket[hal_user_preempt], @racket[K_PROC_QUOTA_TICKS]), with the tick
- count as a system call (@racket[K_SYS_TICKS]).}
- @item{@secref["guide-unix-dir"] gives the kernel directories: a path
- is resolved one component at a time by the file system that owns it
- (@racket[k_vfs_lookup], @racket[components_ok]), a directory vnode
- lists its entries (@racket[k_vfs_readdir]) and a read on it returns
- them one per call; the ROM image holds directories as records of
- records.}
- @item{@secref["guide-unix-ramfs"] gives the kernel a file system it
- can write (@racket[k_ramfs_mount] at @tt{/tmp}): a file vnode answers
- reads and writes through functions (@racket[k_vfs_read_fn],
- @racket[k_vfs_write_fn]), a file system that can create files says so
- to the mount table (@racket[k_vfs_create]), and open makes a file with
- @racket[K_OPEN_CREAT].}
- @item{@secref["guide-unix-cow"] gives user tables second-level
- tables of 4 KB pages (@racket[hal_mmu_user_map] on a page,
- @racket[hal_mmu_user_next_page] to walk one, @racket[hal_mmu_user_table_clear]
- to empty one), a page allocator with a count of tables per page
- (@filepath{unix/kernel/k_page.c}), and makes fork lazy: the child
- maps the parent's pages, read-only in both tables, and a write fault
- copies just that page (@racket[hal_user_fault],
- @racket[hal_mmu_user_protect], @racket[hal_mmu_user_page]).}
- @item{@secref["guide-unix-posix"] gives programs the POSIX names
- (@filepath{unix/compat/posix}): @tt{dup}, a pipe as a vnode whose read and
- write functions are a ring of bytes (@filepath{unix/kernel/k_pipe.c}),
- @tt{sleep} with a tick to wake on, @tt{mmap} at the space's next free
- address, and threads: processes that share an address space
- (@racket[k_space]).}
- @item{Not yet: priorities, timers that wake processes, locks
- in the kernel (not needed while a call is never interrupted by a
- switch); ".", "..", symlinks; a heap that grows (@racket[brk]; pages
- come from @racket[mmap]), a file behind @racket[mmap]; a disk.}
-]
-
-@subsection{Milestone 9 (unix): waiting, a shell, a heap, @tt{select}}
-
-@itemize[
- @item{@secref["guide-unix-wait"] makes a process wait for another
- process through a file: a read on an empty pipe blocks and the write
- wakes it (@racket[k_proc_block], @racket[k_proc_wake]), a woken call
- is made again rather than resumed (@racket[hal_user_ctx_restart]),
- the pipe counts its open ends through the vnode's @racket[opened] and
- @racket[closed] hooks (end of file, a broken pipe), and the kernel's
- own writes into user memory go through copy on write
- (@racket[k_proc_user_writable]).}
- @item{@secref["guide-unix-shell"]: @tt{execve} with an argument vector
- (@racket[k_proc_execve], copied across the table change onto the new
- stack), @tt{waitpid} for any child (@racket[K_PID_ANY]) that writes
- the code through the woken parent's own tables, @tt{dup2}, @tt{sbrk}
- (@racket[k_proc_sbrk]) and @tt{select} over the vnode's @racket[ready]
- and @racket[wait] hooks; the shell and the @tt{echo} program.}
-]
-
-@section[#:tag "reference"]{Reference}
-
-@section[#:tag "ref-hal"]{HAL}
-
-@defproc[(hal_console_putc [c char?]) void?]{Writes one character to the
-console.}
-
-@defproc[(hal_critical_enter) boolean?]{Masks interrupts and returns whether
-they were enabled before.}
-
-@defproc[(hal_critical_exit [prev boolean?]) void?]{Restores the interrupt
-mask saved by @racket[hal_critical_enter].}
-
-@defproc[(hal_context_switch) void?]{Pends a context switch.}
-
-@defproc[(hal_in_isr) boolean?]{True inside an interrupt handler. Blocking
-calls check this and panic.}
-
-@defproc[(hal_irq_init) void?]{Brings the interrupt controller up and
-binds the tick line. On Cortex-M it sets the priority of the switch and
-tick exceptions; on Cortex-A it asks the board for its controller
-(@racket[hal_board_irq_init]) and attaches the generic timer's line.
-Call once before attaching any line.}
-
-@defproc[(hal_board_irq_init) void?]{Board: initialises the interrupt
-controller. Defined by every Cortex-A board (a GICv2 on the boards this
-kernel targets); no Cortex-M board defines it. Called from
-@racket[hal_irq_init].}
-
-@defproc[(hal_irq_attach [irq exact-nonnegative-integer?] [handler procedure?]) void?]{Routes
-an interrupt line to a handler and enables the line. On Cortex-M
-@racket[irq] is the NVIC line number; on Cortex-A it is the GIC INTID:
-0 to 15 for an SGI, 16 to 31 for a PPI, 32 and up for a shared
-peripheral interrupt.}
-
-@defproc[(hal_irq_pend [irq exact-nonnegative-integer?]) void?]{Forces an
-interrupt line pending, as a peripheral assertion would. For an SGI
-this writes the GIC's software interrupt register.}
-
-@defproc[(hal_millis) uint32?]{Milliseconds since boot.}
-
-@defproc[(hal_user_enter [entry exact-nonnegative-integer?] [sp exact-nonnegative-integer?] [arg exact-nonnegative-integer?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Runs
-the program linked at the user address @racket[entry] on the user stack
-ending at @racket[sp], with @racket[arg] in its r0. The program's table
-must already be in TTBR0 (@racket[hal_mmu_user_switch]). Returns 0 when
-the program exited through @racket[HAL_SYS_EXIT], with its code in
-@racket[exit-code], and -1 when the HAL stopped it after a fault.}
-
-@defstruct[hal_user_ctx ([r4 exact-nonnegative-integer?] [r5 exact-nonnegative-integer?] [r6 exact-nonnegative-integer?] [r7 exact-nonnegative-integer?] [r8 exact-nonnegative-integer?] [r9 exact-nonnegative-integer?] [r10 exact-nonnegative-integer?] [r11 exact-nonnegative-integer?] [r12 exact-nonnegative-integer?]
- [r0 exact-nonnegative-integer?] [r1 exact-nonnegative-integer?] [r2 exact-nonnegative-integer?] [r3 exact-nonnegative-integer?]
- [sp_usr exact-nonnegative-integer?] [lr_usr exact-nonnegative-integer?] [pc exact-nonnegative-integer?] [cpsr exact-nonnegative-integer?])]{Cortex-A:
-the registers of a program as an exception entry saved them, r0 to r12,
-the user sp and lr and the pc and cpsr to return to.}
-
-@defproc[(hal_user_ctx_save [ctx hal_user_ctx?]) void?]{Cortex-A:
-fills @racket[ctx] from the system call frame the program's latest
-@tt{svc} left. Only valid inside a system call.}
-@defproc[(hal_user_ctx_restart [ctx hal_user_ctx?]) void?]{Cortex-A:
-backs @racket[ctx]'s pc up to the @tt{svc} instruction the program
-called with, so that the program resumed from @racket[ctx] makes the
-same call again with the same registers (what @racket[k_proc_wake] does
-for a call that blocked).}
-
-@defproc[(hal_user_ctx_load [ctx hal_user_ctx?]) void?]{Cortex-A:
-restores @racket[ctx] and returns to the program: the way the scheduler
-resumes a saved process. Never returns; the program's table must be in TTBR0.}
-
-@defproc[(hal_user_enter_ctx [ctx hal_user_ctx?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Cortex-A:
-like @racket[hal_user_enter], for a program saved with
-@racket[hal_user_ctx_save] instead of one that never ran. Returns
-@racket[HAL_USER_EXITED] (0) with the exit code in @racket[exit-code]
-when the program exits, @racket[HAL_USER_FAULTED] (-1) after a fault,
-and @racket[HAL_USER_SUSPENDED] (1) when the kernel took the CPU away
-from the program (@racket[hal_user_resume] from a system call, or
-@racket[hal_user_preempt] from the tick interrupt) and its registers are
-in the process's context.}
-
-@defproc[(hal_user_resume [outcome exact-integer?] [code exact-nonnegative-integer?]) void?]{Cortex-A:
-ends the running program's turn from inside a system call handler or an
-interrupt handler: the program does not return there. The kernel
-resumes where the @racket[hal_user_enter_ctx] that entered the program
-was called, and that call returns @racket[outcome] (@racket[HAL_USER_SUSPENDED]
-after the kernel saved the registers, @racket[HAL_USER_EXITED] for exit,
-@racket[HAL_USER_FAULTED] for a fault). Never returns.}
-
-@defproc[(hal_user_preempt [saved hal_user_ctx?]) boolean?]{Cortex-A,
-called by the HAL from the interrupt entry when the interrupt hit a
-program: @racket[saved] holds the program's registers. The kernel
-returns true when it keeps them (the process has used its time slice) and
-the HAL then returns from the interrupt as from a suspended system call;
-false when the program is to go on. Defined in
-@filepath{unix/kernel/k_proc.c}; never asked while the kernel is in a
-system call, since a call is never interrupted by a switch.}
-
-@defproc[(hal_user_fault [far exact-nonnegative-integer?] [write boolean?]) boolean?]{Cortex-A,
-called by the data abort handler for a fault in user mode: @racket[far]
-is the address, @racket[write] says whether the faulting access was a
-store. The kernel returns true when it changed the running process's
-table so that the access can be retried (copy on write,
-@secref["guide-unix-cow"]: a shared read-only page is copied, or
-made writable when the writer is its only user); false when the
-program is at fault and is to be stopped. Defined in
-@filepath{unix/kernel/k_proc.c}.}
-
-@subsection{User tables: @filepath{hal/mmu.h}, @filepath{unix/kernel/k_page.h}}
+@section[#:tag "ref-hal-user"]{User tables: @filepath{hal/mmu.h}, @filepath{unix/kernel/k_page.h}}
 
 @defproc[(hal_mmu_user_map [table bytes?] [va exact-nonnegative-integer?] [pa exact-nonnegative-integer?] [size exact-nonnegative-integer?]) void?]{Maps
 @racket[size] bytes of normal memory at user address @racket[va] to
@@ -1434,7 +962,7 @@ reaped); the caller flushes the TLB afterwards.}
 @defproc[(hal_mmu_tlb_flush) void?]{Forgets the cached translations;
 needed after a change to a table the CPU is using.}
 
-@subsection{Pages: @filepath{unix/kernel/k_page.h}}
+@section[#:tag "ref-hal-pages"]{Pages: @filepath{unix/kernel/k_page.h}}
 
 @defproc[(k_page_alloc) exact-nonnegative-integer?]{A free page of the
 arena (@racket[K_PAGE_ARENA_PA] to @racket[K_PAGE_ARENA_END], 8192 of 4
@@ -1464,7 +992,7 @@ pointer in @racket[save], loads @racket[load] and pops the frame.
 Assembly, in @filepath{hal/arm-a/context.S}. The caller masks interrupts
 across the call.}
 
-@section[#:tag "ref-threads"]{Kernel threads (unix)}
+@section[#:tag "ref-threads"]{Kernel threads (Bellows)}
 
 Defined in @filepath{unix/kernel/k_thread.h}. Cooperative: a thread runs
 until it yields or exits.
@@ -1491,7 +1019,7 @@ thread 0 cannot exit.}
 @defproc[(k_thread_count) exact-nonnegative-integer?]{Threads created so
 far, not counting thread 0.}
 
-@section[#:tag "ref-elf"]{ELF loader (unix)}
+@section[#:tag "ref-elf"]{ELF loader (Bellows)}
 
 Defined in @filepath{unix/kernel/k_elf.h}.
 
@@ -1511,7 +1039,7 @@ entry address, the number of segments and the bytes copied. Prints why
 and returns false on a bad image, or when a segment callback returns
 false.}
 
-@section[#:tag "ref-proc"]{Processes (unix)}
+@section[#:tag "ref-proc"]{Processes (Bellows)}
 
 Defined in @filepath{unix/kernel/k_proc.h}. System calls:
 @racket[K_SYS_FORK] (10), @racket[K_SYS_WAIT] (11), @racket[K_SYS_GETPID]
@@ -1602,7 +1130,7 @@ the kernel writes @racket[n] bytes at the user address @racket[va] for
 the program, copies every page of the range the program shares since a
 fork (copy on write), as the program's own write would have been.}
 
-@section[#:tag "ref-files"]{Files (unix)}
+@section[#:tag "ref-files"]{Files (Bellows)}
 
 System calls: @racket[K_SYS_OPEN] (20), @racket[K_SYS_READ] (21),
 @racket[K_SYS_WRITE] (22), @racket[K_SYS_CLOSE] (23), answered by the
@@ -1839,274 +1367,3 @@ code; other numbers belong to the kernel's
 @defproc[(hal_panic [fmt string?] ...) void?]{Prints a message and spins with
 interrupts masked.}
 
-@section[#:tag "ref-rtos"]{RTOS API}
-
-@defproc[(k_task_create [name string?] [prio byte?] [entry procedure?]
-[arg any/c] [stack vector?] [stack_words exact-nonnegative-integer?])
-task?]{Creates a task on a caller-provided stack. Priority 0 is the highest.}
-
-@defproc[(k_start) void?]{Starts the scheduler and never returns.}
-
-@defproc[(k_yield) void?]{Moves the current task to the tail of its priority
-level and switches.}
-
-@defproc[(k_sleep [ticks exact-nonnegative-integer?]) void?]{Blocks for the
-given number of kernel ticks.}
-
-@defproc[(k_ticks) uint32?]{Tick counter since boot.}
-
-@subsection{Synchronisation}
-
-Every blocking call takes a timeout in ticks: @racketid{K_WAIT_FOREVER} or
-a count. It returns @racketid{#f} on timeout and must not be called from an
-interrupt handler.
-
-@defproc[(k_sem_init [s k_sem?] [initial exact-nonnegative-integer?]
-[limit exact-positive-integer?]) void?]{Initialises a counting semaphore.}
-
-@defproc[(k_sem_take [s k_sem?] [timeout exact-nonnegative-integer?]) boolean?]{Waits
-for one count.}
-
-@defproc[(k_sem_give [s k_sem?]) void?]{Releases one count or hands the
-semaphore to the first waiter. Safe from interrupt context.}
-
-@defproc[(k_sem_count [s k_sem?]) exact-nonnegative-integer?]{Current count.}
-
-@defproc[(k_mutex_init [m k_mutex?]) void?]{Initialises an unlocked mutex.}
-
-@defproc[(k_mutex_lock [m k_mutex?] [timeout exact-nonnegative-integer?]) boolean?]{Locks,
-raising the owner's priority while waiting. Locking a mutex already held
-panics: the mutex is not recursive.}
-
-@defproc[(k_mutex_unlock [m k_mutex?]) boolean?]{Unlocks and hands ownership
-to the first waiter. Returns @racketid{#f} if the caller is not the owner.}
-
-@defproc[(k_queue_init [q k_queue?] [slots vector?] [cap exact-positive-integer?]) void?]{Initialises
-a queue over caller-provided pointer slots.}
-
-@defproc[(k_queue_send [q k_queue?] [item any/c] [timeout exact-nonnegative-integer?]) boolean?]{Sends
-at the tail, blocking while full. From an interrupt handler it only
-succeeds when a slot is free.}
-
-@defproc[(k_queue_recv [q k_queue?] [item (or/c #f box?)] [timeout exact-nonnegative-integer?]) boolean?]{Receives
-from the head; stores the pointer in @racket[item] when it is a box.}
-
-@defproc[(k_queue_count [q k_queue?]) exact-nonnegative-integer?]{Items
-queued.}
-
-@subsection{Event groups}
-
-Bits 0 through 23 of a word; @racketid{K_EVENT_ALL_MASK} is every valid bit.
-
-@defproc[(k_event_init [e k_event?]) void?]{Initialises an event group with
-no bits set.}
-
-@defproc[(k_event_set [e k_event?] [flags exact-nonnegative-integer?]) void?]{Sets
-bits and wakes every waiter whose condition they complete. Safe from
-interrupt context.}
-
-@defproc[(k_event_clear [e k_event?] [flags exact-nonnegative-integer?]) void?]{Clears
-bits. Safe from interrupt context.}
-
-@defproc[(k_event_wait [e k_event?] [flags exact-positive-integer?] [all boolean?]
-[clear_on_exit boolean?] [timeout exact-nonnegative-integer?]) exact-nonnegative-integer?]{Waits
-until every (@racket[all] true) or any of @racket[flags] is set. Returns the
-bits that satisfied the wait, or 0 on timeout.}
-
-@defproc[(k_event_get [e k_event?]) exact-nonnegative-integer?]{Current bits.}
-
-@subsection{Memory pools}
-
-@defproc[(k_mempool_init [p k_mempool?] [storage any/c] [block_size exact-positive-integer?]
-[blocks exact-positive-integer?]) void?]{Carves @racket[blocks] blocks out
-of caller-provided storage. @racket[block_size] must be a multiple of the
-pointer size and @racket[storage] must be pointer-aligned.}
-
-@defproc[(k_mempool_alloc [p k_mempool?] [timeout exact-nonnegative-integer?])
-(or/c #f any/c)]{Takes a block, blocking while the pool is empty. From an
-interrupt handler only a zero timeout succeeds.}
-
-@defproc[(k_mempool_free [p k_mempool?] [block any/c]) void?]{Returns a
-block and wakes the first waiter. Panics on a block that is not from this
-pool or is already free. Safe from interrupt context.}
-
-@defproc[(k_mempool_available [p k_mempool?]) exact-nonnegative-integer?]{Free
-blocks.}
-
-@section[#:tag "ref-compat"]{FreeRTOS compatibility}
-
-The signatures follow FreeRTOS; the types are the ones defined in
-@filepath{rtos/compat/freertos/FreeRTOS.h}. Every function below is a direct
-call into the RTOS API above; see @secref["guide-rtos-m3"] for the
-mapping and the differences.
-
-@defproc[(xTaskCreateStatic [fn procedure?] [name string?] [stack_depth exact-positive-integer?]
-[param any/c] [prio exact-nonnegative-integer?] [stack vector?] [tcb any/c])
-(or/c #f task?)]{Creates a task. @racket[prio] follows FreeRTOS: 0 is the
-lowest, @racketid{configMAX_PRIORITIES} minus one the highest. The TCB
-argument is accepted and not used.}
-
-@defproc[(vTaskDelay [ticks exact-nonnegative-integer?]) void?]{Sleeps.}
-
-@defproc[(xQueueCreateStatic [len exact-positive-integer?] [item_size exact-positive-integer?]
-[storage bytes?] [buf queue?]) queue?]{Creates a queue that copies
-@racket[item_size] bytes per item into @racket[storage].}
-
-@defproc[(xQueueSend [q queue?] [item any/c] [timeout exact-nonnegative-integer?]) boolean?]{Sends
-a copy of @racket[item].}
-
-@defproc[(xQueueReceive [q queue?] [buffer box?] [timeout exact-nonnegative-integer?]) boolean?]{Copies
-the oldest item into @racket[buffer].}
-
-@defproc[(xSemaphoreCreateMutexStatic [buf semaphore?]) semaphore?]{Creates
-a non-recursive mutex.}
-
-@defproc[(xSemaphoreTake [h semaphore?] [timeout exact-nonnegative-integer?]) boolean?]{Takes
-a semaphore or locks the mutex, by kind.}
-
-@defproc[(xSemaphoreGive [h semaphore?]) boolean?]{Gives a semaphore or
-unlocks the mutex. From an ISR use the @racketid{FromISR} variants.}
-
-@defproc[(xEventGroupWaitBits [h event?] [bits exact-positive-integer?] [clear_on_exit boolean?]
-[wait_for_all boolean?] [timeout exact-nonnegative-integer?]) exact-nonnegative-integer?]{Waits
-for bits; returns the bits that satisfied the wait, 0 on timeout.}
-
-@section[#:tag "ref-autosar"]{AUTOSAR OS compatibility}
-
-The names and return codes follow ISO 17356-3; the types are the ones
-defined in @filepath{rtos/compat/autosar/Os.h} and
-@filepath{rtos/compat/autosar/Std_Types.h}. Every service returns a
-@racket[StatusType]: @racket[E_OK] or one of the standard's
-@racket[E_OS_*] codes. See @secref["guide-rtos-m4"] for the mapping.
-
-@subsection{Configuration}
-
-The configuration block is written in the application, in the order the
-generator would emit it: the object lists, then the object definitions,
-then the tables.
-
-@defform[(OS_TASK_DEF name prio extended? autostart?)]{Declares the
-control block, the stack and the body of a task. Lower @racket[prio] is
-higher priority, as in the kernel and as in the standard.}
-
-@defform[(TASK name body ...)]{Defines the body of a task declared with @racket[OS_TASK_DEF]. The body must end in
-@racket[TerminateTask] or @racket[ChainTask]; returning from it
-suspends the task.}
-
-@defform[(OS_DEFINE_TASKS list)]{Defines the task table from a list of
-task names. @racket[OS_TASK(name)] is the @racket[TaskType] of a task.}
-
-@defform[(OS_DEFINE_RESOURCES list)]{Defines the resource table from a
-list whose entries are @racket[(name ceiling)]. @racket[OS_RESOURCE(name)] is
-its @racket[ResourceType].}
-
-@defform[(OS_ALARM_ACTIVATE_TASK name task start cycle mode)]{Defines
-an alarm that activates @racket[task]. A @racket[mode] other than 0
-autostarts it in that application mode. @racket[OS_ALARM_SET_EVENT] and
-@racket[OS_ALARM_CALLBACK] define the other two kinds.}
-
-@defform[(OS_DEFINE_ALARMS list)]{Defines the alarm table.}
-
-@defform[(OS_DEFINE_SPINLOCKS list)]{Defines the spinlock table from a
-list whose entries are @racket[(name order)].}
-
-@defform[(ISR name body ...)]{Defines a category 2 interrupt handler.}
-
-@defform[(OS_DEFINE_ISRS list)]{Binds handlers to interrupt lines from
-a list whose entries are @racket[(name irq)].}
-
-@defform[(OS_TICKS ms)]{The number of ticks in @racket[ms] milliseconds;
-a constant expression.}
-
-@subsection{Tasks and events}
-
-@defproc[(ActivateTask [t task?]) status?]{Moves a suspended task to
-ready. A task that is not suspended yields @racket[E_OS_LIMIT].}
-
-@defproc[(TerminateTask) status?]{Ends the calling task's activation.}
-
-@defproc[(ChainTask [t task?]) status?]{Activates @racket[t] and
-terminates the caller.}
-
-@defproc[(Schedule) status?]{Yields the processor to a ready task of
-equal priority.}
-
-@defproc[(GetTaskID [t (or/c #f (box task?))]) status?]{Writes the
-calling task into @racket[t], or false outside any task.}
-
-@defproc[(GetTaskState [t task?] [state (box task-state?)]) status?]{Writes
-the state of @racket[t]. @racket[task-state?] is one of
-@racket[SUSPENDED], @racket[READY], @racket[RUNNING] and
-@racket[WAITING].}
-
-@defproc[(SetEvent [t task?] [mask exact-positive-integer?]) status?]{Sets
-bits in an extended task's event mask. From an ISR this is the call
-to use.}
-
-@defproc[(WaitEvent [mask exact-positive-integer?]) status?]{Blocks
-until any bit of @racket[mask] is set. The bits stay set. The caller
-must be an extended task holding no resource or spinlock.}
-
-@defproc[(GetEvent [t task?] [mask (box exact-nonnegative-integer?)]) status?]{Reads
-the event mask.}
-
-@defproc[(ClearEvent [mask exact-positive-integer?]) status?]{Clears
-bits of the caller's event mask.}
-
-@subsection{Resources, spinlocks, interrupts}
-
-@defproc[(GetResource [r resource?]) status?]{Takes a resource. The
-holder runs at the priority the kernel's inheritance gives it.}
-
-@defproc[(ReleaseResource [r resource?]) status?]{Releases the most
-recently taken resource.}
-
-@defproc[(GetSpinlock [s spinlock?]) status?]{Takes a spinlock in
-rising @racket[order].}
-
-@defproc[(TryToGetSpinlock [s spinlock?] [success (box spinlock-result?)]) status?]{Takes
-a spinlock without failing; @racket[success] says whether it was taken.}
-
-@defproc[(ReleaseSpinlock [s spinlock?]) status?]{Releases the most
-recently taken spinlock.}
-
-@defproc[(DisableAllInterrupts) void?]
-@defproc[(EnableAllInterrupts) void?]
-@defproc[(SuspendAllInterrupts) void?]
-@defproc[(ResumeAllInterrupts) void?]
-@defproc[(SuspendOSInterrupts) void?]
-@defproc[(ResumeOSInterrupts) void?]{Mask and restore. The
-@racketid{Suspend}/@racketid{Resume} pairs nest.}
-
-@subsection{Counters, alarms, start}
-
-@defproc[(SetRelAlarm [a alarm?] [increment exact-nonnegative-integer?]
-[cycle exact-nonnegative-integer?]) status?]{Arms @racket[a] to expire
-in @racket[increment] ticks and every @racket[cycle] ticks after that
-(0: once).}
-
-@defproc[(SetAbsAlarm [a alarm?] [start exact-nonnegative-integer?]
-[cycle exact-nonnegative-integer?]) status?]{Arms @racket[a] at an
-absolute tick.}
-
-@defproc[(CancelAlarm [a alarm?]) status?]{Disarms an armed alarm.}
-
-@defproc[(GetAlarm [a alarm?] [ticks (box exact-nonnegative-integer?)]) status?]{Ticks
-until the next expiry.}
-
-@defproc[(GetCounterValue [c counter?] [value (box exact-nonnegative-integer?)]) status?]{Reads
-the tick counter.}
-
-@defproc[(GetElapsedValue [c counter?] [value (box exact-nonnegative-integer?)]
-[elapsed (box exact-nonnegative-integer?)]) status?]{Ticks since
-@racket[value] was read, and reads it again.}
-
-@defproc[(StartOS [mode app-mode?]) void?]{Calls @racket[StartupHook],
-binds the ISR table, starts the autostarted alarms and tasks and
-starts the scheduler. Never returns.}
-
-@defproc[(ShutdownOS [error status?]) void?]{Calls @racket[ShutdownHook]
-and stops with interrupts masked.}
-
-@defproc[(GetActiveApplicationMode) app-mode?]{The mode passed to
-@racket[StartOS].}
