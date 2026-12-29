@@ -88,7 +88,7 @@
            '("-marm")
            "unix/boards/virt/virt.ld"
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
-             "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/arm-a/mmu.c"
+             "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/power.c" "hal/arm-a/mmu.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
              "unix/kernel/k_thread.c" "unix/kernel/k_elf.c" "unix/kernel/k_proc.c"
              "unix/kernel/k_dev.c" "unix/kernel/k_console.c" "unix/kernel/k_vfs.c"
@@ -197,7 +197,8 @@
              "[unix  ] kmain: process 1 gone with code 9"
              "[unix  ] user reports 191117"
              "[unix  ] kmain: process 1 gone with code 10"
-             "[unix  ] threads: all exited, back in kmain")))
+             "[unix  ] threads: all exited, back in kmain"
+             "ticks with the tick stopped")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 

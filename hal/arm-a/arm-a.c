@@ -51,9 +51,15 @@ void hal_context_switch(void)
 
 static bool s_in_isr;
 
-/* Generic timer line: keeps the period, then hands the tick to the kernel. */
+/* Generic timer line: keeps the period, then hands the tick to the kernel.
+ * The interrupt of a one-shot that ended a tickless sleep was already
+ * counted by hal_tick_wake; the line is edge-triggered, so it is still
+ * latched here and is acknowledged without a tick. */
 static void timer_isr(void)
 {
+    if (arm_a_timer_take_oneshot()) {
+        return;
+    }
     arm_a_timer_rearm(hal_tick_hz());
     hal_tick_isr();
 }
@@ -75,6 +81,7 @@ void hal_irq_init(void)
     /* The board started the generic timer in hal_board_init; its line is
      * owned by the time base, exactly as SysTick is on Cortex-M. */
     hal_gic_attach(ARM_A_TIMER_IRQ, timer_isr);
+    hal_gic_set_edge(ARM_A_TIMER_IRQ);
 }
 
 void hal_irq_attach(unsigned irq, void (*handler)(void))

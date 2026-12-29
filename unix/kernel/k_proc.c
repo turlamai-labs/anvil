@@ -63,6 +63,8 @@ static k_pid s_last_run = K_PID_NONE;   /* the scheduler's round-robin mark */
 /* Ticks since the running process got the CPU, and since boot. */
 static uint32_t s_slice_ticks;
 static uint32_t s_ticks_total;
+static uint32_t s_idle_stops;       /* tickless sleeps the idle loop took */
+static uint32_t s_idle_ticks;       /* ticks that passed with the tick stopped */
 
 static struct k_space *space_alloc(void)
 {
@@ -328,11 +330,51 @@ int k_proc_run(k_pid pid, uint32_t *exit_code, bool *faulted)
             }
             if (asleep) {
                 s_current = K_PID_NONE;
-                /* A system call runs with interrupts masked (the SVC
-                 * entry masked them); the tick that wakes the sleeper
-                 * must be let in, or the wait never ends. */
-                hal_irq_enable();
+                /* Nothing runs and a process sleeps until a tick: the
+                 * tick is stopped and the one-shot timer sleeps until
+                 * the earliest wake, so the CPU wakes once instead of
+                 * once per tick. */
+                uint32_t next = ~0u;
+                for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+                    if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u) {
+                        uint32_t left = s_procs[i].wake_tick - s_ticks_total;
+                        if (left < next) {
+                            next = left;
+                        }
+                    }
+                }
+                if (next == 0u) {
+                    next = 1u;
+                }
+                /* Interrupts are masked here on purpose: the one-shot
+                 * must fire while nobody can take it, or its handler would
+                 * count the sleep as a tick before hal_tick_wake reads
+                 * the counter. The tick that fired just before the mask
+                 * is pending and stops nothing. */
+                hal_irq_disable();
+                bool stopped = hal_tick_sleep(next);
                 hal_wait_for_interrupt();
+                uint32_t elapsed = hal_tick_wake();
+                if (stopped) {
+                    s_idle_stops++;
+                    s_idle_ticks += elapsed;
+                }
+                if (stopped && elapsed != 0u) {
+                    s_ticks_total += elapsed;
+                    for (k_pid i = 1; i < K_MAX_PROCS; i++) {
+                        if (s_procs[i].state == K_PROC_BLOCKED && s_procs[i].wake_tick != 0u &&
+                            (int32_t)(s_ticks_total - s_procs[i].wake_tick) >= 0) {
+                            s_procs[i].wake_tick = 0u;
+                            s_procs[i].state = K_PROC_RUNNING;
+                        }
+                    }
+                }
+                /* Let in whatever became pending while we slept: the
+                 * tick that fired just before the stop, a console line,
+                 * and the latched interrupt of the one-shot itself,
+                 * which the timer handler acknowledges without a tick
+                 * (the ticks were counted above). */
+                hal_irq_enable();
                 continue;
             }
             break;
@@ -425,6 +467,12 @@ void k_proc_tick(void)
 uint32_t k_proc_ticks(void)
 {
     return s_ticks_total;
+}
+
+void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks)
+{
+    *stops = s_idle_stops;
+    *ticks = s_idle_ticks;
 }
 
 /* The HAL hands over the registers of the program an interrupt hit;

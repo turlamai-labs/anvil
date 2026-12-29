@@ -196,3 +196,17 @@ static inline void arm_a_timer_enable(bool on)
  * from the handler. */
 void arm_a_timer_start(unsigned hz);
 void arm_a_timer_rearm(unsigned hz);
+
+/* True once after a one-shot fired while its interrupt was masked: the
+ * interrupt is still latched in the controller, and the handler
+ * acknowledges it without counting a tick (hal_tick_wake did). */
+bool arm_a_timer_take_oneshot(void);
+
+/* CNTV_CTL: bit 0 ENABLE, bit 1 IMASK, bit 2 ISTATUS (the timer condition
+ * is met, so the interrupt is pending whatever IMASK says). */
+static inline uint32_t arm_a_timer_status(void)
+{
+    uint32_t r;
+    __asm volatile("mrc p15, 0, %0, c14, c3, 1" : "=r"(r));
+    return r;
+}

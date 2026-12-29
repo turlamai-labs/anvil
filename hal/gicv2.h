@@ -46,6 +46,10 @@ void hal_gic_init(uintptr_t dist_base, uintptr_t cpu_base);
 /* Routes `irq` to its handler on core 0 and enables the line. */
 void hal_gic_attach(unsigned irq, void (*handler)(void));
 
+/* Makes `irq` edge-triggered: the distributor latches the assertion and
+ * holds it pending until the CPU acknowledges it. */
+void hal_gic_set_edge(unsigned irq);
+
 /* Makes `irq` pending exactly as a device assertion would. For an SGI this
  * writes the software interrupt register; for a SPI it sets the pending
  * bit, which a level-sensitive device never does on its own. */

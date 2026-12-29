@@ -48,7 +48,13 @@ ticks, then calls @racket[hal_board_sleep]. Call with interrupts masked,
 before @racket[hal_wait_for_interrupt]. Any interrupt may end the sleep
 early. Returns @racketid{#f} when a tick was already pending: nothing
 was stopped and @racket[hal_tick_wake] then reports nothing. Cortex-M:
-the sleep is at most @tt{0xFFFFFF / cycles-per-tick} ticks long.}
+the sleep is at most @tt{0xFFFFFF / cycles-per-tick} ticks long; Cortex-A,
+at most @tt{2^31 / increments-per-tick} ticks (the generic timer's value
+register is 32 bits). A longer request is cut to the limit and the caller
+asks again. On Cortex-A the timer line must be edge-triggered
+(@racket[hal_gic_set_edge]): the one-shot's interrupt is latched while
+interrupts are masked and the timer handler acknowledges it without a
+tick, through @racket[arm_a_timer_take_oneshot].}
 
 @defproc[(hal_tick_wake) exact-nonnegative-integer?]{Calls
 @racket[hal_board_wake], counts the ticks that passed while the tick was

@@ -19,6 +19,17 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows tickless idle: when every process sleeps until a tick, the
+  idle loop of `k_proc_run` masks interrupts, stops the 10 Hz tick and
+  loads the ARM generic timer once for the ticks until the earliest
+  `wake_tick` (`hal_tick_sleep`); on wake the counter says how many ticks
+  passed (`hal_tick_wake`) and the sleepers are woken. The timer line is
+  made edge-triggered (`hal_gic_set_edge`) so the one-shot's interrupt is
+  latched while masked, and the timer handler acknowledges it without a
+  tick (`arm_a_timer_take_oneshot`). `k_proc_idle_stats` reports the
+  sleeps and the ticks passed with the tick stopped; the lesson's last
+  line shows two sleeps of ten ticks each with no tick interrupt.
+  Manual chapter "Bellows: sleeping without a tick".
 - Anvil software timers (`rtos/kernel/k_timer.c`): `k_timer_init`,
   `k_timer_start` (one-shot or periodic, safe from interrupt handlers),
   `k_timer_stop`, `k_timer_running`. Running timers are deadlines the
