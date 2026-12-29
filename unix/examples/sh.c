@@ -15,10 +15,16 @@
  *
  * A word is cut at blanks and at the operators; quotes keep blanks
  * inside a word ("two  spaces" is one word) and a backslash makes the
- * next character ordinary. The program of a command is the first word:
- * a word with no '/' in it is looked up in /bin, a relative one in the
- * working directory, which "cd" changes (a command of the shell itself,
- * as "exit" is). An empty line does nothing.
+ * next character ordinary. A $ followed by a name is replaced by the
+ * value of that name in the shell's environment before the line is cut
+ * (everywhere, inside quotes too; a name that is not set gives an empty
+ * word). The program of a command is the first word: a word with no '/'
+ * in it is looked up in every directory of PATH (the environment, with
+ * /bin:/disk when it is not set), a relative one in the working
+ * directory, which "cd" changes (a command of the shell itself, as
+ * "exit" is). A command of the form NAME=value (or export NAME=value)
+ * sets a name of the environment, which every program of the shell
+ * starts with (execve). An empty line does nothing.
  *
  * The job is a pipeline: one fork per program, each connected to the
  * next through a pipe (pipe, dup2, and every end the child does not use
@@ -28,7 +34,8 @@
  * waitpid(-1, WNOHANG), which never blocks.
  *
  * A line is at most LINE_MAX bytes, a command at most WORDS_MAX words,
- * a job at most CMDS_MAX programs.
+ * a job at most CMDS_MAX programs, the environment at most ENV_MAX
+ * strings of ENV_BYTES bytes each (a longer one is cut).
  */
 
 #include <stdbool.h>
@@ -42,6 +49,9 @@
 #define LINE_MAX 128u
 #define WORDS_MAX 16u
 #define CMDS_MAX 3u
+#define ENV_MAX 8u
+#define ENV_BYTES 64u
+#define DEFAULT_PATH "/bin:/disk"
 
 enum token_kind { T_END, T_WORD, T_LT, T_GT, T_PIPE, T_AMP };
 
@@ -73,6 +83,152 @@ static int has_slash(const char *s)
         }
     }
     return 0;
+}
+
+/* The shell's environment: ENV_MAX strings "NAME=value" (empty slots
+ * hold the empty string), and the array of their addresses, NULL-ended,
+ * that every execve of the shell hands over. */
+static char envs[ENV_MAX][ENV_BYTES];
+static char *envp[ENV_MAX + 1u];
+
+/* Rebuilds envp from envs: the strings that are set, then NULL. */
+static void env_rebuild(void)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < ENV_MAX; i++) {
+        if (envs[i][0] != '\0') {
+            envp[n++] = envs[i];
+        }
+    }
+    envp[n] = NULL;
+}
+
+/* Copies "name=value" into slot i (cut at ENV_BYTES). */
+static void env_put(unsigned i, const char *name, const char *value)
+{
+    unsigned o = 0u;
+    for (unsigned j = 0u; name[j] != '\0' && o < ENV_BYTES - 1u; j++) {
+        envs[i][o++] = name[j];
+    }
+    if (o < ENV_BYTES - 1u) {
+        envs[i][o++] = '=';
+    }
+    for (unsigned j = 0u; value[j] != '\0' && o < ENV_BYTES - 1u; j++) {
+        envs[i][o++] = value[j];
+    }
+    envs[i][o] = '\0';
+}
+
+/* Whether slot i is set to `name` (the text before its '='). */
+static int env_named(unsigned i, const char *name)
+{
+    if (envs[i][0] == '\0') {
+        return 0;
+    }
+    unsigned j = 0u;
+    while (name[j] != '\0' && envs[i][j] == name[j]) {
+        j++;
+    }
+    return name[j] == '\0' && envs[i][j] == '=';
+}
+
+/* Sets (or replaces) `name` in the environment; -1 when it is full. */
+static int env_set(const char *name, const char *value)
+{
+    for (unsigned i = 0u; i < ENV_MAX; i++) {
+        if (env_named(i, name)) {
+            env_put(i, name, value);
+            return 0;
+        }
+    }
+    for (unsigned i = 0u; i < ENV_MAX; i++) {
+        if (envs[i][0] == '\0') {
+            env_put(i, name, value);
+            env_rebuild();
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* The value of `name` in the environment, NULL when it is not set. */
+static const char *env_get(const char *name)
+{
+    for (unsigned i = 0u; i < ENV_MAX; i++) {
+        if (env_named(i, name)) {
+            const char *v = envs[i];
+            while (*v != '=') {
+                v++;
+            }
+            return v + 1;
+        }
+    }
+    return NULL;
+}
+
+/* Whether the character may be part of a name after a $. */
+static int name_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+/* Copies `in` to `out` with every $NAME replaced by its value (an empty
+ * text when it is not set; a $ followed by no name is a $). Cuts at
+ * LINE_MAX - 1 bytes. */
+static void expand(const char *in, char *out)
+{
+    unsigned o = 0u;
+    for (unsigned i = 0u; in[i] != '\0' && o < LINE_MAX - 1u; i++) {
+        if (in[i] != '$') {
+            out[o++] = in[i];
+            continue;
+        }
+        char name[LINE_MAX];
+        unsigned n = 0u;
+        while (name_char(in[i + 1u + n]) && n < LINE_MAX - 1u) {
+            name[n] = in[i + 1u + n];
+            n++;
+        }
+        if (n == 0u) {
+            out[o++] = '$';
+            continue;
+        }
+        name[n] = '\0';
+        i += n;
+        const char *v = env_get(name);
+        if (v == NULL) {
+            continue;
+        }
+        for (unsigned j = 0u; v[j] != '\0' && o < LINE_MAX - 1u; j++) {
+            out[o++] = v[j];
+        }
+    }
+    out[o] = '\0';
+}
+
+/* A word of the form NAME=value (a name, an '=', a value): sets the
+ * name and returns 1; returns 0 for any other word. */
+static int assign(const char *word)
+{
+    unsigned n = 0u;
+    while (name_char(word[n])) {
+        n++;
+    }
+    if (n == 0u || word[n] != '=') {
+        return 0;
+    }
+    char name[ENV_BYTES];
+    if (n >= ENV_BYTES) {
+        return 0;
+    }
+    for (unsigned i = 0u; i < n; i++) {
+        name[i] = word[i];
+    }
+    name[n] = '\0';
+    if (env_set(name, word + n + 1u) != 0) {
+        say("sh: environment full\n");
+    }
+    return 1;
 }
 
 /* Whether the word is exactly `text` (a word of the shell itself). */
@@ -251,19 +407,48 @@ static int parse(char *line, struct command cmds[], int *ncmds, bool *background
     return 1;
 }
 
-/* The program of a command: the word itself when it is a path, else a
- * name under /bin. Returns a pointer into path. */
+/* The program of a command: the word itself when it is a path; else the
+ * first directory of PATH (the environment, or /bin:/disk) that holds a
+ * file of that name, and /bin when none does (which the child reports).
+ * Returns a pointer into path. */
 static const char *program_of(const char *word, char *path)
 {
     if (has_slash(word)) {
         return word;
     }
+    const char *dirs = env_get("PATH");
+    if (dirs == NULL) {
+        dirs = DEFAULT_PATH;
+    }
+    struct stat st;
+    unsigned d = 0u;
+    for (;;) {
+        unsigned i = 0u;
+        while (dirs[d] != '\0' && dirs[d] != ':' && i < LINE_MAX - 1u) {
+            path[i++] = dirs[d++];
+        }
+        if (i < LINE_MAX - 1u) {
+            path[i++] = '/';
+        }
+        for (unsigned j = 0u; word[j] != '\0' && i < LINE_MAX - 1u; j++) {
+            path[i++] = word[j];
+        }
+        path[i] = '\0';
+        if (stat(path, &st) == 0 && st.st_mode == S_IFREG) {
+            return path;
+        }
+        if (dirs[d] == '\0') {
+            break;
+        }
+        d++;   /* the ':' before the next directory */
+    }
+    /* Not in PATH: the first directory is what the child names. */
     unsigned i = 0u;
-    path[i++] = '/';
-    path[i++] = 'b';
-    path[i++] = 'i';
-    path[i++] = 'n';
-    path[i++] = '/';
+    const char *fallback = "/bin/";
+    while (fallback[i] != '\0' && i < LINE_MAX - 1u) {
+        path[i] = fallback[i];
+        i++;
+    }
     for (unsigned j = 0u; word[j] != '\0' && i < LINE_MAX - 1u; j++) {
         path[i++] = word[j];
     }
@@ -331,7 +516,7 @@ static void run(struct command cmds[], int n, pid_t pids[])
                 close(fd);
             }
             const char *prog = program_of(cmds[i].argv[0], path);
-            execv(prog, cmds[i].argv);
+            execve(prog, cmds[i].argv, envp);
             say("sh: ");
             say(prog);
             say(" not found\n");
@@ -361,11 +546,23 @@ static void collect_background(void)
     }
 }
 
-__attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv)
+__attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv, uint32_t envp_in)
 {
     (void)argc;
     (void)argv;
+    /* The environment the kernel put on the stack is the shell's own:
+     * copied into its table, which is what its children get. */
+    environ = (char **)envp_in;
+    if (environ != NULL) {
+        for (char **e = environ; *e != NULL; e++) {
+            (void)assign(*e);
+        }
+    }
+    if (env_get("PATH") == NULL) {
+        env_set("PATH", DEFAULT_PATH);
+    }
     static char line[LINE_MAX];
+    static char expanded[LINE_MAX];
     static struct command cmds[CMDS_MAX];
     pid_t pids[CMDS_MAX];
     for (;;) {
@@ -374,9 +571,10 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv)
         if (!read_line(line)) {
             break;
         }
+        expand(line, expanded);
         int n = 0;
         bool background = false;
-        int r = parse(line, cmds, &n, &background);
+        int r = parse(expanded, cmds, &n, &background);
         if (r == 0) {
             continue;
         }
@@ -388,6 +586,17 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv)
         if (first[1] == NULL && len(first[0]) == 4u && first[0][0] == 'e' && first[0][1] == 'x' &&
             first[0][2] == 'i' && first[0][3] == 't') {
             break;
+        }
+        /* A name set before a program is for that job alone in Unix; here
+         * it is the shell's, and "export" is a word that may come first. */
+        if (n == 1) {
+            char **words = first;
+            if (words[0] != NULL && word_is(words[0], "export") && words[1] != NULL) {
+                words = &words[1];
+            }
+            if (words[1] == NULL && assign(words[0])) {
+                continue;
+            }
         }
         if (n == 1 && len(first[0]) == 2u && first[0][0] == 'c' && first[0][1] == 'd') {
             const char *dir = (first[1] != NULL) ? first[1] : "/";

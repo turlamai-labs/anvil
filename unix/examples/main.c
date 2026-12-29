@@ -236,8 +236,9 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         if (!k_user_str(execve_path, a0, sizeof(execve_path))) {
             return (uint32_t)-1;
         }
-        /* The same: the arguments (a1) are the new program's argv. */
-        return (uint32_t)k_proc_execve(execve_path, a1);
+        /* The same: the arguments (a1) are the new program's argv, the
+         * environment (a2) its environ. */
+        return (uint32_t)k_proc_execve(execve_path, a1, a2);
     }
     case SYS_REPORT:
         k_printf("[unix  ] user reports %" PRIu32 "\n", a0);
@@ -367,6 +368,10 @@ static void lesson_processes(void)
     k_proc_run(on_disk, &code, &faulted);
     k_proc_reap(on_disk);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)on_disk, code);
+    k_pid with_env = k_proc_spawn(PROGRAM, 18u);
+    k_proc_run(with_env, &code, &faulted);
+    k_proc_reap(with_env);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)with_env, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

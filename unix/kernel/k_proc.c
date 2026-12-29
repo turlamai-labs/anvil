@@ -1300,7 +1300,49 @@ int k_proc_exec(const char *path, uint32_t arg)
     __builtin_unreachable();
 }
 
-int k_proc_execve(const char *path, uint32_t argv)
+/* Copies the strings whose addresses the NULL-ended array at the user
+ * address `from` holds into `out`, at most `max` of them (the rest are
+ * left out, a longer one is cut, as Unix does); returns how many. The
+ * addresses are read out of the old image, which is why this runs before
+ * it is replaced. */
+static uint32_t strings_in(uint32_t from, char out[][K_PROC_ARG_BYTES], uint32_t max)
+{
+    uint32_t n = 0u;
+    if (from == 0u) {
+        return 0u;
+    }
+    for (; n < max; n++) {
+        uint32_t p = 0u;
+        k_user_in((uint8_t *)&p, from + n * 4u, sizeof(p));
+        if (p == 0u) {
+            break;
+        }
+        if (!k_user_str(out[n], p, K_PROC_ARG_BYTES)) {
+            out[n][K_PROC_ARG_BYTES - 1u] = '\0';
+        }
+    }
+    return n;
+}
+
+/* Puts `n` strings on the top of the new stack (downward from *sp), then
+ * the array of their addresses below them, NULL-ended and aligned, and
+ * leaves *sp under the array. Returns the array's address. */
+static uint32_t strings_on_stack(uint32_t *table, uint32_t *sp, char strings[][K_PROC_ARG_BYTES],
+                                 uint32_t n, uint32_t *ptrs)
+{
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t len = (uint32_t)strlen(strings[i]) + 1u;
+        *sp -= len;
+        user_write(table, *sp, strings[i], len);
+        ptrs[i] = *sp;
+    }
+    ptrs[n] = 0u;
+    *sp = (*sp - (n + 1u) * 4u) & ~3u;
+    user_write(table, *sp, ptrs, (n + 1u) * 4u);
+    return *sp;
+}
+
+int k_proc_execve(const char *path, uint32_t argv, uint32_t envp)
 {
     struct k_proc *cur = proc_slot(s_current);
     k_vnode file;
@@ -1308,47 +1350,34 @@ int k_proc_execve(const char *path, uint32_t argv)
         file.kind != K_VNODE_FILE || !is_program(&file)) {
         return -1;
     }
-    /* The arguments come out of the old image before it is gone: the
-     * strings, in the kernel, and their count (an array with more than
-     * K_PROC_ARG_MAX entries is cut there). */
+    /* The arguments and the environment come out of the old image before
+     * it is gone: the strings, in the kernel. */
     static char args[K_PROC_ARG_MAX][K_PROC_ARG_BYTES];
-    uint32_t argc = 0u;
-    for (; argc < K_PROC_ARG_MAX; argc++) {
-        uint32_t p = 0u;
-        k_user_in((uint8_t *)&p, argv + argc * 4u, sizeof(p));
-        if (p == 0u) {
-            break;
-        }
-        if (!k_user_str(args[argc], p, K_PROC_ARG_BYTES)) {
-            args[argc][K_PROC_ARG_BYTES - 1u] = '\0';   /* cut, not refused */
-        }
-    }
+    static char envs[K_PROC_ENV_MAX][K_PROC_ARG_BYTES];
+    static uint32_t argp[K_PROC_ARG_MAX + 1u];
+    static uint32_t envp2[K_PROC_ENV_MAX + 1u];
+    uint32_t argc = strings_in(argv, args, K_PROC_ARG_MAX);
+    uint32_t envc = strings_in(envp, envs, K_PROC_ENV_MAX);
     /* Then the image is replaced as exec does. */
     table_release(cur->space->table);
     uint32_t entry = 0u;
     if (!proc_load(cur, &file, &entry)) {
         hal_panic("k_proc: exec %s: the ELF checked but did not load", path);
     }
-    /* The strings go at the top of the new stack, the array of their
-     * addresses below it (NULL-ended), and sp below that; the program
-     * gets the count in r0 and the array's address in r1, which is what
-     * a C main(argc, argv) reads. */
+    /* The strings go at the top of the new stack, the environment's under
+     * the arguments', and each array of addresses below its strings; sp
+     * ends under both. The program gets the count in r0, the arguments'
+     * array in r1 and the environment's in r2, which is what a C
+     * main(argc, argv, envp) reads. */
     uint32_t *table = cur->space->table;
     uint32_t sp = K_PROC_STACK_TOP;
-    uint32_t ptrs[K_PROC_ARG_MAX + 1u];
-    for (uint32_t i = 0u; i < argc; i++) {
-        uint32_t len = (uint32_t)strlen(args[i]) + 1u;
-        sp -= len;
-        user_write(table, sp, args[i], len);
-        ptrs[i] = sp;
-    }
-    ptrs[argc] = 0u;
-    sp = (sp - (argc + 1u) * 4u) & ~3u;
-    user_write(table, sp, ptrs, (argc + 1u) * 4u);
+    uint32_t envp_va = strings_on_stack(table, &sp, envs, envc, envp2);
+    uint32_t argv_va = strings_on_stack(table, &sp, args, argc, argp);
     cur->name = file.name;
     sig_exec(cur);
     cur->arg = argc;
-    ctx_start(&cur->ctx, entry, argc, sp, sp);
+    ctx_start(&cur->ctx, entry, argc, argv_va, sp);
+    cur->ctx.r2 = envp_va;
     k_printf("[unix  ] proc %" PRIu32 " (%s): exec %" PRIu32 " bytes from %s with %" PRIu32 " arguments\n",
              (uint32_t)s_current, cur->name, file.size, path, argc);
     hal_user_resume(HAL_USER_SUSPENDED, 0);

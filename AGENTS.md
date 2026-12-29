@@ -27,7 +27,7 @@ to teach one mechanism in the smallest code that runs on real hardware.
 - `unix/` — Bellows: `kernel/` (threads, ELF loader, processes and
   scheduler, pages, files, block devices, the virtio-blk driver and the
   disk file system), `compat/posix`, `examples/` (the lesson program, `sh`, `echo`, `cat`,
-  `ls`), `boards/virt`, `docs/`.
+  `ls`, `env`), `boards/virt`, `docs/`.
 - `tools/build.rkt` — the only build entry point: build, run, test, check,
   dist (a source bundle of one track: `dist rtos --version X`).
 - `docs/` — the shared manual chapter (`common.scrbl`, `hal.scrbl`),

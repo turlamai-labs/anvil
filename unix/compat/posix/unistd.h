@@ -109,12 +109,48 @@ static inline pid_t waitpid(pid_t pid, int *status, unsigned options)
     return (pid_t)code == -1 ? -1 : pid;
 }
 
-/* execv: replaces the program with the file at `path`, which starts
- * with argv (a NULL-ended array of strings): main(argc, argv) gets the
- * count and the array. Returns only on failure, with -1. */
+/* The environment: the strings "NAME=value" the program started with,
+ * a NULL-ended array (set by user_main from r2: there is no C runtime
+ * here to do it). A child of fork shares it with its parent's memory;
+ * exec passes what it is given, not this array, unless told to. Defined
+ * weakly here, so that a program made of more than one file still has
+ * one environ. */
+char **environ __attribute__((weak));
+
+/* getenv: the value of `name` in the environment (after its '='), NULL
+ * when it is not there. */
+static inline char *getenv(const char *name)
+{
+    if (environ == NULL) {
+        return NULL;
+    }
+    for (char **e = environ; *e != NULL; e++) {
+        const char *p = name;
+        const char *q = *e;
+        while (*p != '\0' && *p == *q) {
+            p++;
+            q++;
+        }
+        if (*p == '\0' && *q == '=') {
+            return (char *)q + 1;
+        }
+    }
+    return NULL;
+}
+
+/* execve: replaces the program with the file at `path`, which starts
+ * with argv (a NULL-ended array of strings) and envp (another, the
+ * environment): user_main(argc, argv, envp) gets them. Returns only on
+ * failure, with -1. */
+static inline int execve(const char *path, char *const argv[], char *const envp[])
+{
+    return (int)hal_user_syscall(K_SYS_EXECVE, (uint32_t)path, (uint32_t)argv, (uint32_t)envp);
+}
+
+/* execv: execve with the program's own environment. */
 static inline int execv(const char *path, char *const argv[])
 {
-    return (int)hal_user_syscall(K_SYS_EXECVE, (uint32_t)path, (uint32_t)argv, 0u);
+    return execve(path, argv, environ);
 }
 
 /* sbrk: moves the program's break by `increment` bytes and returns where
