@@ -48,6 +48,11 @@ void k_proc_tick(void);
 /* Ticks since the kernel's first tick. */
 uint32_t k_proc_ticks(void);
 
+/* Tickless idle: how many times the tick was stopped because nothing ran
+ * (`*stops`) and how many ticks passed that way (`*ticks`); the rest of
+ * the time the tick ran and woke the kernel every period. */
+void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
+
 /* System call numbers of this file, for the kernel's side of the trap
  * (k_proc_syscall) and for the programs (unix/examples). HAL_SYS_EXIT
  * (hal/user.h) stays the HAL's. */

@@ -18,7 +18,7 @@ track holds its own kernel, compatibility layers, examples, board files
 and manual. The repository carries the name of the first system; "Anvil"
 alone means the RTOS, "Anvil and Bellows" the pair.
 
-**Status: Anvil milestone M6 complete, Bellows milestone M9 complete.**
+**Status: Anvil milestone M6 complete, Bellows milestone M10 complete.**
 Both tracks build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
 No board is qualified yet; the first targets are STM32F4 (Anvil) and
 i.MX6ULL (Bellows).
@@ -119,6 +119,7 @@ and `racket tools/build.rkt build <track>` works there unchanged.
 | rtos compat | `rtos/compat/autosar`: declared tasks, events, resources, alarms, spinlocks, interrupt control, hooks, X-macro configuration | No schedule tables, no multiple activations, no per-switch hooks |
 | unix boot | QEMU virt, PL011 console, generic counter as time base | Programs run as processes (M6), not linked into the image |
 | unix interrupts | GICv2 distributor and CPU interface, generic timer tick, software-generated interrupts, handler registration | Handlers do not nest; no threads to wake yet |
+| unix power | Tickless idle: generic-timer one-shot until the earliest wake, ticks counted from the counter on wake, the latched one-shot interrupt acknowledged without a tick | Sleep instruction only; no wait-for-event or clock gating before H1 |
 | unix memory | Kernel in the high half (TTBR1), bootstrap table in `startup.S`, 1 MB sections, RAM and device attributes, aborts report the fault address (ADR 0004); user tables map 4 KB pages through level-2 tables from a HAL pool (`HAL_MMU_L2_TABLES`) | No huge pages, no ASIDs (a switch is a TLB flush) |
 | unix user mode | A program in the low half with its own TTBR0 table and unprivileged CPU mode, `svc` system calls in and out, a user fault stops the program and the kernel continues | No copy-on-write (M8) |
 | unix ELF | Programs are ELF files built apart from the kernel (`unix/boards/virt/user.ld`); `k_elf_load` parses, the kernel maps the segment page by page (`k_page`) and copies | No dynamic linking |

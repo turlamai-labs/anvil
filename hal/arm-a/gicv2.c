@@ -19,6 +19,7 @@
 #define GICD_ISPENDR 0x200u
 #define GICD_IPRIORITYR 0x400u
 #define GICD_ITARGETSR 0x800u
+#define GICD_ICFGR 0xC00u
 #define GICD_SGIR 0xF00u
 
 /* CPU interface registers. */
@@ -89,6 +90,21 @@ void hal_gic_attach(unsigned irq, void (*handler)(void))
     s_handlers[irq] = handler;
     /* Set-enable registers: one bit per line, 32 lines per register. */
     wr(s_dist, GICD_ISENABLER + (irq / 32u) * 4u, 1u << (irq % 32u));
+}
+
+void hal_gic_set_edge(unsigned irq)
+{
+    if (irq >= HAL_GIC_MAX_IRQ) {
+        hal_panic("hal_gic_set_edge: INTID %u out of range", irq);
+    }
+    /* Configuration registers: two bits per line, 16 lines per register;
+     * the second bit is 1 for edge-triggered. The distributor latches
+     * an edge, so the interrupt stays pending until acknowledged even
+     * if the device drops its line first. */
+    uintptr_t addr = GICD_ICFGR + (irq / 16u) * 4u;
+    uint32_t v = rd(s_dist, addr);
+    v |= 2u << ((irq % 16u) * 2u);
+    wr(s_dist, addr, v);
 }
 
 void hal_gic_pend(unsigned irq)

@@ -162,5 +162,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   translation. M4: user mode. M5: kernel threads. M6: loading an ELF,
   processes. M7: files. M8: scheduling, directories, copy on write, a
   RAM file system, the POSIX layer, 4 KB pages. M9: blocking pipes, a
-  shell, @tt{sbrk}, @tt{select}.}
+  shell, @tt{sbrk}, @tt{select}. M10: tickless idle, the tick stopped on
+  the generic timer while every process sleeps.}
 ]

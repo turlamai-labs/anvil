@@ -36,6 +36,7 @@
  *   dir /bin:                        (written by the program itself)
  *   motd: hello from a file
  *   [unix  ] threads: all exited, back in kmain
+ *   [unix  ] idle: N sleeps, T ticks with the tick stopped
  */
 
 #include <inttypes.h>
@@ -344,6 +345,11 @@ static void lesson_threads(void)
     k_printf("[unix  ] threads: %u created, starting\n", k_thread_count());
     k_thread_start();
     k_printf("[unix  ] threads: all exited, back in kmain\n");
+    uint32_t stops = 0;
+    uint32_t slept = 0;
+    k_proc_idle_stats(&stops, &slept);
+    k_printf("[unix  ] idle: %" PRIu32 " sleeps, %" PRIu32 " ticks with the tick stopped\n",
+             stops, slept);
 }
 
 void kmain(void)

@@ -14,7 +14,7 @@
 就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。仓库用的是第一个
 系统的名字：单说「Anvil」指 RTOS，「Anvil 和 Bellows」指两者。
 
-**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M9 完成。** 两条线均以
+**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M10 完成。** 两条线均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
 首批目标是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。
 
@@ -107,6 +107,7 @@ racket tools/build.rkt dist unix --version 0.1.0
 | rtos compat | `rtos/compat/autosar`：声明式任务、事件、资源、闹钟、自旋锁、中断控制、钩子，X-macro 配置 | 无调度表、无多重激活、无任务切换钩子 |
 | unix 启动 | QEMU virt，PL011 控制台，通用计数器作时基 | 程序以进程运行（M6），不再链接进镜像 |
 | unix 中断 | GICv2 distributor 与 CPU interface、通用定时器 tick、软件触发中断、handler 注册 | handler 不嵌套；尚无线程可唤醒 |
+| unix 功耗 | tickless 空闲：通用定时器单次定时到最早的唤醒点，唤醒时从计数器补计 tick，锁存的单次中断由 handler 确认而不计 tick | H1 之前只有 WFI 指令，无 WFE 和时钟门控 |
 | unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004）；用户页表通过 HAL 池里的二级页表映射 4 KB 页（`HAL_MMU_L2_TABLES`） | 无大页、无 ASID（切进程即刷 TLB） |
 | unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无写时复制（M8） |
 | unix ELF | 程序是独立于内核构建的 ELF 文件（`unix/boards/virt/user.ld`）；`k_elf_load` 解析，内核逐页映射并拷入（`k_page`） | 无动态链接 |

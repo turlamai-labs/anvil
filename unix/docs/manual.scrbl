@@ -572,8 +572,75 @@ candidate.
 
 @margin-note{The RTOS profile has had a priority pre-emptive scheduler
 since milestone 1; the unix profile now has round-robin with time
-slices, the way a time-sharing system does. Priorities, sleep and
-timers that wake processes are not here yet: docs/ROADMAP.md.}
+slices, the way a time-sharing system does. Priorities and timers that
+wake processes are not here yet: docs/ROADMAP.md.}
+
+@section[#:tag "guide-unix-tickless"]{Bellows: sleeping without a tick}
+
+Every process asleep is a processor that wakes ten times a second for
+nothing: the tick runs, @racket[k_proc_tick] finds no slice to count and
+no sleeper whose time has come, and the idle loop executes the sleep
+instruction again. The RTOS track stopped that in @secref["guide-rtos-m5"]
+through a HAL protocol, @racket[hal_tick_sleep] and
+@racket[hal_tick_wake]; this chapter is the same protocol on the other
+port, which is the point of writing it once in @filepath{hal/hal.h}.
+
+The pieces, from the bottom up:
+
+@itemize[
+ @item{@filepath{hal/arm-a/gtimer.c}: the one-shot. The generic timer's
+  comparator is loaded once for the whole sleep, @tt{CNTFRQ / hz}
+  counter increments per tick, and the periodic tick is simply not
+  restarted until the sleep ends. The value register is 32 bits, so one
+  sleep covers at most @tt{2^31 / increments-per-tick} ticks (about 5
+  minutes at 62.5 MHz and 10 Hz); the idle loop asks again after that.
+  On wake the counter says how many ticks passed, and the fraction of a
+  tick that remains becomes the first, shorter period of the restarted
+  tick, so the phase of the tick is kept.}
+ @item{@filepath{hal/arm-a/arm-a.c}, the timer handler. The sleep is
+  taken with interrupts masked, so when the one-shot fires nobody takes
+  its interrupt: @racket[hal_tick_wake] sees the timer's condition met,
+  counts the loaded ticks itself and leaves the interrupt for later.
+  The controller is told the line is edge-triggered
+  (@racket[hal_gic_set_edge]) so that interrupt is latched, and the
+  handler acknowledges it through @racket[arm_a_timer_take_oneshot]
+  without counting a tick. Without that handshake the sleep would be
+  counted twice, once by the counter and once by the interrupt.}
+ @item{@filepath{unix/kernel/k_proc.c}, the idle loop. When no process
+  is @tt{RUNNING} and some process sleeps until a tick, the loop masks
+  interrupts, finds the earliest @tt{wake_tick}, has the HAL stop the
+  tick and sleeps until it; on wake it adds the ticks that passed, wakes
+  every sleeper whose time has come and lets interrupts in again. A
+  process blocked on something that is not a time (a pipe, a lock)
+  keeps the loop from stopping anything, because nothing would wake it
+  but an interrupt. @racket[k_proc_idle_stats] reports how many sleeps
+  were taken and how many ticks passed that way.}
+ @item{@filepath{unix/examples/main.c}: the measurement. The lesson's
+  programs sleep twice for one second each; the last line of the run,
+  @tt{idle: 2 sleeps, 20 ticks with the tick stopped}, says that those
+  twenty ticks passed without one tick interrupt.}
+]
+
+The two ports differ in one thing a reader should notice. On Cortex-M
+the pending-state register says whether a tick became pending between
+masking interrupts and stopping the tick; on Cortex-A the equivalent is
+the timer's own status bit, read before the timer is disabled, since a
+disabled timer reports no condition. Both end with the same answer:
+@racket[hal_tick_sleep] returns @racketid{#f} and the tick runs on, so a
+tick is never lost, only repeated.
+
+@itemize[
+ @item{@bold{What a reader should take away.} The protocol is the same
+  on both ports and the hardware is not: a 24-bit SysTick reload, a
+  32-bit generic timer value, a pending bit here, a latched edge there.
+  That is what a HAL boundary is for. The scheduler's part, the earliest
+  deadline, is written once per kernel because the two kernels keep
+  their time differently.}
+ @item{@bold{What is left for a board.} The sleep instruction is all the
+  virtual machine has; a real Cortex-A has wait-for-interrupt and
+  wait-for-event modes and clock gating, which belong in
+  @racket[hal_board_sleep] for that board.}
+]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
@@ -1113,6 +1180,11 @@ interrupt: counts the running process's slice and the ticks since boot,
 and makes a process whose @tt{sleep} is over RUNNING.}
 @defproc[(k_proc_ticks) uint32?]{Ticks since the kernel's first tick;
 what @racket[K_SYS_TICKS] returns.}
+@defproc[(k_proc_idle_stats [stops (and/c box? (box/c exact-nonnegative-integer?))]
+[ticks (and/c box? (box/c exact-nonnegative-integer?))]) void?]{Tickless
+idle: stores into @racket[stops] how many times the idle loop stopped the
+tick because nothing ran, and into @racket[ticks] how many ticks passed
+that way (@secref["guide-unix-tickless"]).}
 
 @defproc[(k_proc_current) pid?]{The running process; 0 outside
 @racket[k_proc_run].}
