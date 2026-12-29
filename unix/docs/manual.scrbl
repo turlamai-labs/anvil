@@ -950,6 +950,99 @@ exited with 0.
   given job.}
 ]
 
+@section[#:tag "guide-unix-stat"]{Bellows: @tt{ls}, @tt{stat} and a heap}
+
+Two things every Unix program takes for granted were missing after the
+shell: a way to ask what a path names without opening it, and a way to
+allocate memory. Milestone 14 adds both, and a program that uses them,
+@filepath{unix/examples/ls.c}, the first program in @tt{/bin} that is
+not a lesson.
+
+@bold{What a path names.} @racket[k_file_stat] resolves the path once
+(@racket[k_vfs_lookup]) and gives the vnode's kind and, for a file, its
+size; @racket[K_SYS_STAT] copies the two words into the program
+(@racket[k_user_out], so a page shared with a forked copy is copied
+first). The POSIX @racket[stat] fills a @racket[struct stat] with
+@racket[st_mode] and @racket[st_size] alone. The kinds are the kernel's
+numbers, not Unix's (@racket[S_IFCHR] 1, @racket[S_IFREG] 2,
+@racket[S_IFDIR] 3, the @racket[k_vnode_kind] values): a program
+compares @racket[st_mode] with one of them, and that is all it can do
+with it. There is no owner, no times and no permissions, because
+nothing in Bellows has them; a buffer of zeros would say more than is
+true.
+
+@bold{Listing a directory the POSIX way.} The file layer already
+answers a read on a directory with one name at a time
+(@secref["guide-unix-dir"]); @filepath{unix/compat/posix/dirent.h}
+puts the POSIX shape on it: @racket[opendir] opens the path, checks
+with @racket[stat] that it is a directory and keeps the descriptor in
+a @racket[DIR]; @racket[readdir] is one read into the record's
+@racket[d_name] and returns the record, or NULL at the end;
+@racket[closedir] closes the descriptor and frees the record. A
+@racket[DIR] record is static (there are @racket[DIRS_MAX] 2 of them),
+which is the price of a layer made of headers: it has no heap to
+allocate from until this milestone gives the program one.
+
+@bold{A heap over @tt{sbrk}.} @filepath{unix/compat/posix/stdlib.h} is
+@racket[malloc], @racket[free], @racket[calloc] and @racket[realloc]
+on the pages @racket[sbrk] maps (@secref["guide-unix-shell"]). Every
+block, free or in use, starts with a header of two words: its size in
+bytes (the header included, a multiple of 8, so the byte after it is
+as aligned as the one before) and, while it is free, the next free
+block. The free list is not sorted: @racket[free] puts the block at
+its head, so the block freed last is the one given next, which is what
+the lesson checks. @racket[malloc] takes the first block that fits,
+splits it when the rest could hold a block of its own, and only when
+nothing fits asks @racket[sbrk] for what was asked, rounded up to a
+page. @racket[realloc] allocates, copies what fits and frees the old
+block; @racket[calloc] zeroes.
+
+@bold{ls.} The program takes a directory (the working directory
+without an argument), lists it one name at a time and asks @tt{stat}
+for the path made of the directory and the name: a directory prints
+with @tt{/} after it, a file with its size, a device with the name
+alone. The order is the file system's, as the first @tt{ls} programs
+sorted nothing; a sorted @tt{ls} needs the heap this milestone adds
+and a place to keep the names.
+
+The fourteenth program (@filepath{unix/examples/user_hello.c}) checks
+it with one bit per fact: @tt{/bin/echo} is a file with bytes (1),
+@tt{/} is a directory (2), @tt{/dev/console} is a device (4), a path
+that is not there is -1 and writes nothing (8), a directory made and
+listed has the one file put in it (16), a block freed is the one
+@racket[malloc] gives next (32), @racket[calloc] gives zeros (64),
+@racket[realloc] keeps the bytes (128), @tt{ls} through a pipe names the
+file with its size (256), and the heap grew to hold it all (512):
+
+@verbatim{
+[stat] a file, a directory, a device, a listing, a heap
+[unix  ] user reports 1023
+[unix  ] kmain: process 1 gone with code 14
+}
+
+The first run of the lesson found a trap of the lesson program itself:
+it is spawned with no descriptors 0, 1 and 2, so the first file it
+opens is 0 and a pipe it makes may be on 1 and 2. The child that
+@racket[exec]s @tt{ls} with the pipe's write end on descriptor 1
+closed the read end after the @racket[dup2], and when the read end was
+on 1 that closed the write end just put there. The child now closes
+each end only when it is not 1, which is what a shell should do too
+(@secref["guide-unix-shell2"]).
+
+@itemize[
+ @item{@bold{What a reader should take away.} @tt{stat} is a lookup
+  without an open: the file system answers the same walk, and the
+  kernel copies the answer. A heap is a program's own bookkeeping over
+  the one call the kernel makes about memory, @tt{sbrk}: the kernel
+  never sees a block.}
+ @item{@bold{What is not here yet.} No @racket{st_ino}, owner, times or
+ permissions; @tt{ls} prints no long form and sorts nothing; two free
+ blocks next to each other are not merged and the heap never shrinks;
+  a @racket[DIR] record is one of two static records; a program of
+  several source files would see a different free list and a different
+  set of @racket[DIR] records in each (the headers keep state).}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1298,10 +1391,11 @@ the second @tt{select}, finding nothing, blocks until the child's write
 wakes it and names the first alone. The report packs the facts, 191117,
 and the parent exits with 10.
 
-@margin-note{Not here: @tt{sbrk} only grows and shrinks the end, there
-is no @tt{malloc}; @tt{select} has no timeout and no write sets (the
-hooks are there for both); @tt{execve} has no environment, and a fault
-on a bad @racket{argv} is the program's. The shell of this section is
+@margin-note{Not here: @tt{sbrk} only grows and shrinks the end (the
+heap over it is the program's own, milestone 14); @tt{select} has no
+timeout and no write sets (the hooks are there for both); @tt{execve}
+has no environment, and a fault on a bad @racket{argv} is the
+program's. The shell of this section is
 the one of milestone 9; quotes, redirection, pipes between programs
 and background jobs are milestone 13 (@secref["guide-unix-shell2"]).}
 
@@ -1638,6 +1732,10 @@ bad descriptor or a read-only file system. On a file the description's
 position moves by what was written; a stream has no position.}
 @defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
 the descriptor, the description when that was its last one.}
+@defproc[(k_file_stat [path string?] [cwd (or/c string? #f)] [kind (box/c exact-nonnegative-integer?)] [size (box/c exact-nonnegative-integer?)]) exact-integer?]{Resolves
+the path once and writes the vnode's kind and a file's size (0 for
+anything else) to @racket[kind] and @racket[size]; 0, or -1 when the
+path does not resolve (@secref["guide-unix-stat"]).}
 @defproc[(k_file_open_vnode [pid pid?] [vnode k_vnode?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
 a vnode the kernel holds (a pipe's end) under the flags; -1 when no
 descriptor or description is free.}
@@ -1743,6 +1841,27 @@ when a component before it is not a directory or the entry is there
 @racket[chdir] (the working directory; -1 for a path that is not a
 directory), @racket[unlink] (a file; -1 while a process has it open)
 and @racket[rmdir] (a directory that is empty).}
+@defproc[(stat [path string?] [st stat?]) exact-integer?]{@tt{sys/stat.h};
+fills @racket[st.st_mode] (@racket[S_IFCHR] 1, @racket[S_IFREG] 2,
+@racket[S_IFDIR] 3: the kernel's kinds) and @racket[st.st_size] (a
+file's bytes, 0 otherwise); 0, or -1 when the path does not resolve,
+and @racket[st] is then not written (@secref["guide-unix-stat"]).}
+@defproc[(opendir [path string?]) (or/c false/c dir?)]{@tt{dirent.h};
+opens the directory at @racket[path] (relative to the working
+directory) and keeps its descriptor in one of @racket[DIRS_MAX] 2 static
+@racket[DIR] records; NULL when the path is not a directory, cannot be
+opened, or both records are in use.}
+@defproc[(readdir [dir dir?]) (or/c false/c dirent?)]{The next entry,
+its name in @racket[d_name] (at most @racket[NAME_MAX] 15 characters);
+NULL at the end of the directory.}
+@defproc[(closedir [dir dir?]) exact-integer?]{Closes the descriptor
+and frees the record; -1 for a record already closed.}
+@defproc[(malloc [n exact-nonnegative-integer?]) (or/c false/c bytes?)]{@tt{stdlib.h};
+a block of @racket[n] bytes on the heap the program keeps over
+@racket[sbrk] (every block has an 8-byte header; a freed block is used
+before the heap grows); NULL when no page is left. The same file has
+@racket[free] (nothing for NULL), @racket[calloc] (zeroed) and
+@racket[realloc] (copies what fits, frees the old block).}
 
 @subsection{User memory: @filepath{unix/kernel/k_user.h}}
 

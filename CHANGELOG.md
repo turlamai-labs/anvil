@@ -7,6 +7,16 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 14: `ls`, `stat` and a heap. `stat` (`K_SYS_STAT`)
+  answers a lookup's kind (a device, a file or a directory; the kernel's
+  numbers in `sys/stat.h`) and a file's size; `opendir`, `readdir` and
+  `closedir` (`dirent.h`) list a directory through the file layer's one
+  name per read; `/bin/ls` lists a directory with `/` after a directory
+  and the size after a file; `malloc`, `free`, `calloc` and `realloc`
+  (`stdlib.h`) keep a free list of 8-byte-header blocks over `sbrk` and
+  grow the heap by a page only when nothing fits. The fourteenth
+  lesson; guide chapter.
+
 - Bellows milestone 13: a shell with pipes, redirection, `cd` and
   background jobs. `sh` cuts a line into words and operators (quotes
   keep blanks, a backslash takes the next character), runs a job of up

@@ -108,3 +108,8 @@ void k_file_exit(k_pid pid);
 int k_file_mkdir(const char *path, const char *cwd);
 int k_file_chdir(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u]);
 int k_file_unlink(const char *path, const char *cwd, bool directory);
+
+/* What a path names: *kind is the vnode's kind (k_vfs.h: a device, a
+ * file or a directory) and *size a file's bytes (0 for anything else).
+ * 0, or -1 when the path does not resolve. */
+int k_file_stat(const char *path, const char *cwd, uint32_t *kind, uint32_t *size);

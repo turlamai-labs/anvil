@@ -39,6 +39,8 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <dirent.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -65,6 +67,7 @@ static const char g_sig_usr1[] = "[signal] SIGUSR1 handler ran as raise returned
 static const char g_sig_none[] = "[signal] no handler ran\n";
 static const char g_dirs[] = "[dirs] made, entered, cleaned and removed\n";
 static const char g_shell[] = "[shell] cd, a file, a pipeline and a background job\n";
+static const char g_stat[] = "[stat] a file, a directory, a device, a listing, a heap\n";
 
 /* The first place `needle` (without its terminator) is in the `n` bytes
  * of `hay`, or NULL. */
@@ -547,8 +550,6 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
             total = 0;
         }
         out[total] = '\0';
-        (void)write(con, out, (unsigned)total);
-        (void)write(con, "\n", 1u);
         uint32_t r = 0u;
         if (find_in(out, total, "hello  world\n") != NULL) {
             r += 1u;
@@ -584,6 +585,143 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(con);
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 13u, 0u, 0u);
+    }
+
+    /* Lesson 14: stat, a directory listing, the heap and ls. The report
+     * has one bit per fact: /bin/echo is a file with bytes (1), "/" is a
+     * directory (2), /dev/console is a device (4), a path that is not
+     * there is -1 (8), a directory made and listed has the one file put
+     * in it (16), a freed block is the one malloc gives next (32),
+     * calloc gives zeros (64), realloc keeps the bytes (128), ls through
+     * a pipe names the file with its size (256), and the heap grew to
+     * hold it all (512). */
+    if (arg == 14u) {
+        int con = open(g_console, O_WRONLY);
+        static struct stat st;
+        static const char echo_path[] = "/bin/echo";
+        static const char root_path[] = "/";
+        static const char no_path[] = "/no/such";
+        static const char dir_path[] = "/tmp/l14";
+        static const char file_path[] = "/tmp/l14/f.txt";
+        uint32_t r = 0u;
+        if (stat(echo_path, &st) == 0 && st.st_mode == S_IFREG && st.st_size > 0u) {
+            r += 1u;
+        }
+        if (stat(root_path, &st) == 0 && st.st_mode == S_IFDIR) {
+            r += 2u;
+        }
+        if (stat(g_console, &st) == 0 && st.st_mode == S_IFCHR) {
+            r += 4u;
+        }
+        st.st_mode = 0u;
+        if (stat(no_path, &st) == -1 && st.st_mode == 0u) {
+            r += 8u;
+        }
+        /* A directory of the program's own, one file in it, listed by
+         * name: one entry, and it is the file. */
+        if (mkdir(dir_path) == 0) {
+            int fd = open(file_path, O_WRONLY | O_CREAT | O_TRUNC);
+            (void)write(fd, g_pipe_text, 4u);
+            (void)write(fd, "!", 1u);
+            close(fd);
+            unsigned entries = 0u;
+            unsigned named = 0u;
+            DIR *dir = opendir(dir_path);
+            struct dirent *entry;
+            while (dir != NULL && (entry = readdir(dir)) != NULL) {
+                entries++;
+                if (find_in(entry->d_name, (int)sizeof(entry->d_name), "f.txt") != NULL) {
+                    named++;
+                }
+            }
+            closedir(dir);
+            if (entries == 1u && named == 1u && stat(file_path, &st) == 0 && st.st_size == 5u) {
+                r += 16u;
+            }
+        }
+        /* The heap: a block freed is the one given next, calloc gives
+         * zeros, realloc keeps what was there, and the heap grew. */
+        void *brk_before = sbrk(0);
+        char *a = malloc(20u);
+        if (a != NULL) {
+            for (unsigned i = 0u; i < 20u; i++) {
+                a[i] = (char)('a' + i);
+            }
+        }
+        free(a);
+        char *b = malloc(20u);
+        if (a != NULL && b == a) {
+            r += 32u;
+        }
+        char *c = calloc(8u, 4u);
+        unsigned zeros = 0u;
+        if (c != NULL) {
+            for (unsigned i = 0u; i < 32u; i++) {
+                zeros += c[i] == 0 ? 1u : 0u;
+            }
+            if (zeros == 32u) {
+                r += 64u;
+            }
+        }
+        char *d = realloc(b, 200u);
+        unsigned kept = 0u;
+        if (d != NULL) {
+            for (unsigned i = 0u; i < 20u; i++) {
+                kept += d[i] == (char)('a' + i) ? 1u : 0u;
+            }
+            if (kept == 20u) {
+                r += 128u;
+            }
+        }
+        free(c);
+        free(d);
+        /* ls on the directory, its output on a pipe. */
+        static const char ls_path[] = "/bin/ls";
+        static char ls_name[] = "ls";
+        static char out[64];
+        int out_pipe[2];
+        pipe(out_pipe);
+        pid_t ls = fork();
+        if (ls == 0) {
+            char *ls_args[3];
+            ls_args[0] = ls_name;
+            ls_args[1] = (char *)dir_path;
+            ls_args[2] = NULL;
+            /* The pipe's write end on 1. The read end is closed first and
+             * the write end after, each only when it is not 1 already: a
+             * descriptor number is not fixed here (the lesson program
+             * has no 0, 1 and 2 to begin with, so the pipe may be on 1). */
+            if (out_pipe[0] != 1) {
+                close(out_pipe[0]);
+            }
+            if (out_pipe[1] != 1) {
+                dup2(out_pipe[1], 1);
+                close(out_pipe[1]);
+            }
+            execv(ls_path, ls_args);
+            _exit(127);
+        }
+        close(out_pipe[1]);
+        int status = 1;
+        waitpid(ls, &status, 0u);
+        int total = read(out_pipe[0], out, sizeof(out) - 1u);
+        close(out_pipe[0]);
+        if (total < 0) {
+            total = 0;
+        }
+        out[total] = '\0';
+        if (status == 0 && find_in(out, total, "f.txt 5\n") != NULL) {
+            r += 256u;
+        }
+        if (sbrk(0) != brk_before) {
+            r += 512u;
+        }
+        unlink(file_path);
+        rmdir(dir_path);
+        write(con, g_stat, sizeof(g_stat) - 1u);
+        close(con);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 14u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

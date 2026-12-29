@@ -155,6 +155,11 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
 #define K_SYS_CHDIR 40u
 #define K_SYS_UNLINK 41u
 #define K_SYS_RMDIR 42u
+/* stat: a0 a path, a1 the address of two words in the program, the kind
+ * of the entry (k_vfs.h: 1 a device, 2 a file, 3 a directory) and a
+ * file's size (0 otherwise). Returns 0, or -1 when the path does not
+ * resolve (the two words are then not written). */
+#define K_SYS_STAT 43u
 
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */
