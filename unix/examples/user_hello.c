@@ -38,6 +38,7 @@
 #include <unix/kernel/k_proc.h>
 
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <dirent.h>
 #include <stdlib.h>
@@ -118,6 +119,44 @@ static void *thread_body(void *arg)
 {
     (void)arg;
     g_thread_hits = g_thread_hits + 1u;
+    return NULL;
+}
+
+/* Lesson 21's threads: two add to one counter with a yield between the
+ * read and the write, so a lost update shows without the mutex and
+ * cannot with it; a consumer waits on a condition for a producer. */
+static volatile uint32_t g_count;
+static volatile uint32_t g_ready;
+static volatile uint32_t g_data;
+static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+
+static void *thread_add(void *arg)
+{
+    for (unsigned i = 0u; i < 50u; i++) {
+        if (arg != NULL) {
+            (void)pthread_mutex_lock(&g_mutex);
+        }
+        uint32_t v = g_count;
+        (void)sched_yield();
+        g_count = v + 1u;
+        if (arg != NULL) {
+            (void)pthread_mutex_unlock(&g_mutex);
+        }
+    }
+    return NULL;
+}
+
+static void *thread_consumer(void *arg)
+{
+    (void)arg;
+    (void)pthread_mutex_lock(&g_mutex);
+    while (g_ready == 0u) {
+        (void)pthread_cond_wait(&g_cond, &g_mutex);
+    }
+    g_data = g_data + 1u;
+    g_ready = 0u;
+    (void)pthread_mutex_unlock(&g_mutex);
     return NULL;
 }
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
@@ -1246,6 +1285,57 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         }
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 20u, 0u, 0u);
+    }
+
+    /* Lesson 21: mutual exclusion and waiting between threads, built in
+     * the program over the kernel's one word-compare-and-sleep (the
+     * futex). Two threads add 50 each to a counter with a yield between
+     * the read and the write: without the mutex updates are lost, with
+     * it the count is 100. A consumer thread waits on a condition
+     * variable until the producer (this process) sets the data and
+     * signals; the mutex and the condition are words in this process's
+     * memory, so the kernel keeps no object for them. A futex wait on a
+     * word that does not hold the expected value answers -1 at once,
+     * and a wake with no waiter wakes nobody. One bit per check, 31
+     * when all pass. */
+    if (arg == 21u) {
+        pthread_t t1 = 0, t2 = 0;
+        uint32_t r = 0u;
+        (void)pthread_create(&t1, thread_add, NULL);
+        (void)pthread_create(&t2, thread_add, NULL);
+        (void)pthread_join(t1, NULL);
+        (void)pthread_join(t2, NULL);
+        if (g_count < 100u) {
+            r += 1u;   /* the lost updates: fewer than 100 adds landed */
+        }
+        g_count = 0u;
+        (void)pthread_create(&t1, thread_add, (void *)1);
+        (void)pthread_create(&t2, thread_add, (void *)1);
+        (void)pthread_join(t1, NULL);
+        (void)pthread_join(t2, NULL);
+        if (g_count == 100u) {
+            r += 2u;
+        }
+        (void)pthread_create(&t1, thread_consumer, NULL);
+        (void)sched_yield();
+        (void)pthread_mutex_lock(&g_mutex);
+        g_data = 77u;
+        g_ready = 1u;
+        (void)pthread_cond_signal(&g_cond);
+        (void)pthread_mutex_unlock(&g_mutex);
+        (void)pthread_join(t1, NULL);
+        if (g_data == 78u && g_ready == 0u) {
+            r += 4u;
+        }
+        volatile uint32_t word = 0u;
+        if (futex_wait(&word, 123u) == -1) {
+            r += 8u;   /* the word is not what the caller saw: no sleep */
+        }
+        if (futex_wake(&word, 1) == 0) {
+            r += 16u;  /* nobody waits there */
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 21u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

@@ -7,6 +7,15 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 21: the futex. `K_SYS_FUTEX_WAIT` compares a word
+  of the program's memory with a value and sleeps the caller unless
+  they differ; `K_SYS_FUTEX_WAKE` wakes up to n waiters on that address
+  in the caller's address space. Mutexes and condition variables are
+  built in `pthread.h` over it (`pthread_mutex_lock` and friends,
+  `pthread_cond_wait`, `pthread_cond_signal`, `pthread_cond_broadcast`,
+  `futex_wait`, `futex_wake`); `sched.h` has `sched_yield`. The
+  twenty-first lesson; guide chapter.
+
 - Bellows milestone 20: a file in memory. `mmap` of a descriptor
   (`K_SYS_MMAPFILE`) keeps a record of the mapping in the address
   space (a copy of the vnode, the range, the offset, shared or private;

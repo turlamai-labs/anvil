@@ -66,6 +66,8 @@ struct k_proc {
     uint32_t wait_status; /* waitpid: the user address to write the code to, 0 none */
     uint32_t wake_tick;   /* 0: not asleep; else the tick sleep ends at */
     bool restart;         /* blocked in a call (k_proc_block): run the call again when woken */
+    uint32_t futex_va;    /* blocked in futex wait: the user address it waits on (0 otherwise) */
+    bool futex_woken;     /* a futex wake chose it: the restarted wait answers 0 at once */
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
@@ -370,6 +372,8 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->waiting = K_PID_NONE;
     p->wake_tick = 0u;
     p->restart = false;
+    p->futex_va = 0u;
+    p->futex_woken = false;
     p->wait_status = 0u;
     p->thread_stack = 0u;
     strcpy(p->cwd, "/");
@@ -762,6 +766,8 @@ void k_proc_block(void)
     }
     cur->waiting = K_PID_NONE;
     cur->wake_tick = 0u;
+    /* futex_va stays as the caller set it (the futex wait handler) or 0:
+     * k_proc_wake clears it, and every other caller blocks on a pipe. */
     cur->restart = true;
     cur->state = K_PROC_BLOCKED;
     suspend_current();
@@ -779,6 +785,7 @@ void k_proc_wake(k_pid pid)
     struct k_proc *p = proc_slot(pid);
     if (p && p->state == K_PROC_BLOCKED && p->restart) {
         p->restart = false;
+        p->futex_va = 0u;
         /* The saved pc is after the trap instruction: back it up, and
          * the resumed program makes the call again. */
         hal_user_ctx_restart(&p->ctx);
@@ -1320,6 +1327,50 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
     case K_SYS_MUNMAP:
         *result = (uint32_t)space_unmap(cur->space, a0, a1);
         return true;
+    case K_SYS_FUTEX_WAIT: {
+        /* The program asks to sleep until a futex wake of this address,
+         * unless the word at the address is no longer a1 (then -1 at
+         * once, as the value it saw is gone). A wait that was chosen by a
+         * wake makes its call again (k_proc_wake) and answers 0 here,
+         * without looking at the word: what it waited for has happened. */
+        *result = (uint32_t)-1;
+        if (!cur || (a0 & 3u) != 0u || a0 >= 0x80000000u) {
+            return true;
+        }
+        if (cur->futex_woken) {
+            cur->futex_woken = false;
+            *result = 0u;
+            return true;
+        }
+        uint32_t word = 0u;
+        k_user_in((uint8_t *)&word, a0, sizeof(word));
+        if (word != a1) {
+            return true;
+        }
+        cur->futex_va = a0;
+        k_proc_block();
+    }
+    case K_SYS_FUTEX_WAKE: {
+        /* Wakes up to a1 processes blocked in a futex wait on this
+         * address in the caller's address space (another space has
+         * another page at that address); returns how many. */
+        uint32_t woken = 0u;
+        for (k_pid i = 1; i < K_MAX_PROCS && woken < a1; i++) {
+            struct k_proc *p = &s_procs[i];
+            if (p->state == K_PROC_BLOCKED && p->restart && p->futex_va == a0 &&
+                (cur == NULL || p->space == cur->space)) {
+                p->futex_woken = true;
+                k_proc_wake(i);
+                woken++;
+            }
+        }
+        if (woken != 0u) {
+            k_printf("[unix  ] proc %" PRIu32 " (%s): futex wake at %#" PRIx32 ": %" PRIu32 " woken\n",
+                     (uint32_t)s_current, cur ? cur->name : "?", a0, woken);
+        }
+        *result = woken;
+        return true;
+    }
     case K_SYS_THREAD: {
         /* A thread: a process in the caller's address space (the same
          * table, so the same memory), with a stack of its own mapped at
@@ -1356,6 +1407,8 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         t->arg = a1;
         t->exit_code = 0u;
         t->faulted = false;
+        t->futex_va = 0u;
+        t->futex_woken = false;
         sig_reset(t);
         ctx_thread(&t->ctx, a0, a1, a2, stack + K_PROC_THREAD_STACK_PAGES * K_PAGE);
         /* The table the CPU uses changed: the stack is mapped in it. */
@@ -1407,6 +1460,8 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;
+        child->futex_va = 0u;
+        child->futex_woken = false;
         /* The space's bookkeeping is the parent's: the break, where the
          * next mapping and thread stack go, and the files mapped into
          * the space. A shared mapping is mapped in both as every page

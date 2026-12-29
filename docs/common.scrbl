@@ -174,5 +174,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   M17: a program on the disk, loaded through the vnode. M18: the
   environment, carried by execve and kept by the shell. M19: names of
   a file, linked and renamed. M20: a file mapped into memory, private
-  and shared.}
+  and shared. M21: the futex, and a mutex and a condition variable over
+  it.}
 ]

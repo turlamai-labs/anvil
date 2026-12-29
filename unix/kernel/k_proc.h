@@ -193,6 +193,17 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * the mapping is not made longer). Returns 0, or -1 when no page of the
  * range was mapped. */
 #define K_SYS_MUNMAP 48u
+/* futex wait: a0 the address of a 4-byte word in the caller's memory (a
+ * multiple of 4), a1 the value the caller saw there. The caller is
+ * suspended until a futex wake of that address in the same address space
+ * chooses it; then the call is made again (k_proc_wake) and answers 0.
+ * -1 at once when the word is not a1 any more: the caller's view of the
+ * word was out of date. The kernel only ever compares the word: a lock
+ * or a condition variable is built in the program over this (pthread.h). */
+#define K_SYS_FUTEX_WAIT 49u
+/* futex wake: a0 the address, a1 how many waiters to wake at most.
+ * Returns how many were woken. */
+#define K_SYS_FUTEX_WAKE 50u
 
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */
