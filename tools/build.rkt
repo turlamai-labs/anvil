@@ -11,9 +11,12 @@
 ;;   racket tools/build.rkt test                   (check layering, build both, boot both under QEMU)
 ;;   racket tools/build.rkt check                  (include layering only)
 ;;   racket tools/build.rkt clean
+;;   racket tools/build.rkt dist <rtos|unix> [--version X]   (a source bundle of one track)
 
 (require racket/cmdline
          racket/file
+         (only-in file/sha1 sha1)
+         (only-in file/zip zip)
          racket/format
          racket/list
          racket/path
@@ -41,22 +44,22 @@
 (define rtos-profile
   (profile "rtos" "netduinoplus2" "cortex-m4"
            '("-mthumb" "-mfloat-abi=hard" "-mfpu=fpv4-sp-d16")
-           "boards/stm32f4/stm32f4.ld"
+           "rtos/boards/stm32f4/stm32f4.ld"
            '("hal/arm-m/startup.S" "hal/arm-m/arm-m.c" "hal/arm-m/port.S"
              "hal/console.c" "hal/panic.c" "lib/string.c"
-             "kernel/rtos/k_sched.c" "kernel/rtos/k_task.c"
-             "kernel/rtos/k_wait.c" "kernel/rtos/k_sem.c" "kernel/rtos/k_mutex.c"
-             "kernel/rtos/k_queue.c" "kernel/rtos/k_event.c" "kernel/rtos/k_pool.c"
-             "examples/rtos/main.c"
-             "examples/rtos/demo_sched.c" "examples/rtos/demo_isr.c" "examples/rtos/demo_mutex.c"
-             "examples/rtos/demo_queue.c" "examples/rtos/demo_event.c" "examples/rtos/demo_pool.c"
-             "examples/rtos/demo_freertos.c" "examples/rtos/demo_autosar.c"
-             "compat/freertos/FreeRTOS.c" "compat/freertos/task.c" "compat/freertos/queue.c"
-             "compat/freertos/semphr.c" "compat/freertos/event_groups.c"
-             "compat/autosar/os_start.c" "compat/autosar/os_tasks.c" "compat/autosar/os_events.c"
-             "compat/autosar/os_resources.c" "compat/autosar/os_alarms.c"
-             "compat/autosar/os_spinlocks.c" "compat/autosar/os_interrupts.c"
-             "boards/stm32f4/board.c")
+             "rtos/kernel/k_sched.c" "rtos/kernel/k_task.c"
+             "rtos/kernel/k_wait.c" "rtos/kernel/k_sem.c" "rtos/kernel/k_mutex.c"
+             "rtos/kernel/k_queue.c" "rtos/kernel/k_event.c" "rtos/kernel/k_pool.c"
+             "rtos/examples/main.c"
+             "rtos/examples/demo_sched.c" "rtos/examples/demo_isr.c" "rtos/examples/demo_mutex.c"
+             "rtos/examples/demo_queue.c" "rtos/examples/demo_event.c" "rtos/examples/demo_pool.c"
+             "rtos/examples/demo_freertos.c" "rtos/examples/demo_autosar.c"
+             "rtos/compat/freertos/FreeRTOS.c" "rtos/compat/freertos/task.c" "rtos/compat/freertos/queue.c"
+             "rtos/compat/freertos/semphr.c" "rtos/compat/freertos/event_groups.c"
+             "rtos/compat/autosar/os_start.c" "rtos/compat/autosar/os_tasks.c" "rtos/compat/autosar/os_events.c"
+             "rtos/compat/autosar/os_resources.c" "rtos/compat/autosar/os_alarms.c"
+             "rtos/compat/autosar/os_spinlocks.c" "rtos/compat/autosar/os_interrupts.c"
+             "rtos/boards/stm32f4/board.c")
            '()
            '("[fast  ] tick=" "[slow  ] iteration" "[worker] 50M iterations"
              "[isr   ] semaphore from IRQ6, 0"
@@ -75,24 +78,24 @@
 (define unix-profile
   (profile "unix" "virt" "cortex-a7"
            '("-marm")
-           "boards/virt/virt.ld"
+           "unix/boards/virt/virt.ld"
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
              "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/arm-a/mmu.c"
              "hal/console.c" "hal/panic.c" "lib/string.c"
-             "kernel/unix/k_thread.c" "kernel/unix/k_elf.c" "kernel/unix/k_proc.c"
-             "kernel/unix/k_dev.c" "kernel/unix/k_console.c" "kernel/unix/k_vfs.c"
-             "kernel/unix/k_file.c" "kernel/unix/k_user.c" "kernel/unix/k_romfs.c"
-             "kernel/unix/k_page.c" "kernel/unix/k_ramfs.c" "kernel/unix/k_pipe.c"
+             "unix/kernel/k_thread.c" "unix/kernel/k_elf.c" "unix/kernel/k_proc.c"
+             "unix/kernel/k_dev.c" "unix/kernel/k_console.c" "unix/kernel/k_vfs.c"
+             "unix/kernel/k_file.c" "unix/kernel/k_user.c" "unix/kernel/k_romfs.c"
+             "unix/kernel/k_page.c" "unix/kernel/k_ramfs.c" "unix/kernel/k_pipe.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
-             "examples/unix/main.c"
-             "boards/virt/board.c")
+             "unix/examples/main.c"
+             "unix/boards/virt/board.c")
            ;; User programs: each is linked as an executable ELF of its
            ;; own with the given script; all of them are packed into a
            ;; ROM file system image the kernel mounts at /bin
            ;; (see build-user-program and build-romfs).
-           '(("examples/unix/user_hello.c" . "boards/virt/user.ld")
-             ("examples/unix/sh.c" . "boards/virt/user.ld")
-             ("examples/unix/echo.c" . "boards/virt/user.ld"))
+           '(("unix/examples/user_hello.c" . "unix/boards/virt/user.ld")
+             ("unix/examples/sh.c" . "unix/boards/virt/user.ld")
+             ("unix/examples/echo.c" . "unix/boards/virt/user.ld"))
            '("=== anvil / unix profile ==="
              "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
              "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
@@ -255,7 +258,10 @@
 ;; A directory may include only what the layers beneath it provide, so a
 ;; reader can trust the layout: the kernel never sees a register, a board
 ;; never reaches into another board, and the kernel-private wait list never
-;; escapes. `check` enforces it and `test` runs it before compiling.
+;; escapes. The two tracks, rtos/ and unix/, share hal/, lib/ and tools/
+;; only: nothing under one track includes anything under the other, which
+;; the allowed lists below make impossible without a rule of their own.
+;; `check` enforces all of it and `test` runs it before compiling.
 
 ;; Freestanding standard headers, without the angle brackets.
 (define std-headers
@@ -268,26 +274,29 @@
 (define (allowed-prefixes rel)
   (define (under prefix) (string-prefix? rel prefix))
   (cond
-    [(under "kernel/rtos/") (list "kernel/rtos/" "hal/hal.h" "lib/")]
+    [(under "rtos/kernel/") (list "rtos/kernel/" "hal/hal.h" "lib/")]
+    [(under "rtos/compat/freertos/")
+     (list "rtos/compat/freertos/" "rtos/kernel/" "hal/hal.h" "lib/")]
+    [(under "rtos/compat/") (list "rtos/compat/" "rtos/kernel/" "hal/hal.h" "lib/")]
+    [(under "rtos/boards/") (list "rtos/boards/" "hal/" "lib/")]
+    [(under "rtos/examples/") (list "rtos/" "hal/" "lib/")]
     ;; The unix kernel owns the MMU's user half (process tables), so it
     ;; sees hal/mmu.h; the RTOS kernel has no MMU and never does.
-    [(under "kernel/unix/") (list "kernel/" "hal/hal.h" "hal/mmu.h" "lib/")]
-    [(under "kernel/") (list "kernel/" "hal/hal.h" "lib/")]
-    [(under "hal/") (list "hal/" "lib/")]
-    [(under "boards/") (list "boards/" "hal/" "lib/")]
-    [(under "examples/") (list "examples/" "kernel/" "hal/" "boards/" "lib/" "compat/")]
-    [(under "compat/freertos/") (list "compat/freertos/" "kernel/" "hal/hal.h" "lib/")]
+    [(under "unix/kernel/") (list "unix/kernel/" "hal/hal.h" "hal/mmu.h" "lib/")]
     ;; The POSIX layer is user code: it wraps the user-mode entry (hal/user.h)
     ;; and the kernel's call numbers, and includes itself by its POSIX names.
-    [(under "compat/posix/") (list "compat/" "kernel/" "hal/" "lib/")]
-    [(under "compat/") (list "compat/" "kernel/" "hal/hal.h" "lib/")]
+    [(under "unix/compat/") (list "unix/compat/" "unix/kernel/" "hal/" "lib/")]
+    [(under "unix/boards/") (list "unix/boards/" "hal/" "lib/")]
+    [(under "unix/examples/") (list "unix/" "hal/" "lib/")]
+    [(under "hal/") (list "hal/" "lib/")]
     [(under "lib/") (list "lib/")]
     [else (list)]))
 
 ;; Directories that must not contain inline assembly or raw register access.
 (define (no-asm? rel)
-  (or (string-prefix? rel "kernel/") (string-prefix? rel "boards/")
-      (string-prefix? rel "examples/") (string-prefix? rel "lib/")))
+  (ormap (lambda (prefix) (string-prefix? rel prefix))
+         '("rtos/kernel/" "unix/kernel/" "rtos/boards/" "unix/boards/"
+           "rtos/examples/" "unix/examples/" "lib/")))
 
 (define skip-dirs '(".git" "build" "docs"))
 
@@ -321,13 +330,14 @@
         [inc
          (define h (cadr inc))
          (not (or (set-member? std-headers h)
-                  (and (string=? h "kernel/rtos/k_wait.h")
-                       (string-prefix? rel "kernel/rtos/"))
+                  (and (string=? h "rtos/kernel/k_wait.h")
+                       (string-prefix? rel "rtos/kernel/"))
                   ;; A POSIX header of the layer (<unistd.h>, <pthread.h>,
                   ;; <sys/mman.h>): a program or the layer itself includes it
                   ;; by its POSIX name, which says nothing of where it is.
-                  (and (or (string-prefix? rel "compat/posix/") (string-prefix? rel "examples/"))
-                       (file-exists? (build-path repo-root "compat/posix" h)))
+                  (and (or (string-prefix? rel "unix/compat/posix/")
+                           (string-prefix? rel "unix/examples/"))
+                       (file-exists? (build-path repo-root "unix/compat/posix" h)))
                   (ormap (lambda (pre) (string-prefix? h pre)) allowed)))]
         [else #f]))
     (when bad?
@@ -367,7 +377,7 @@
   (define obj (build-path out (string-append stem ".user.o")))
   (define elf (build-path out (string-append stem ".elf")))
   (run (gcc) (append (source-flags p src)
-                     (list "-I" (path->string (build-path repo-root "compat/posix"))
+                     (list "-I" (path->string (build-path repo-root "unix/compat/posix"))
                            "-c" (path->string (build-path repo-root src))
                            "-o" (path->string obj))))
   (run (gcc)
@@ -384,7 +394,7 @@
                      "-o" (path->string elf))))
   (cons stem (file->bytes elf)))
 
-;; The ROM file system image (the format is in kernel/unix/k_romfs.h):
+;; The ROM file system image (the format is in unix/kernel/k_romfs.h):
 ;; "K" and a kind byte ('R' file, 'D' directory), the NUL-terminated name
 ;; length and the data size as a header, then the name and the data, each
 ;; padded to 4; a zero header ends every stream. A directory's data is a
@@ -452,7 +462,7 @@
     (for/list ([prog (in-list (profile-user-programs p))])
       (build-user-program p out (car prog) (cdr prog))))
   ;; The lesson's directory: /bin/etc/motd, a file below a directory,
-  ;; which the program lists and reads (examples/unix/user_hello.c, arg 5).
+  ;; which the program lists and reads (unix/examples/user_hello.c, arg 5).
   (define lesson-files (list (cons "etc/motd" #"hello from a file\n")))
   (define romfs (if (null? programs)
                     '()
@@ -540,8 +550,82 @@
   (when (directory-exists? build-dir)
     (delete-directory/files build-dir)))
 
+;; ----------------------------------------------------------------------- dist
+;; A source bundle of one track: what a project that uses that system
+;; needs and nothing of the other. Tracked files only (git ls-files), so
+;; build output never ships; a manifest with the SHA-1 of every file rides
+;; along, and a fixed timestamp keeps the archive byte-for-byte repeatable
+;; for the same commit.
+;;
+;;   racket tools/build.rkt dist rtos --version 0.1.0
+;;   -> build/dist/anvil-rtos-0.1.0.zip, containing anvil-rtos-0.1.0/
+;;      with <track>/, hal/, lib/, tools/, docs/common.scrbl, docs/hal.scrbl,
+;;      LICENSE and MANIFEST.sha1. (dist unix -> bellows-0.1.0.zip)
+
+;; product name of each track, as it appears in the archive name
+(define dist-names '#hash((rtos . "anvil-rtos") (unix . "bellows")))
+
+(define dist-shared '("hal/" "lib/" "tools/" "docs/common.scrbl" "docs/hal.scrbl" "LICENSE"))
+
+(define (dist-file? track f)
+  (or (string-prefix? f (string-append track "/"))
+      (ormap (lambda (p) (if (string-suffix? p "/")
+                             (string-prefix? f p)
+                             (string=? f p)))
+             dist-shared)))
+
+(define (git-ls-files)
+  (string-split (with-output-to-string (lambda () (system "git ls-files"))) "\n"))
+
+(define (dist-files track)
+  (sort (filter (lambda (f) (and (non-empty-string? f) (dist-file? track f)))
+                (git-ls-files))
+        string<?))
+
+(define (dist-track p version)
+  (define track (profile-name p))
+  (define name (format "~a-~a" (hash-ref dist-names (string->symbol track)) version))
+  (define dist-dir (build-path build-dir "dist"))
+  (define stage (build-path dist-dir name))
+  (define files (dist-files track))
+  (when (null? files)
+    (error 'dist "no tracked files found; run from a git checkout"))
+  (when (directory-exists? stage) (delete-directory/files stage))
+  (make-directory* stage)
+  (define manifest
+    (for/list ([f (in-list files)])
+      (define src (build-path repo-root f))
+      (define dst (build-path stage f))
+      (make-directory* (path-only dst))
+      (copy-file src dst)
+      (format "~a  ~a" (sha1 (file->bytes src)) f)))
+  (with-output-to-file (build-path stage "MANIFEST.sha1")
+    #:exists 'truncate/replace
+    (lambda ()
+      (printf "# ~a: ~a files, sha1 of each\n" name (length files))
+      (for ([line (in-list manifest)]) (displayln line))))
+  (define archive (build-path dist-dir (string-append name ".zip")))
+  (when (file-exists? archive) (delete-file archive))
+  (parameterize ([current-directory dist-dir])
+    (zip archive #:timestamp 315532800 name))
+  (delete-directory/files stage)
+  (printf "~a: ~a files, ~a bytes\n"
+          (relative-string archive)
+          (+ 1 (length files))
+          (file-size archive))
+  (void))
+
 (module+ main
   (define prof-name #f)
+  (define dist-version "dev")
+  ;; racket's command-line stops reading options after the first positional
+  ;; argument, so a flag that follows the profile is picked out by hand
+  (define (take-flag! args flag)
+    (cond [(or (null? args) (null? (cdr args))) args]
+          [(string=? (car args) flag)
+           (set! dist-version (cadr args))
+           (take-flag! (cddr args) flag)]
+          [else (cons (car args) (take-flag! (cdr args) flag))]))
   (define action
     (command-line
      #:program "build"
@@ -552,15 +636,18 @@
                      (qemu-path (build-path dir (exe-name "qemu-system-arm")))]
      #:args (action . rest)
      (begin
-       (when (pair? rest)
-         (set! prof-name (car rest)))
+       (define positional (take-flag! rest "--version"))
+       (when (pair? positional)
+         (set! prof-name (car positional)))
        (string->symbol action))))
+  (define (profile-arg who)
+    (hash-ref profiles (or prof-name (error who "profile required"))))
   (case action
-    [(build) (build-profile (hash-ref profiles (or prof-name (error 'build "profile required"))))
-             (void)]
-    [(run) (qemu-run (hash-ref profiles (or prof-name (error 'run "profile required")))
-                     (build-profile (hash-ref profiles (or prof-name (error 'run "profile required")))))]
+    [(build) (build-profile (profile-arg 'build)) (void)]
+    [(run) (define p (profile-arg 'run))
+           (qemu-run p (build-profile p))]
     [(test) (test-all)]
     [(check) (check-layering)]
+    [(dist) (dist-track (profile-arg 'dist) dist-version)]
     [(clean) (clean)]
     [else (error 'build "unknown action ~a" action)]))

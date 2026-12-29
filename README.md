@@ -2,63 +2,108 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A two-profile teaching operating system that runs on real hardware: an RTOS
-for Cortex-M4 boards and a Unix-style kernel for Cortex-A7 boards, built from
-one tree with one hardware abstraction layer.
+A family of two operating systems for Arm boards, built from one tree
+with one hardware abstraction layer and meant for real hardware, not only
+for reading:
 
-**Status: RTOS milestone M4 complete, Unix milestone M9 complete.** Both
-profiles build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
-The RTOS runs a fixed-priority pre-emptive scheduler with FPU-aware context
-switches, counting semaphores, priority-inheriting mutexes, queues, event
-groups and fixed-size memory pools, and offers them under the FreeRTOS
-names through `compat/freertos` and under the AUTOSAR OS names through
-`compat/autosar`. The Unix profile boots user programs from a ROM file
-system with processes (fork with copy on write, execve with arguments,
-waitpid), a round-robin scheduler with preemption, pipes, a writable RAM
-file system, `mmap`, `sbrk`, `select` and a small shell, reached through
-`compat/posix`. No board is qualified yet; the first targets are STM32F4
-(rtos) and i.MX6ULL (unix).
+- **Anvil RTOS** (`rtos/`) — a fixed-priority pre-emptive RTOS for
+  Cortex-M4 microcontrollers, also callable under the FreeRTOS and
+  AUTOSAR OS names.
+- **Bellows** (`unix/`) — a Unix-style kernel for Cortex-A7 application
+  processors: user mode, page tables, processes, files, pipes, a shell.
+
+The two are separate systems that share only the HAL, the freestanding
+library and the build tool. Pick one directory and stay in it: each
+track holds its own kernel, compatibility layers, examples, board files
+and manual.
+
+**Status: Anvil RTOS milestone M4 complete, Bellows milestone M9 complete.**
+Both tracks build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
+No board is qualified yet; the first targets are STM32F4 (Anvil RTOS) and
+i.MX6ULL (Bellows).
 
 ## First boot
 
 Requirements: Racket, Arm GNU Toolchain (`arm-none-eabi-gcc`), `qemu-system-arm`.
 
 ```
-racket tools/build.rkt build rtos
-racket tools/build.rkt run   rtos
-racket tools/build.rkt test
+racket tools/build.rkt build rtos      # or: build unix
+racket tools/build.rkt run   rtos       # or: run   unix
+racket tools/build.rkt test            # both tracks, as CI runs it
 ```
 
 `tools/build.rkt` is the only build entry point. It finds the toolchain on
 `PATH` or in the Windows installer locations, compiles, links, runs QEMU and
-checks that each profile prints what it should.
+checks that each track prints what it should.
 
-## Two kernels, one HAL
+Then open the manual of the track you want:
 
-| Profile | CPU | QEMU machine | Real board |
+| Track | Manual | Read it with |
+|---|---|---|
+| Anvil RTOS | `rtos/docs/manual.scrbl` | `raco scribble --html rtos/docs/manual.scrbl` |
+| Bellows | `unix/docs/manual.scrbl` | `raco scribble --html unix/docs/manual.scrbl` |
+
+Both start with the same shared chapter (`docs/common.scrbl`): how to
+build, what a kernel is, what an operating system is, and the reading
+order of the track.
+
+## Two systems, one HAL
+
+| Track | CPU | QEMU machine | Real board |
 |---|---|---|---|
 | `rtos` | Cortex-M4 | `netduinoplus2` | STM32F4 |
 | `unix` | Cortex-A7 | `virt` (GICv2, generic timer) | i.MX6ULL |
 
 ```
-hal/         HAL: console, interrupts, time, panic, context switch; MMU and user-mode interfaces
-hal/arm-m/   Cortex-M startup, SysTick, PendSV port
-hal/arm-a/   Cortex-A startup, exception stubs, GICv2, generic timer, MMU
-boards/      board drivers and linker scripts
-kernel/rtos  task, scheduler, tick, wait lists, one file per primitive (no CPU code)
-kernel/unix  kernel threads, ELF loader, processes (fork with copy on write, execve, waitpid) with a round-robin scheduler (time slices, blocking wait, tick preemption), files (devices, VFS with directories, ROM fs, RAM fs, pipes), mmap, sbrk, select
-examples/    one lesson per file; the profile entry point lives here too
-compat/      FreeRTOS layer in FreeRTOS's header layout, AUTOSAR OS layer (one file per concept); POSIX layer (unistd, fcntl, pthread, sys/mman)
-lib/         freestanding string helpers
-tools/       Racket build tool
-docs/        roadmap, ADRs, HISTORY, Scribble manual
+hal/             HAL: console, interrupts, time, panic, context switch; MMU and user-mode interfaces
+hal/arm-m/       Cortex-M startup, SysTick, PendSV port
+hal/arm-a/       Cortex-A startup, exception stubs, GICv2, generic timer, MMU
+lib/             freestanding string helpers
+tools/           Racket build tool (build, run, test, check, dist)
+docs/            shared manual chapter, roadmap, ADRs, HISTORY
+
+rtos/            Anvil RTOS
+  kernel/          task, scheduler, tick, wait lists, one file per primitive (no CPU code)
+  compat/          FreeRTOS layer in FreeRTOS's header layout; AUTOSAR OS layer (one file per concept)
+  examples/        one lesson per file; the entry point lives here too
+  boards/          STM32F4 board driver and linker scripts
+  docs/            the Anvil RTOS manual
+
+unix/            Bellows
+  kernel/          kernel threads, ELF loader, processes (fork with copy on write, execve, waitpid)
+                   with a round-robin scheduler, files (devices, VFS, ROM fs, RAM fs, pipes),
+                   mmap, sbrk, select
+  compat/          POSIX layer (unistd, fcntl, pthread, sys/mman, sys/select)
+  examples/        the lesson program, the shell and echo
+  boards/          virt board driver and linker scripts
+  docs/            the Bellows manual
 ```
 
-Each directory may include only what the layers beneath it provide:
-`kernel/` sees the HAL interface and nothing about a CPU or a board,
-`boards/` never reaches into another board, and `examples/` is the only
-place that combines kernel, board and HAL. `racket tools/build.rkt check`
+Each directory may include only what the layers beneath it provide: a
+kernel sees the HAL interface and nothing about a CPU or a board, a board
+never reaches into another board, and nothing under `rtos/` includes
+anything under `unix/` or the other way round. `racket tools/build.rkt check`
 enforces this; `test` runs it before compiling.
+
+## Taking one system into a project
+
+A product that runs Anvil RTOS does not need Bellows, and a project that
+runs Bellows does not need the RTOS. `dist` packs one track with exactly
+what it depends on and nothing of the other:
+
+```
+racket tools/build.rkt dist rtos --version 0.1.0
+# -> build/dist/anvil-rtos-0.1.0.zip
+racket tools/build.rkt dist unix --version 0.1.0
+# -> build/dist/bellows-0.1.0.zip
+```
+
+Each archive holds one directory (`anvil-rtos-0.1.0/` or `bellows-0.1.0/`)
+with the track (`rtos/` or `unix/`), `hal/`, `lib/`, `tools/`, the shared
+manual chapters, `LICENSE` and a `MANIFEST.sha1` of every file. Only files
+tracked by git are packed, so build output never ships, and the same
+commit always produces the same bytes. Drop that directory into a project
+and `racket tools/build.rkt build <track>` works there unchanged.
 
 ## Scope and limits
 
@@ -67,15 +112,15 @@ enforces this; `test` runs it before compiling.
 | rtos boot | QEMU netduinoplus2, USART1 console | Clock tree (PLL) not configured; HSI only |
 | rtos scheduler | Fixed priorities, round-robin slices, `k_sleep`, PendSV with FPU frame | No tickless idle |
 | rtos sync | Semaphores, priority-inheriting mutexes, queues, event groups, memory pools, tick timeouts, ISR-safe gives, interrupt registration | No software timers yet (M5) |
-| rtos compat | `compat/freertos`: tasks, queues, semaphores, mutexes, event groups, static allocation only | No software timers, no stream buffers, no recursive mutex (by design) |
-| rtos compat | `compat/autosar`: declared tasks, events, resources, alarms, spinlocks, interrupt control, hooks, X-macro configuration | No schedule tables, no multiple activations, no per-switch hooks |
+| rtos compat | `rtos/compat/freertos`: tasks, queues, semaphores, mutexes, event groups, static allocation only | No software timers, no stream buffers, no recursive mutex (by design) |
+| rtos compat | `rtos/compat/autosar`: declared tasks, events, resources, alarms, spinlocks, interrupt control, hooks, X-macro configuration | No schedule tables, no multiple activations, no per-switch hooks |
 | unix boot | QEMU virt, PL011 console, generic counter as time base | Programs run as processes (M6), not linked into the image |
 | unix interrupts | GICv2 distributor and CPU interface, generic timer tick, software-generated interrupts, handler registration | Handlers do not nest; no threads to wake yet |
 | unix memory | Kernel in the high half (TTBR1), bootstrap table in `startup.S`, 1 MB sections, RAM and device attributes, aborts report the fault address (ADR 0004); user tables map 4 KB pages through level-2 tables from a HAL pool (`HAL_MMU_L2_TABLES`) | No huge pages, no ASIDs (a switch is a TLB flush) |
 | unix user mode | A program in the low half with its own TTBR0 table and unprivileged CPU mode, `svc` system calls in and out, a user fault stops the program and the kernel continues | No copy-on-write (M8) |
-| unix ELF | Programs are ELF files built apart from the kernel (`boards/virt/user.ld`); `k_elf_load` parses, the kernel maps the segment page by page (`k_page`) and copies | No dynamic linking |
+| unix ELF | Programs are ELF files built apart from the kernel (`unix/boards/virt/user.ld`); `k_elf_load` parses, the kernel maps the segment page by page (`k_page`) and copies | No dynamic linking |
 | unix processes | Up to eight processes with an address space each, fork (copy on write: shared pages read-only, the first write copies one 4 KB page), wait, exit, zombies reaped by the parent, `waitpid` for any child, exec from a file with an argument vector (`execve`), sleep for a number of ticks, `mmap` of zeroed pages, `sbrk` (pages on demand), threads as processes sharing one address space (`k_space`), pipes as file vnodes (`k_pipe`: a read on an empty one blocks until a write or the last write end closes, which is the end of the file; a write to one nobody reads is refused), dup, dup2, `select` over a set of descriptors, a two-program shell (`/bin/sh` runs `/bin/echo`); a count of tables per page (`k_page.c`) | No priorities, no file-backed `mmap`, no mutex (no two threads run at once), the shell has no quotes, redirection or pipes |
-| unix posix | `compat/posix`: `unistd.h`, `fcntl.h`, `pthread.h`, `sys/mman.h`, `sys/select.h`: static inline calls on the system calls (open, read, write, close, dup, dup2, pipe, fork, waitpid, getpid, execv, sbrk, sleep, mmap, select, pthread_create/join/exit) | No errno, no detached threads, no `select` timeout |
+| unix posix | `unix/compat/posix`: `unistd.h`, `fcntl.h`, `pthread.h`, `sys/mman.h`, `sys/select.h`: static inline calls on the system calls (open, read, write, close, dup, dup2, pipe, fork, waitpid, getpid, execv, sbrk, sleep, mmap, select, pthread_create/join/exit) | No errno, no detached threads, no `select` timeout |
 | unix scheduling | Round-robin loop over the RUNNING processes (`k_proc_run`), a process yields or blocks in wait for a child that still runs (`K_SYS_YIELD`, `K_SYS_WAIT`, state BLOCKED), the tick interrupt preempts a process after two ticks (`hal_user_preempt`), tick count as a system call (`K_SYS_TICKS`) | No priorities, no sleep, no timers that wake a process (M8) |
 | unix files | Character devices (`k_dev`, the console as `/dev/console`), paths resolved one component at a time by the file system that owns them (`k_vfs`), directories listed by a read (`k_vfs_readdir`), open file descriptions shared by descriptors across fork (`k_file`), a ROM file system at `/bin` with directories as records of records that the build tool packs and `exec` loads from, a writable RAM file system at `/tmp` (`k_ramfs`, files as pages, `K_OPEN_CREAT`) | No "." and "..", no unlink, no disk (M8) |
 | unix threads | Cooperative round-robin kernel threads over a static array, caller-provided stacks, stack swap in assembly (`hal_ctx_switch`) | No pre-emption (timer-driven yield next) |
@@ -85,13 +130,14 @@ enforces this; `test` runs it before compiling.
 ## Direction
 
 The kernels carry no legacy: modern C, static allocation only, no CPU code
-outside `hal/` and `boards/`, no make or shell scripts. Historical API shapes
-live only in `compat/`, each with a note on why it looks that way. See
-[roadmap](docs/ROADMAP.md), [design decisions](docs/adr/0001-two-kernel-profiles.md)
-and [what was left out](docs/HISTORY.md).
+outside `hal/` and the board directories, no make or shell scripts.
+Historical API shapes live only in the compatibility layers, each with a
+note on why it looks that way. See [roadmap](docs/ROADMAP.md), [design
+decisions](docs/adr/0001-two-kernel-profiles.md) and [what was left
+out](docs/HISTORY.md).
 
 [Kiln](https://github.com/turlamai-labs/kiln), the Racket-to-Cortex-M4
-compiler, is a separate project; a later milestone may let it target the anvil
+compiler, is a separate project; a later milestone may let it target Anvil
 RTOS.
 
 ## Contribute

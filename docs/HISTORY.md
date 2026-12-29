@@ -93,7 +93,7 @@ systems, the guide explains it in a "history" box.
   one that takes it off the other; `poll` is `select` with another
   shape and comes with it.
 - **A shell with quotes, redirection and pipes.** The shell
-  (examples/unix/sh.c) cuts a line at spaces into words, runs a word
+  (unix/examples/sh.c) cuts a line at spaces into words, runs a word
   as a program under `/bin`, and is driven through a pipe on its
   standard input. Quoting needs a tree of words, redirection is
   `dup2` on a parsed token and a pipe between programs is a pipe made
@@ -182,7 +182,7 @@ The FreeRTOS layer reproduces these and no others:
 It does not reproduce a recursive mutex: `xSemaphoreTake` on a mutex the
 caller holds panics, exactly as `k_mutex_lock` does.
 
-The AUTOSAR OS layer (`compat/autosar`) reproduces these and no others:
+The AUTOSAR OS layer (`rtos/compat/autosar`) reproduces these and no others:
 
 - **Tasks that are declared, not created.** A task is a control block
   and a stack written once in the configuration. Every activation makes
