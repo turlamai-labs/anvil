@@ -6,6 +6,9 @@
  *   0x08000000  GICv2 distributor
  *   0x08010000  GICv2 CPU interface
  *   0x09000000  PL011 UART (serial0)
+ *   0x0a000000  virtio-mmio, 32 regions of 0x200 bytes, one per device,
+ *               in order; a device answers 0x74726976 "virt" at its first
+ *               word, a region with no device answers 0 as its device id
  *   0x40000000  RAM, 128 MB by default; the kernel is loaded at 0x40080000
  *               and linked at 0xc0081000, its address in the high half
  *
@@ -30,13 +33,23 @@
 #define GICD_PA 0x08000000u
 #define GICC_PA 0x08010000u
 #define UART0_PA 0x09000000u
+#define VIRTIO_PA 0x0a000000u
 #define RAM_PA 0x40000000u
 #define RAM_SIZE (128u * 1024u * 1024u)
+
+/* The virtio-mmio devices start at the region's base and are 0x200 apart;
+ * the board has 32 of them. QEMU gives a device the last free one first,
+ * so a driver has to look at all of them, which is what a device tree
+ * would have told it. */
+#define VIRTIO_FIRST 0x0000u
+#define VIRTIO_STRIDE 0x200u
+#define VIRTIO_COUNT 32u
 
 /* Kernel addresses of the peripherals, fixed by map_memory() below. */
 static uintptr_t s_uart;
 static uintptr_t s_gicd;
 static uintptr_t s_gicc;
+static uintptr_t s_virtio;
 
 #define UART_REG(off) (*(volatile uint32_t *)(s_uart + (off)))
 #define UART_DR UART_REG(0x00u)
@@ -64,6 +77,15 @@ static void map_memory(void)
     s_gicd = hal_mmu_map_dev(GICD_PA, 0x100000u);
     s_gicc = s_gicd + (GICC_PA - GICD_PA);
     s_uart = hal_mmu_map_dev(UART0_PA, 0x100000u);
+    s_virtio = hal_mmu_map_dev(VIRTIO_PA, 0x100000u);
+}
+
+uintptr_t hal_board_virtio_mmio(unsigned index)
+{
+    if (index >= VIRTIO_COUNT) {
+        return 0u;
+    }
+    return s_virtio + VIRTIO_FIRST + VIRTIO_STRIDE * (uintptr_t)index;
 }
 
 void hal_board_init(void)

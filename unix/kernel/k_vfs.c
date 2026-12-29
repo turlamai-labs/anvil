@@ -40,14 +40,26 @@ void k_vnode_init(k_vnode *out, const char *name)
 static bool dev_readdir(const k_vnode *dir, uint32_t index, const char **name)
 {
     (void)dir;
-    *name = k_dev_name(index);
-    return *name != NULL;
+    /* The character devices first, then the block devices, with no gap:
+     * a table's free slot is not an entry, so the index counts names. */
+    uint32_t seen = 0u;
+    for (unsigned i = 0u; i < K_MAX_DEVS + K_MAX_BLKS; i++) {
+        const char *n = i < K_MAX_DEVS ? k_dev_name(i) : k_blk_name(i - K_MAX_DEVS);
+        if (n == NULL) {
+            continue;
+        }
+        if (seen++ == index) {
+            *name = n;
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool dev_lookup(const char *path, k_vnode *out)
 {
     if (*path == '\0') {
-        /* "/dev" itself: the table, listed in registration order. */
+        /* "/dev" itself: the tables, listed in registration order. */
         k_vnode_init(out, "dev");
         out->kind = K_VNODE_DIR;
         out->readdir = dev_readdir;
@@ -58,13 +70,25 @@ static bool dev_lookup(const char *path, k_vnode *out)
         return false;
     }
     const struct k_dev *dev = k_dev_find(path);
-    if (dev == NULL) {
-        return false;
+    if (dev != NULL) {
+        k_vnode_init(out, dev->name);
+        out->kind = K_VNODE_DEV;
+        out->dev = dev;
+        return true;
     }
-    k_vnode_init(out, dev->name);
-    out->kind = K_VNODE_DEV;
-    out->dev = dev;
-    return true;
+    const struct k_blk *blk = k_blk_find(path);
+    if (blk != NULL) {
+        /* A block device as a file of its sectors: read and write at a
+         * byte position, a whole sector at a time under it (k_blk.c). */
+        k_vnode_init(out, blk->name);
+        out->kind = K_VNODE_BLK;
+        out->blk = blk;
+        out->size = blk->sectors * K_BLK_SECTOR;
+        out->read = k_blk_vnode_read;
+        out->write = blk->write == NULL ? NULL : k_blk_vnode_write;
+        return true;
+    }
+    return false;
 }
 
 bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,

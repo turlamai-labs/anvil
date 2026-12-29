@@ -110,6 +110,13 @@ void hal_board_init(void);
 /* Prints CPU and board identification to the console. */
 void hal_boot_info(void);
 
+/* Board: the kernel's address of the index-th virtio-mmio device on the
+ * board (0 when the board has none or index is past the last one). A
+ * board with virtio maps the region and returns the device's registers;
+ * the unix profile asks and binds a driver to each device it knows
+ * (unix/kernel/k_virtio_blk.c). The weak default answers 0: no device. */
+uintptr_t hal_board_virtio_mmio(unsigned index);
+
 /* User mode (unix profile) -------------------------------------------------- */
 
 /* How a program stopped when hal_user_enter or hal_user_enter_ctx

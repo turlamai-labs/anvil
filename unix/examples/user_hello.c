@@ -68,6 +68,7 @@ static const char g_sig_none[] = "[signal] no handler ran\n";
 static const char g_dirs[] = "[dirs] made, entered, cleaned and removed\n";
 static const char g_shell[] = "[shell] cd, a file, a pipeline and a background job\n";
 static const char g_stat[] = "[stat] a file, a directory, a device, a listing, a heap\n";
+static const char g_disk[] = "[disk] a block device: seek, a partial sector, two descriptors\n";
 
 /* The first place `needle` (without its terminator) is in the `n` bytes
  * of `hay`, or NULL. */
@@ -722,6 +723,103 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(con);
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 14u, 0u, 0u);
+    }
+
+    /* Lesson 15: a disk. /dev/vblk is the virtio-blk device as a block
+     * device file: its bytes are read and written by position like a
+     * file's, a whole sector at a time under it. One bit per fact: stat
+     * says it is a block device of the disk's size (1, 2), the label the
+     * build wrote into sector 0 is what is read at position 0 (4), it is
+     * listed under /dev (8), a write at a sector and a read back at an
+     * offset in it agree (16), a write that ends past a sector's end
+     * lands in two sectors (32), a write in the middle of a sector leaves
+     * the rest of the sector as it was (64), the end of the disk is its
+     * size and reading there finds it (128), a position before the start
+     * and a position on a pipe are refused (256), and a second
+     * descriptor of the same disk starts at 0 and sees what the first
+     * wrote (512). */
+    if (arg == 15u) {
+        int con = open(g_console, O_WRONLY);
+        static const char disk_path[] = "/dev/vblk";
+        static const char dev_dir[] = "/dev";
+        static const char label[] = "BELLOWS-DISK-V1\n";
+        static const char five[] = "block five";
+        static struct stat st;
+        static char buf[32];
+        uint32_t r = 0u;
+        uint32_t disk_bytes = 128u * 512u;
+        int fd = open(disk_path, O_RDWR);
+        if (stat(disk_path, &st) == 0 && st.st_mode == S_IFBLK) {
+            r += 1u;
+        }
+        if (st.st_size == disk_bytes) {
+            r += 2u;
+        }
+        if (fd >= 0 && read(fd, buf, 16u) == 16 && find_in(buf, 16, label) != NULL) {
+            r += 4u;
+        }
+        DIR *dir = opendir(dev_dir);
+        struct dirent *entry;
+        unsigned named = 0u;
+        while (dir != NULL && (entry = readdir(dir)) != NULL) {
+            named += find_in(entry->d_name, (int)sizeof(entry->d_name), "vblk") != NULL ? 1u : 0u;
+        }
+        closedir(dir);
+        if (named == 1u) {
+            r += 8u;
+        }
+        /* Sector 5: the position comes from lseek, the write takes the
+         * bytes at it, and a read at an offset in the sector sees part
+         * of them. */
+        if (lseek(fd, 5u * 512u, SEEK_SET) == 5u * 512u && write(fd, five, 10u) == 10 &&
+            lseek(fd, 5u * 512u + 3u, SEEK_SET) == 5u * 512u + 3u && read(fd, buf, 7u) == 7 &&
+            find_in(buf, 7, "ck five") != NULL) {
+            r += 16u;
+        }
+        /* A write that starts three bytes before a sector's end lands in
+         * two sectors: a read across the same end gives the four bytes,
+         * and the first byte of the next sector is the last of them. */
+        if (lseek(fd, 6u * 512u + 509u, SEEK_SET) == 6u * 512u + 509u &&
+            write(fd, "END!", 4u) == 4 && lseek(fd, 6u * 512u + 509u, SEEK_SET) >= 0 &&
+            read(fd, buf, 4u) == 4 && find_in(buf, 4, "END!") != NULL &&
+            lseek(fd, 7u * 512u, SEEK_SET) == 7u * 512u && read(fd, buf, 1u) == 1 &&
+            buf[0] == '!') {
+            r += 32u;
+        }
+        /* A write in the middle of a sector changes those bytes alone:
+         * the byte before and the one after stay zero, as the image made
+         * them. */
+        if (lseek(fd, 8u * 512u + 1u, SEEK_SET) == 8u * 512u + 1u && write(fd, "odd!", 4u) == 4 &&
+            lseek(fd, 8u * 512u, SEEK_SET) == 8u * 512u && read(fd, buf, 6u) == 6 &&
+            buf[0] == 0 && buf[5] == 0 && find_in(buf + 1, 4, "odd!") != NULL) {
+            r += 64u;
+        }
+        long end = lseek(fd, 0, SEEK_END);
+        if (end == (long)disk_bytes && read(fd, buf, 1u) == 0) {
+            r += 128u;
+        }
+        int pipe_fds[2];
+        pipe(pipe_fds);
+        if (lseek(fd, -1, SEEK_SET) == -1 && lseek(pipe_fds[0], 0, SEEK_SET) == -1) {
+            r += 256u;
+        }
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        /* A second descriptor: its position is its own, so it reads the
+         * label; the medium is the same one, so sector 5 holds what the
+         * first descriptor wrote into it. */
+        int fd2 = open(disk_path, O_RDONLY);
+        if (fd2 >= 0 && read(fd2, buf, 16u) == 16 && find_in(buf, 16, label) != NULL &&
+            lseek(fd2, 5u * 512u, SEEK_SET) == 5u * 512u && read(fd2, buf, 10u) == 10 &&
+            find_in(buf, 10, five) != NULL) {
+            r += 512u;
+        }
+        close(fd2);
+        close(fd);
+        write(con, g_disk, sizeof(g_disk) - 1u);
+        close(con);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 15u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

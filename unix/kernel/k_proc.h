@@ -160,6 +160,11 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * file's size (0 otherwise). Returns 0, or -1 when the path does not
  * resolve (the two words are then not written). */
 #define K_SYS_STAT 43u
+/* lseek: a0 a descriptor, a1 a signed offset, a2 whence (k_file.h:
+ * K_SEEK_SET, K_SEEK_CUR, K_SEEK_END). Returns the new position as the
+ * result (the code writes it to a0 of the program), or -1 on a bad
+ * descriptor or a thing with no position. */
+#define K_SYS_LSEEK 44u
 
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */

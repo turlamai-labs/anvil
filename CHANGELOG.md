@@ -7,6 +7,19 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 15: a disk. A virtio-blk driver over the modern
+  virtio-mmio transport (`unix/kernel/k_virtio_blk.c`: the board's regions
+  through `hal_board_virtio_mmio` (`hal/bus.c`), feature negotiation, one
+  split queue of 8 descriptors, completion by polling); the block layer
+  (`unix/kernel/k_blk.c`: a table of devices that move one 512-byte
+  sector, the block device as a `K_VNODE_BLK` file under `/dev` whose
+  partial-sector writes change those bytes alone, a request with
+  interrupts masked); `lseek` (`K_SYS_LSEEK`, `SEEK_SET`/`SEEK_CUR`/
+  `SEEK_END`) and `S_IFBLK`; the build tool writes the lesson's 64 KiB
+  disk image and gives it to QEMU as a virtio-blk device (modern
+  transports: `-global virtio-mmio.force-legacy=false`). The fifteenth
+  lesson; guide chapter.
+
 - Bellows milestone 14: `ls`, `stat` and a heap. `stat` (`K_SYS_STAT`)
   answers a lookup's kind (a device, a file or a directory; the kernel's
   numbers in `sys/stat.h`) and a file's size; `opendir`, `readdir` and

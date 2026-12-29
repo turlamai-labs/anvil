@@ -43,6 +43,7 @@
 
 #include <hal/hal.h>
 #include <hal/mmu.h>
+#include <unix/kernel/k_blk.h>
 #include <unix/kernel/k_console.h>
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_pipe.h>
@@ -52,6 +53,7 @@
 #include <unix/kernel/k_thread.h>
 #include <unix/kernel/k_user.h>
 #include <unix/kernel/k_vfs.h>
+#include <unix/kernel/k_virtio_blk.h>
 
 #define DEMO_SGI 0u
 
@@ -76,6 +78,15 @@ static void mount_fs(void)
     k_ramfs_mount();
     k_printf("[unix  ] fs: %u bytes at %s, console at /dev/console, ram at /tmp\n",
              g_romfs_size, ROMFS_MOUNT);
+    /* The disk: the first virtio-blk device, as /dev/vblk. A board without
+     * one has no disk, and nothing else here needs it. */
+    uint32_t sectors = k_virtio_blk_init();
+    if (sectors != 0u) {
+        k_printf("[unix  ] blk: virtio-blk at /dev/vblk, %u sectors of %u bytes (%u KiB)\n",
+                 (unsigned)sectors, (unsigned)K_BLK_SECTOR, (unsigned)(sectors * K_BLK_SECTOR / 1024u));
+    } else {
+        k_printf("[unix  ] blk: no virtio-blk device\n");
+    }
 }
 
 static volatile uint32_t s_ticks;
@@ -99,7 +110,7 @@ static void sgi_isr(void)
  * the CPU uses for the low half); every byte that crosses is copied
  * through a kernel buffer bounded by the kernel (k_user.h), never
  * trusted. fork, wait and getpid belong to the process table; open,
- * read, write and close to the file table, with the program's bytes
+ * read, write, lseek and close to the file table, with the program's bytes
  * copied in and out around them. SYS_REPORT is the lesson's own: a
  * number on the console, so that a program can show what it holds. */
 #define SYS_REPORT 2u
@@ -143,6 +154,13 @@ uint32_t hal_user_syscall_handler(uint32_t nr, uint32_t a0, uint32_t a1, uint32_
         return sys_read_write(a0, a1, a2, true);
     case K_SYS_CLOSE:
         return (uint32_t)k_file_close(k_proc_current(), (int)a0);
+    case K_SYS_LSEEK: {
+        uint32_t pos = 0u;
+        if (k_file_lseek(k_proc_current(), (int)a0, (int32_t)a1, a2, &pos) != 0) {
+            return (uint32_t)-1;
+        }
+        return pos;
+    }
     case K_SYS_DUP:
         return (uint32_t)k_file_dup(k_proc_current(), (int)a0);
     case K_SYS_DUP2:
@@ -322,6 +340,10 @@ static void lesson_processes(void)
     k_proc_run(stat_ed, &code, &faulted);
     k_proc_reap(stat_ed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)stat_ed, code);
+    k_pid disk_ed = k_proc_spawn(PROGRAM, 15u);
+    k_proc_run(disk_ed, &code, &faulted);
+    k_proc_reap(disk_ed);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)disk_ed, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

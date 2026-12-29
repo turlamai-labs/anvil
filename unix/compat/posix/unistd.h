@@ -5,6 +5,7 @@
  * programs of the unix profile. A subset, with the subset written here:
  *
  *   open, read, write, close, dup, dup2   files (k_file.h)
+ *   lseek                          the position of an open file or disk
  *   pipe                           a queue between two descriptors (k_pipe.h)
  *   fork, waitpid, getpid, _exit   processes (k_proc.h)
  *   execv                          a new program with arguments (k_proc.h)
@@ -23,6 +24,7 @@
 #include <stdint.h>
 
 #include <hal/user.h>
+#include <unix/kernel/k_file.h>
 #include <unix/kernel/k_proc.h>
 
 #include <fcntl.h>
@@ -37,6 +39,21 @@ static inline int open(const char *path, int flags)
 static inline int close(int fd)
 {
     return (int)hal_user_syscall(K_SYS_CLOSE, (uint32_t)fd, 0u, 0u);
+}
+
+/* Whence of lseek: from the start, from the current position, from the
+ * end (a file's size, a block device's size). */
+#define SEEK_SET K_SEEK_SET
+#define SEEK_CUR K_SEEK_CUR
+#define SEEK_END K_SEEK_END
+
+/* Sets the position of the open file description of fd to offset from
+ * whence and returns it; -1 on a bad descriptor, a thing with no position
+ * (a pipe, a character device, a directory) or a position before the
+ * start. A position past the end is kept. */
+static inline long lseek(int fd, long offset, int whence)
+{
+    return (long)hal_user_syscall(K_SYS_LSEEK, (uint32_t)fd, (uint32_t)offset, (uint32_t)whence);
 }
 
 static inline int dup(int fd)

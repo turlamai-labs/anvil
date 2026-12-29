@@ -46,7 +46,7 @@
            '("-mthumb" "-mfloat-abi=hard" "-mfpu=fpv4-sp-d16")
            "rtos/boards/stm32f4/stm32f4.ld"
            '("hal/arm-m/startup.S" "hal/arm-m/arm-m.c" "hal/arm-m/port.S"
-             "hal/console.c" "hal/panic.c" "hal/power.c" "lib/string.c"
+             "hal/bus.c" "hal/console.c" "hal/panic.c" "hal/power.c" "lib/string.c"
              "rtos/kernel/k_sched.c" "rtos/kernel/k_task.c"
              "rtos/kernel/k_wait.c" "rtos/kernel/k_sem.c" "rtos/kernel/k_mutex.c"
              "rtos/kernel/k_queue.c" "rtos/kernel/k_event.c" "rtos/kernel/k_pool.c"
@@ -89,11 +89,12 @@
            "unix/boards/virt/virt.ld"
            '("hal/arm-a/startup.S" "hal/arm-a/arm-a.c"
              "hal/arm-a/gicv2.c" "hal/arm-a/gtimer.c" "hal/power.c" "hal/arm-a/mmu.c"
-             "hal/console.c" "hal/panic.c" "lib/string.c"
+             "hal/bus.c" "hal/console.c" "hal/panic.c" "lib/string.c"
              "unix/kernel/k_thread.c" "unix/kernel/k_elf.c" "unix/kernel/k_proc.c"
              "unix/kernel/k_dev.c" "unix/kernel/k_console.c" "unix/kernel/k_vfs.c"
              "unix/kernel/k_file.c" "unix/kernel/k_user.c" "unix/kernel/k_romfs.c"
              "unix/kernel/k_page.c" "unix/kernel/k_ramfs.c" "unix/kernel/k_pipe.c"
+             "unix/kernel/k_blk.c" "unix/kernel/k_virtio_blk.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "unix/examples/main.c"
              "unix/boards/virt/board.c")
@@ -109,13 +110,14 @@
            '("=== anvil / unix profile ==="
              "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
              "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
-             "mmu    : on, 130 sections"
-             "[unix  ] mmu on: 130 sections"
+             "mmu    : on, 131 sections"
+             "[unix  ] mmu on: 131 sections"
              "[unix  ] threads: 4 created, starting"
              "[unix  ] thread ping: round 1 (ping)"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] fs: " "bytes at /bin, console at /dev/console, ram at /tmp"
+             "[unix  ] blk: virtio-blk at /dev/vblk, 128 sectors of 512 bytes (64 KiB)"
              "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] user reports 1"
              "hello from user mode"
@@ -214,7 +216,10 @@
              "gone with code 13"
              "[stat] a file, a directory, a device, a listing, a heap"
              "user reports 1023"
-             "gone with code 14")))
+             "gone with code 14"
+             "[disk] a block device: seek, a partial sector, two descriptors"
+             "user reports 1023"
+             "gone with code 15")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
@@ -479,6 +484,23 @@
       (printf "const unsigned g_romfs_size = sizeof(g_romfs);\n")))
   (relative-string blob))
 
+;; The unix profile's disk under QEMU: a raw image of 128 sectors of 512
+;; bytes, which QEMU shows the kernel as a virtio-blk device (qemu-args,
+;; -drive and -device virtio-blk-device). Sector 0 starts with a label the
+;; lesson reads back; the rest is zeros, which the lesson writes into and
+;; reads back from. The image is written under the build directory as
+;; disk.img every time, so a lesson's writes never outlive the build.
+(define disk-sectors 128)
+(define (build-disk out)
+  (define image (make-bytes (* 512 disk-sectors) 0))
+  (bytes-copy! image 0 (string->bytes/utf-8 "BELLOWS-DISK-V1\n"))
+  (bytes-copy! image 16 (string->bytes/utf-8 "sector 0 is the label; the rest is the lesson's\n"))
+  (define img (build-path out "disk.img"))
+  (with-output-to-file img
+    #:exists 'replace
+    (lambda () (write-bytes image)))
+  img)
+
 (define (build-profile p)
   (define out (build-path build-dir (profile-name p)))
   (make-directory* out)
@@ -492,6 +514,8 @@
   (define romfs (if (null? programs)
                     '()
                     (list (build-romfs out (append programs lesson-files)))))
+  (unless (null? programs)
+    (build-disk out))
   (define objs
     (for/list ([src (in-list (append (profile-sources p) romfs))])
       (define obj (build-path out (string-append (path->string (file-name-from-path src)) ".o")))
@@ -515,10 +539,20 @@
 ;; --------------------------------------------------------------- QEMU sessions
 
 (define (qemu-args p elf)
+  ;; The unix profile's disk image (build-disk), as a virtio-blk device. The
+  ;; virt machine's virtio-mmio transports answer the legacy interface by
+  ;; default; the driver speaks the modern one (virtio 1.x), so they are
+  ;; told not to.
+  (define disk (build-path build-dir (profile-name p) "disk.img"))
   (append (list "-M" (profile-machine p)
                 "-cpu" (profile-cpu p)
                 "-kernel" (path->string elf)
-                "-nographic" "-no-reboot")))
+                "-nographic" "-no-reboot")
+          (if (file-exists? disk)
+              (list "-global" "virtio-mmio.force-legacy=false"
+                    "-drive" (string-append "file=" (path->string disk) ",if=none,format=raw,id=hd0")
+                    "-device" "virtio-blk-device,drive=hd0")
+              '())))
 
 (define (qemu-run p elf)
   (run/exit (qemu) (qemu-args p elf)))
