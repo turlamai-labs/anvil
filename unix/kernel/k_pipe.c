@@ -96,7 +96,11 @@ static int pipe_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t 
     struct k_pipe *p = pipe_of(file);
     if (p == NULL || n > K_PIPE_BYTES || p->readers == 0u) {
         /* More than the pipe holds would wait forever; nobody reading is
-         * a broken pipe, whatever the room. */
+         * a broken pipe, whatever the room: Unix tells the writer with
+         * SIGPIPE as well as with -1, and so does this. */
+        if (p != NULL && p->readers == 0u) {
+            k_proc_signal(k_proc_current(), K_SIG_PIPE);
+        }
         return -1;
     }
     if (n > K_PIPE_BYTES - p->count) {

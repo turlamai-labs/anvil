@@ -198,7 +198,11 @@
              "[unix  ] user reports 191117"
              "[unix  ] kmain: process 1 gone with code 10"
              "[unix  ] threads: all exited, back in kmain"
-             "ticks with the tick stopped")))
+             "ticks with the tick stopped"
+             "[signal] SIGALRM handler ran over the loop"
+             "[signal] SIGUSR1 handler ran as raise returned"
+             "killed by signal 15"
+             "gone with code 143")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 

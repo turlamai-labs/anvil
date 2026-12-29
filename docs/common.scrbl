@@ -163,5 +163,7 @@ Each milestone ends with a working image under QEMU and a smoke test in
   processes. M7: files. M8: scheduling, directories, copy on write, a
   RAM file system, the POSIX layer, 4 KB pages. M9: blocking pipes, a
   shell, @tt{sbrk}, @tt{select}. M10: tickless idle, the tick stopped on
-  the generic timer while every process sleeps.}
+  the generic timer while every process sleeps. M11: signals and alarms,
+  a handler entered through a trampoline and the registers kept by the
+  kernel.}
 ]

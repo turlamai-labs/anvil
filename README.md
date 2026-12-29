@@ -18,7 +18,7 @@ track holds its own kernel, compatibility layers, examples, board files
 and manual. The repository carries the name of the first system; "Anvil"
 alone means the RTOS, "Anvil and Bellows" the pair.
 
-**Status: Anvil milestone M6 complete, Bellows milestone M10 complete.**
+**Status: Anvil milestone M6 complete, Bellows milestone M11 complete.**
 Both tracks build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
 No board is qualified yet; the first targets are STM32F4 (Anvil) and
 i.MX6ULL (Bellows).
@@ -73,8 +73,8 @@ rtos/            Anvil
 unix/            Bellows
   kernel/          kernel threads, ELF loader, processes (fork with copy on write, execve, waitpid)
                    with a round-robin scheduler, files (devices, VFS, ROM fs, RAM fs, pipes),
-                   mmap, sbrk, select
-  compat/          POSIX layer (unistd, fcntl, pthread, sys/mman, sys/select)
+                   mmap, sbrk, select, signal
+  compat/          POSIX layer (unistd, fcntl, pthread, sys/mman, sys/select, signal)
   examples/        the lesson program, the shell and echo
   boards/          virt board driver and linker scripts
   docs/            the Bellows manual
@@ -124,7 +124,8 @@ and `racket tools/build.rkt build <track>` works there unchanged.
 | unix user mode | A program in the low half with its own TTBR0 table and unprivileged CPU mode, `svc` system calls in and out, a user fault stops the program and the kernel continues | No copy-on-write (M8) |
 | unix ELF | Programs are ELF files built apart from the kernel (`unix/boards/virt/user.ld`); `k_elf_load` parses, the kernel maps the segment page by page (`k_page`) and copies | No dynamic linking |
 | unix processes | Up to eight processes with an address space each, fork (copy on write: shared pages read-only, the first write copies one 4 KB page), wait, exit, zombies reaped by the parent, `waitpid` for any child, exec from a file with an argument vector (`execve`), sleep for a number of ticks, `mmap` of zeroed pages, `sbrk` (pages on demand), threads as processes sharing one address space (`k_space`), pipes as file vnodes (`k_pipe`: a read on an empty one blocks until a write or the last write end closes, which is the end of the file; a write to one nobody reads is refused), dup, dup2, `select` over a set of descriptors, a two-program shell (`/bin/sh` runs `/bin/echo`); a count of tables per page (`k_page.c`) | No priorities, no file-backed `mmap`, no mutex (no two threads run at once), the shell has no quotes, redirection or pipes |
-| unix posix | `unix/compat/posix`: `unistd.h`, `fcntl.h`, `pthread.h`, `sys/mman.h`, `sys/select.h`: static inline calls on the system calls (open, read, write, close, dup, dup2, pipe, fork, waitpid, getpid, execv, sbrk, sleep, mmap, select, pthread_create/join/exit) | No errno, no detached threads, no `select` timeout |
+| unix posix | `unix/compat/posix`: `unistd.h`, `fcntl.h`, `pthread.h`, `sys/mman.h`, `sys/select.h`, `signal.h`: static inline calls on the system calls (open, read, write, close, dup, dup2, pipe, fork, waitpid, getpid, execv, sbrk, sleep, mmap, select, pthread_create/join/exit, signal, raise, kill, alarm, sigprocmask) | No errno, no detached threads, no `select` timeout, no `sigaction` structure |
+| unix signals | Ten signals with their POSIX numbers (`K_SIG_*`), a pending word and a blocked word per process, delivery at the switch into a process or at the return from a system call (`signal_take`), a handler entered with the signal in `r0` and a user trampoline (`K_SYS_SIGRETURN`) that restores the saved registers, default or ignore dispositions, `kill` of one process or of every other one, `sigprocmask`, `alarm` in seconds delivered from the tick or the tickless wake, a `SIGKILL` ends a blocked process at once, a write to a pipe nobody reads sends `SIGPIPE`, handlers inherited across fork and reset by exec | Handlers do not nest (all other signals blocked while one runs), no `EINTR` (a blocking call is not interrupted by a signal with a handler), orphans of a killed parent stay zombies |
 | unix scheduling | Round-robin loop over the RUNNING processes (`k_proc_run`), a process yields or blocks in wait for a child that still runs (`K_SYS_YIELD`, `K_SYS_WAIT`, state BLOCKED), the tick interrupt preempts a process after two ticks (`hal_user_preempt`), tick count as a system call (`K_SYS_TICKS`) | No priorities, no sleep, no timers that wake a process (M8) |
 | unix files | Character devices (`k_dev`, the console as `/dev/console`), paths resolved one component at a time by the file system that owns them (`k_vfs`), directories listed by a read (`k_vfs_readdir`), open file descriptions shared by descriptors across fork (`k_file`), a ROM file system at `/bin` with directories as records of records that the build tool packs and `exec` loads from, a writable RAM file system at `/tmp` (`k_ramfs`, files as pages, `K_OPEN_CREAT`) | No "." and "..", no unlink, no disk (M8) |
 | unix threads | Cooperative round-robin kernel threads over a static array, caller-provided stacks, stack swap in assembly (`hal_ctx_switch`) | No pre-emption (timer-driven yield next) |
