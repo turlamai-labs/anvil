@@ -7,6 +7,18 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 16: a file system on the disk (`unix/kernel/k_diskfs.c`,
+  mounted at `/disk`). The format: a superblock, a block bitmap and an
+  inode table of 32 inodes of 32 bytes in the first four blocks, five
+  direct blocks and one indirect block per file (68096 bytes at most),
+  directories of 20-byte entries. The file system answers the VFS with
+  lookup, create, mkdir, remove, readdir, read, write and truncate through
+  the block layer, with no cache and no journal, every operation with
+  interrupts masked. The build tool's `mkfs` writes the same format (a
+  1 MiB image with `/motd` and `/etc/version`, written through to the host
+  file under QEMU) and the test checks the image for the entries the
+  lesson made. The sixteenth lesson; guide chapter.
+
 - Bellows milestone 15: a disk. A virtio-blk driver over the modern
   virtio-mmio transport (`unix/kernel/k_virtio_blk.c`: the board's regions
   through `hal_board_virtio_mmio` (`hal/bus.c`), feature negotiation, one
@@ -15,7 +27,7 @@ All notable changes to Anvil are recorded here. The format is based on
   sector, the block device as a `K_VNODE_BLK` file under `/dev` whose
   partial-sector writes change those bytes alone, a request with
   interrupts masked); `lseek` (`K_SYS_LSEEK`, `SEEK_SET`/`SEEK_CUR`/
-  `SEEK_END`) and `S_IFBLK`; the build tool writes the lesson's 64 KiB
+  `SEEK_END`) and `S_IFBLK`; the build tool writes the lesson's
   disk image and gives it to QEMU as a virtio-blk device (modern
   transports: `-global virtio-mmio.force-legacy=false`). The fifteenth
   lesson; guide chapter.

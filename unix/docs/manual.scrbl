@@ -1050,9 +1050,11 @@ system in pages. Milestone 15 adds the one thing a system keeps when the
 power goes: a disk, as a block device the kernel can read and write one
 sector at a time. The disk is QEMU's (@tt{-drive} and @tt{-device
 virtio-blk-device}), the driver is @filepath{unix/kernel/k_virtio_blk.c},
-and the disk shows as the file @tt{/dev/vblk}. No file system is on it
-yet: a program reads and writes the disk's bytes by position, which is
-what a file system will do under the hood next.
+and the disk shows as the file @tt{/dev/vblk}. The driver is what this
+milestone adds; the file system on the disk is the next one
+(@secref["guide-unix-diskfs"]), and a program can also read and write
+the disk's bytes by position, which is what a file system does under the
+hood.
 
 @bold{The bus, the queue, the device.} virtio is the way a virtual
 machine gives a guest its devices: a few registers in memory (the
@@ -1114,17 +1116,19 @@ name alone, as it does a character device.
 
 The fifteenth program (@filepath{unix/examples/user_hello.c}) checks it
 with one bit per fact: @tt{stat} says a block device of the disk's size
-(1, 2), the label the build wrote into sector 0 is what the first read
-sees (4), @tt{/dev} lists @tt{vblk} (8), a write at sector 5 and a read
-back at an offset in it agree (16), a write that starts three bytes
+(1, 2), the first read sees the magic the build wrote into sector 0 (4),
+@tt{/dev} lists @tt{vblk} (8), a write in one of the last sectors and a
+read back at an offset in it agree (16), a write that starts three bytes
 before a sector's end lands in two sectors (32), a write in the middle
 of a sector leaves the rest of it as it was (64), the end is the disk's
 size and a read there finds it (128), a position before the start and a
 position on a pipe are refused (256), and a second descriptor of the
-same disk starts at the label and sees what the first one wrote (512):
+same disk starts at the magic and sees what the first one wrote (512).
+The lesson's writes go to the last sectors of the disk, which the file
+system's image leaves alone:
 
 @verbatim{
-[unix  ] blk: virtio-blk at /dev/vblk, 128 sectors of 512 bytes (64 KiB)
+[unix  ] blk: virtio-blk at /dev/vblk, 2048 sectors of 512 bytes (1024 KiB)
 [disk] a block device: seek, a partial sector, two descriptors
 [unix  ] user reports 1023
 [unix  ] kmain: process 1 gone with code 15
@@ -1137,14 +1141,127 @@ same disk starts at the label and sees what the first one wrote (512):
   byte), and what the kernel wants from it (one sector in, one sector
   out). The block layer is the seam between the two: a file system asks
   for sectors and never knows the device.}
- @item{@bold{What is not here yet.} No file system on the disk (the next
-  milestone); one request at a time, by polling; no interrupt and no
-  wait queue for a disk; no cache of sectors, so a file system on it
-  would read the same sector many times; the legacy (version 1) virtio
+ @item{@bold{What is not here yet.} One request at a time, by polling; no
+  interrupt and no wait queue for a disk; no cache of sectors, so the
+  file system on it (@secref["guide-unix-diskfs"]) reads the same sector
+  many times; the legacy (version 1) virtio
   interface is refused, and QEMU's @tt{virt} machine offers it by default
   (@tt{-global virtio-mmio.force-legacy=false} in @filepath{tools/build.rkt});
   no device tree, so the driver walks the 32 regions; no @tt{ioctl}, so
   a program cannot ask the disk its geometry except through @tt{stat}.}
+]
+
+@section[#:tag "guide-unix-diskfs"]{Bellows: a file system on the disk}
+
+The disk of milestone 15 is a file with a position; this milestone puts
+a file system on it, @filepath{unix/kernel/k_diskfs.c}, mounted at
+@tt{/disk}. It is the first tree here whose files are still there when
+the board comes back: what a program writes goes through the block layer
+to the disk, and the next boot reads it. The build tool makes the disk
+image with the same format (@racket[build-disk] in
+@filepath{tools/build.rkt}: a superblock, the bitmap, the inode table,
+@tt{/motd} and @tt{/etc/version}), so the format is a contract between
+two programs in two languages, and the lesson reads what Racket wrote
+with the kernel's C code.
+
+@bold{The format.} A disk of @racket[K_BLK_SECTOR]-byte blocks has four
+kinds of them, in this order: the superblock (block 0: the magic
+@tt{BELLOWS-FS1}, a version, the number of blocks, of inodes, where the
+data starts, which inode is the root, and the blocks of the bitmap and the
+inode table), the block bitmap (block 1: one bit per block, set when
+used), the inode table (blocks 2 and 3: 32 inodes of 32 bytes) and the
+data (from block 4). An inode is what a file is: a type (free,
+directory, file), a link count, a size in bytes, five block numbers and
+one more block number, the @emph{indirect} block, which holds 128 block
+numbers of its own. A file is its size in bytes across its blocks, the
+first five by number and the rest through the indirect block, so a file
+is at most @racket[K_DISKFS_MAX_FILE] bytes (68096: 133 blocks); a block
+number 0 where the file has no block is a hole and reads as zeros. A
+directory is whole blocks of 20-byte entries, a name of 16 bytes and an
+inode number, 25 to a block, in its direct blocks alone (125 entries at
+most), and its size is always a whole number of blocks.
+
+@bold{The file system as a VFS citizen.} @racket[k_diskfs_mount] reads
+the superblock, checks that it describes a disk this code can mount (the
+bitmap covers the disk, the table holds the inodes, the disk is as large
+as the superblock says), reads the bitmap and registers itself with the
+mount table (@racket[k_vfs_mount]); from then on the path walk is the one
+of @secref["guide-unix-mkdir"]: the kernel hands the file system the
+clean path below @tt{/disk} and the file system answers with a vnode
+whose @racket[fs_data] is the inode number. The functions it answers are
+the ones the RAM file system answers (@filepath{unix/kernel/k_ramfs.c},
+the template for this file), and each of them is the same walk through
+inodes and directory entries, with the difference that every inode and
+every block is read from the disk when it is needed and written back when
+it changes.
+
+@bold{Blocks in, blocks out.} A write grows a file block by block: every
+block the write touches is taken before a byte is copied (so a disk that
+fills up leaves the file as it was), the inode is written once the
+blocks are known to be taken, the indirect block after that, and then the
+bytes are copied, a whole block written from the buffer and a partial one
+read, changed and written back. A block is taken by @racket[alloc_block]:
+the first clear bit in the bitmap from the first data block on, set and
+written to the disk, then the block is filled with zeros, so a new file
+never reads what another left in it. A read finds the block of a position
+by its index in the file (five direct, then one read of the indirect
+block), or a hole, and copies the part asked for.
+
+@bold{What it does not do, on purpose.} No cache: every read and write
+goes to the block device, and an inode is read from the disk each time it
+is needed (the three buffers in memory are the bitmap, one block in
+flight and the indirect block of the file being read or written). No
+journal: a reset in the middle of a write can leave the bitmap saying a
+block is used and no inode naming it, or the other way round, and the
+next mount would not notice; the order of the writes above is chosen so
+that the worse outcome is a lost block, never a block two files share.
+Every operation runs with interrupts masked (@racket[hal_critical_enter]),
+since two processes interleaving a read-modify-write of the same block
+would lose one of their writes, and the block device is polled, so the
+disk needs no interrupt. One indirect block and five direct blocks per
+file, one directory block per 25 entries, 32 inodes, and the image is 1
+MiB under QEMU.
+
+The sixteenth program (@filepath{unix/examples/user_hello.c}) checks it
+with one bit per fact: @tt{/disk} is a directory (1), @tt{/motd} has the
+size the build tool gave it (2) and the bytes (4), a directory made, a
+file created in it and grown to 600 bytes by five writes has its size
+(8), a read across the boundary of two writes gives both letters and the
+end of the file is where the size says (16), the directory lists the file
+(32), a file unlinked and made again under the same name reads only the
+new bytes (64), a directory with a file in it is not removed (128) and an
+empty one is (256), a file of seven blocks (five direct, two through the
+indirect block) reads across the end of the fifth block (512) and deep in
+the indirect block (1024), what the build tool wrote to @tt{/etc/version}
+is read by the kernel's code (2048), and a write past the largest file is
+refused and leaves the file as it was (4096). The test then looks at the
+image file itself (@racket[disk-image-has?] in @filepath{tools/build.rkt})
+for the entries the lesson made, which proves the bytes reached the disk
+and not only the kernel's memory:
+
+@verbatim{
+[unix  ] disk: bellows fs at /disk, 2048 blocks, 32 inodes
+dir /disk/d1:  f.txt
+[diskfs] a file system on the disk: files that outlive the board
+[unix  ] user reports 8191
+[unix  ] kmain: process 1 gone with code 16
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A file system is three
+  tables on the disk (what is free, what a file is, where its bytes are)
+  and the walks over them; the virtual file system is what lets this one
+  sit next to a ROM image and a RAM file system without the rest of the
+  kernel knowing which is which. The indirect block is the whole idea of
+  a Unix inode's addresses in miniature.}
+ @item{@bold{What is not here yet.} No cache and no write-back, so the
+  same block is read from the disk many times and every write waits for
+  the disk; no journal or consistency check at mount; no rename, no
+  links beyond the count, no metadata (owner, times, permissions), no
+  @tt{.} and @tt{..} on the disk; a file is at most 68096 bytes and a
+  directory 125 entries; one file system on one disk; @tt{exec} still
+  reads a program only from @tt{/bin}, so a program on the disk cannot be
+  run yet.}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
@@ -1914,6 +2031,24 @@ files together, each file up to @racket[K_RAMFS_MAX_PAGES] pages of
 removed by @tt{unlink} and @tt{rmdir}, gone at reset. A read or write
 goes a page at a time; a page the file never reached reads as zero
 (@secref["guide-unix-mkdir"]).}
+
+@subsection{The disk file system: @filepath{unix/kernel/k_diskfs.h}}
+
+@defproc[(k_diskfs_mount [blk_name string?] [blocks (or/c false/c box?)] [inodes (or/c false/c box?)]) boolean?]{Mounts
+the Bellows disk file system found on the block device @racket[blk_name]
+(@racket[k_blk_find]) at @tt{/disk}, read and write; @racket[blocks] and
+@racket[inodes], when boxes, receive what the superblock says. False
+when there is no such device, it cannot be written, or what is on it is
+not a Bellows file system of this version (the magic @tt{BELLOWS-FS1},
+version 1, a layout this code can mount). The format is in the header:
+the superblock, the block bitmap and the inode table in the first four
+blocks, 32 inodes of 32 bytes (type, links, size, five direct blocks, one
+indirect block of 128 block numbers), data from block 4; a directory is
+whole blocks of 20-byte entries (a name of 16 bytes and an inode number,
+25 to a block) in its direct blocks. A file is at most
+@racket[K_DISKFS_MAX_FILE] bytes; a write past it is refused. No cache,
+no journal; every operation runs with interrupts masked
+(@secref["guide-unix-diskfs"]).}
 
 @subsection{Pipes: @filepath{unix/kernel/k_pipe.h}}
 

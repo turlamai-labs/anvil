@@ -94,7 +94,7 @@
              "unix/kernel/k_dev.c" "unix/kernel/k_console.c" "unix/kernel/k_vfs.c"
              "unix/kernel/k_file.c" "unix/kernel/k_user.c" "unix/kernel/k_romfs.c"
              "unix/kernel/k_page.c" "unix/kernel/k_ramfs.c" "unix/kernel/k_pipe.c"
-             "unix/kernel/k_blk.c" "unix/kernel/k_virtio_blk.c"
+             "unix/kernel/k_blk.c" "unix/kernel/k_virtio_blk.c" "unix/kernel/k_diskfs.c"
              "hal/arm-a/context.c" "hal/arm-a/context.S"
              "unix/examples/main.c"
              "unix/boards/virt/board.c")
@@ -117,7 +117,8 @@
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] fs: " "bytes at /bin, console at /dev/console, ram at /tmp"
-             "[unix  ] blk: virtio-blk at /dev/vblk, 128 sectors of 512 bytes (64 KiB)"
+             "[unix  ] blk: virtio-blk at /dev/vblk, 2048 sectors of 512 bytes (1024 KiB)"
+             "[unix  ] disk: bellows fs at /disk, 2048 blocks, 32 inodes"
              "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] user reports 1"
              "hello from user mode"
@@ -219,7 +220,12 @@
              "gone with code 14"
              "[disk] a block device: seek, a partial sector, two descriptors"
              "user reports 1023"
-             "gone with code 15")))
+             "gone with code 15"
+             "[diskfs] a file system on the disk: files that outlive the board"
+             "dir /disk/d1:"
+             "  f.txt"
+             "user reports 8191"
+             "gone with code 16")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
@@ -484,22 +490,109 @@
       (printf "const unsigned g_romfs_size = sizeof(g_romfs);\n")))
   (relative-string blob))
 
-;; The unix profile's disk under QEMU: a raw image of 128 sectors of 512
+;; The unix profile's disk under QEMU: a raw image of 2048 sectors of 512
 ;; bytes, which QEMU shows the kernel as a virtio-blk device (qemu-args,
-;; -drive and -device virtio-blk-device). Sector 0 starts with a label the
-;; lesson reads back; the rest is zeros, which the lesson writes into and
-;; reads back from. The image is written under the build directory as
-;; disk.img every time, so a lesson's writes never outlive the build.
-(define disk-sectors 128)
+;; -drive and -device virtio-blk-device). The image is a Bellows disk file
+;; system (the format is in unix/kernel/k_diskfs.h), made here by mkfs:
+;; a superblock in sector 0, the block bitmap in sector 1, 32 inodes of 32
+;; bytes in sectors 2 and 3, data from sector 4. It holds "/motd" and
+;; "/etc/version", which the lesson reads back; what the lesson writes
+;; stays in the image until the next build, and disk-image-has? lets the
+;; test look at what the kernel wrote. The image is written under the
+;; build directory as disk.img every time.
+(define disk-sectors 2048)
+;; The inode table starts in this block and holds 32 inodes of 32 bytes
+;; in two blocks; the superblock (below) says so too.
+(define disk-itable-block 2)
+
+(define (bytes-u32-ref b off)
+  (for/sum ([i (in-range 4)])
+    (arithmetic-shift (bytes-ref b (+ off i)) (* 8 i))))
+
+(define (bytes-u32-set! b off v)
+  (for ([i (in-range 4)])
+    (bytes-set! b (+ off i) (bitwise-and #xff (arithmetic-shift v (* -8 i))))))
+
+(define (bitmap-set! b i)
+  (bytes-set! b (quotient i 8)
+              (bitwise-ior (bytes-ref b (quotient i 8)) (arithmetic-shift 1 (remainder i 8)))))
+
 (define (build-disk out)
   (define image (make-bytes (* 512 disk-sectors) 0))
-  (bytes-copy! image 0 (string->bytes/utf-8 "BELLOWS-DISK-V1\n"))
-  (bytes-copy! image 16 (string->bytes/utf-8 "sector 0 is the label; the rest is the lesson's\n"))
+  (define bitmap (make-bytes 512 0))
+  (define next-block 4)
+  (define next-inode 1)                   ; the root takes inode 1
+  ;; The next free data block, marked used in the bitmap.
+  (define (alloc!)
+    (define b next-block)
+    (set! next-block (+ next-block 1))
+    (bitmap-set! bitmap b)
+    b)
+  ;; An inode of 32 bytes: type (1 directory, 2 file), links, size, five
+  ;; direct blocks and one indirect block; its offset in the image.
+  (define (make-inode! type size)
+    (define ino next-inode)
+    (set! next-inode (+ next-inode 1))
+    (define off (+ (* 512 disk-itable-block) (* 32 ino)))
+    (bytes-set! image off type)
+    (bytes-set! image (+ off 2) 1)             ; links
+    (bytes-u32-set! image (+ off 4) size)
+    (values ino off))
+  ;; A directory of one block: entries of a 16-byte name and an inode
+  ;; number, 25 to a block; inode 0 is a free entry.
+  (define (make-dir!)
+    (define-values (ino off) (make-inode! 1 512))
+    (define block (alloc!))
+    (bytes-u32-set! image (+ off 8) block)
+    (values ino block))
+  (define (dir-add! block name ino)
+    (define added #f)
+    (for ([slot (in-range 25)] #:unless added)
+      (define off (+ (* 512 block) (* slot 20)))
+      (when (zero? (bytes-u32-ref image (+ off 16)))
+        (bytes-copy! image off (string->bytes/utf-8 (string-append name "\0")))
+        (bytes-u32-set! image (+ off 16) ino)
+        (set! added #t)))
+    (unless added (error 'build "directory block full")))
+  (define (make-file! data)
+    (define-values (ino off) (make-inode! 2 (bytes-length data)))
+    (define block (alloc!))
+    (bytes-u32-set! image (+ off 8) block)
+    (bytes-copy! image (* 512 block) data)
+    ino)
+  ;; The superblock.
+  (bytes-copy! image 0 (string->bytes/utf-8 "BELLOWS-FS1\0\0"))
+  (bytes-u32-set! image 12 1)                       ; version
+  (bytes-u32-set! image 16 disk-sectors)
+  (bytes-u32-set! image 20 32)                      ; inodes
+  (bytes-u32-set! image 24 4)                       ; first data block
+  (bytes-u32-set! image 28 1)                       ; the root inode
+  (bytes-u32-set! image 32 1)                       ; the block bitmap's block
+  (bytes-u32-set! image 36 2)                       ; the inode table's first block
+  (bytes-u32-set! image 40 2)                       ; blocks in the inode table
+  (for ([b (in-range 4)]) (bitmap-set! bitmap b))
+  ;; The contents: /motd and /etc/version.
+  (define-values (root root-block) (make-dir!))
+  (dir-add! root-block "motd" (make-file! #"hello from the disk\n"))
+  (define-values (etc etc-block) (make-dir!))
+  (dir-add! root-block "etc" etc)
+  (dir-add! etc-block "version" (make-file! #"disk image 1\n"))
+  (bytes-copy! image 512 bitmap)
   (define img (build-path out "disk.img"))
   (with-output-to-file img
     #:exists 'replace
     (lambda () (write-bytes image)))
   img)
+
+;; Whether the disk image under `out` holds a directory entry of that
+;; name (16 bytes, NUL-padded) with a non-zero inode after it: the test's
+;; proof that what the kernel wrote reached the disk.
+(define (disk-image-has? out name)
+  (define image (with-input-from-file (build-path out "disk.img") port->bytes))
+  (define needle (string->bytes/utf-8 (string-append name "\0")))
+  (for/or ([off (in-range 0 (- (bytes-length image) 20))])
+    (and (equal? (subbytes image off (+ off (bytes-length needle))) needle)
+         (positive? (bytes-u32-ref image (+ off 16))))))
 
 (define (build-profile p)
   (define out (build-path build-dir (profile-name p)))
@@ -542,7 +635,8 @@
   ;; The unix profile's disk image (build-disk), as a virtio-blk device. The
   ;; virt machine's virtio-mmio transports answer the legacy interface by
   ;; default; the driver speaks the modern one (virtio 1.x), so they are
-  ;; told not to.
+  ;; told not to. Writes go through to the host file before the guest's
+  ;; write completes, so disk-image-has? sees them after QEMU is killed.
   (define disk (build-path build-dir (profile-name p) "disk.img"))
   (append (list "-M" (profile-machine p)
                 "-cpu" (profile-cpu p)
@@ -550,7 +644,8 @@
                 "-nographic" "-no-reboot")
           (if (file-exists? disk)
               (list "-global" "virtio-mmio.force-legacy=false"
-                    "-drive" (string-append "file=" (path->string disk) ",if=none,format=raw,id=hd0")
+                    "-drive" (string-append "file=" (path->string disk)
+                                            ",if=none,format=raw,cache=writethrough,id=hd0")
                     "-device" "virtio-blk-device,drive=hd0")
               '())))
 
@@ -596,8 +691,13 @@
       (define elf (build-profile p))
       (printf "== ~a: boot under QEMU (~a) ==\n" name (profile-machine p))
       (define ok? (qemu-expect p elf))
-      (printf "== ~a: ~a ==\n\n" name (if ok? "PASS" "FAIL"))
-      (cons name ok?)))
+      ;; What the lesson wrote to the disk must be in the image, not only
+      ;; in the kernel's memory (unix only; the rtos profile has no disk).
+      (define disk-ok? (or (null? (profile-user-programs p))
+                           (and (disk-image-has? (build-path build-dir name) "d1")
+                                (disk-image-has? (build-path build-dir name) "f.txt"))))
+      (printf "== ~a: ~a ==\n\n" name (if (and ok? disk-ok?) "PASS" "FAIL"))
+      (cons name (and ok? disk-ok?))))
   (for ([r results])
     (printf "~a: ~a\n" (car r) (if (cdr r) "PASS" "FAIL")))
   (unless (andmap cdr results)

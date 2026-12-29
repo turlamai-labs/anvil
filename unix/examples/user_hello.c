@@ -69,6 +69,7 @@ static const char g_dirs[] = "[dirs] made, entered, cleaned and removed\n";
 static const char g_shell[] = "[shell] cd, a file, a pipeline and a background job\n";
 static const char g_stat[] = "[stat] a file, a directory, a device, a listing, a heap\n";
 static const char g_disk[] = "[disk] a block device: seek, a partial sector, two descriptors\n";
+static const char g_diskfs[] = "[diskfs] a file system on the disk: files that outlive the board\n";
 
 /* The first place `needle` (without its terminator) is in the `n` bytes
  * of `hay`, or NULL. */
@@ -737,17 +738,20 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
      * size and reading there finds it (128), a position before the start
      * and a position on a pipe are refused (256), and a second
      * descriptor of the same disk starts at 0 and sees what the first
-     * wrote (512). */
+     * wrote (512). The disk holds the Bellows file system (arg 16) in its
+     * first sectors, so this lesson's own writes go to the last sectors
+     * of the disk, which the image leaves alone. */
     if (arg == 15u) {
         int con = open(g_console, O_WRONLY);
         static const char disk_path[] = "/dev/vblk";
         static const char dev_dir[] = "/dev";
-        static const char label[] = "BELLOWS-DISK-V1\n";
+        static const char label[] = "BELLOWS-FS1";
         static const char five[] = "block five";
         static struct stat st;
         static char buf[32];
         uint32_t r = 0u;
-        uint32_t disk_bytes = 128u * 512u;
+        uint32_t disk_bytes = 2048u * 512u;
+        uint32_t base = 2040u * 512u;   /* the first of the last sectors */
         int fd = open(disk_path, O_RDWR);
         if (stat(disk_path, &st) == 0 && st.st_mode == S_IFBLK) {
             r += 1u;
@@ -768,30 +772,31 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         if (named == 1u) {
             r += 8u;
         }
-        /* Sector 5: the position comes from lseek, the write takes the
+        /* Sector base: the position comes from lseek, the write takes the
          * bytes at it, and a read at an offset in the sector sees part
          * of them. */
-        if (lseek(fd, 5u * 512u, SEEK_SET) == 5u * 512u && write(fd, five, 10u) == 10 &&
-            lseek(fd, 5u * 512u + 3u, SEEK_SET) == 5u * 512u + 3u && read(fd, buf, 7u) == 7 &&
+        if (lseek(fd, base, SEEK_SET) == (long)base && write(fd, five, 10u) == 10 &&
+            lseek(fd, base + 3u, SEEK_SET) == (long)(base + 3u) && read(fd, buf, 7u) == 7 &&
             find_in(buf, 7, "ck five") != NULL) {
             r += 16u;
         }
         /* A write that starts three bytes before a sector's end lands in
          * two sectors: a read across the same end gives the four bytes,
          * and the first byte of the next sector is the last of them. */
-        if (lseek(fd, 6u * 512u + 509u, SEEK_SET) == 6u * 512u + 509u &&
-            write(fd, "END!", 4u) == 4 && lseek(fd, 6u * 512u + 509u, SEEK_SET) >= 0 &&
+        if (lseek(fd, base + 512u + 509u, SEEK_SET) == (long)(base + 512u + 509u) &&
+            write(fd, "END!", 4u) == 4 && lseek(fd, base + 512u + 509u, SEEK_SET) >= 0 &&
             read(fd, buf, 4u) == 4 && find_in(buf, 4, "END!") != NULL &&
-            lseek(fd, 7u * 512u, SEEK_SET) == 7u * 512u && read(fd, buf, 1u) == 1 &&
-            buf[0] == '!') {
+            lseek(fd, base + 2u * 512u, SEEK_SET) == (long)(base + 2u * 512u) &&
+            read(fd, buf, 1u) == 1 && buf[0] == '!') {
             r += 32u;
         }
         /* A write in the middle of a sector changes those bytes alone:
          * the byte before and the one after stay zero, as the image made
          * them. */
-        if (lseek(fd, 8u * 512u + 1u, SEEK_SET) == 8u * 512u + 1u && write(fd, "odd!", 4u) == 4 &&
-            lseek(fd, 8u * 512u, SEEK_SET) == 8u * 512u && read(fd, buf, 6u) == 6 &&
-            buf[0] == 0 && buf[5] == 0 && find_in(buf + 1, 4, "odd!") != NULL) {
+        if (lseek(fd, base + 3u * 512u + 1u, SEEK_SET) == (long)(base + 3u * 512u + 1u) &&
+            write(fd, "odd!", 4u) == 4 && lseek(fd, base + 3u * 512u, SEEK_SET) == (long)(base + 3u * 512u) &&
+            read(fd, buf, 6u) == 6 && buf[0] == 0 && buf[5] == 0 &&
+            find_in(buf + 1, 4, "odd!") != NULL) {
             r += 64u;
         }
         long end = lseek(fd, 0, SEEK_END);
@@ -806,11 +811,11 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(pipe_fds[0]);
         close(pipe_fds[1]);
         /* A second descriptor: its position is its own, so it reads the
-         * label; the medium is the same one, so sector 5 holds what the
-         * first descriptor wrote into it. */
+         * label; the medium is the same one, so the sector the first
+         * descriptor wrote holds what it wrote into it. */
         int fd2 = open(disk_path, O_RDONLY);
         if (fd2 >= 0 && read(fd2, buf, 16u) == 16 && find_in(buf, 16, label) != NULL &&
-            lseek(fd2, 5u * 512u, SEEK_SET) == 5u * 512u && read(fd2, buf, 10u) == 10 &&
+            lseek(fd2, (long)base, SEEK_SET) == (long)base && read(fd2, buf, 10u) == 10 &&
             find_in(buf, 10, five) != NULL) {
             r += 512u;
         }
@@ -820,6 +825,157 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(con);
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 15u, 0u, 0u);
+    }
+
+    /* The file system on the disk (k_diskfs.c), mounted at /disk: what
+     * the build tool wrote into the image is there (/disk is a directory,
+     * /disk/motd has its size and its bytes, /disk/etc/version its bytes,
+     * 1, 2, 4, 2048), and what the program writes is in the file system's
+     * blocks on the disk: a directory made, a file created and grown to
+     * 600 bytes (8), read back where it was written (16) and listed in
+     * its directory (32), unlinked and made again under the same name,
+     * which reads only the new bytes (64), a directory that is not empty
+     * is not removed (128) and one that is, is (256), a file of 7 blocks
+     * reaches the block the inode names only through its indirect block,
+     * so the last direct block's end and the first indirect byte are read
+     * across (512) and a byte deep in the indirect block is read (1024),
+     * a write past the largest file is refused and leaves the file as it
+     * was (4096). The kernel's test then looks for "d1" and "f.txt" in
+     * the image file itself (tools/build.rkt, disk-image-has?). */
+    if (arg == 16u) {
+        int con = open(g_console, O_WRONLY);
+        static const char root[] = "/disk";
+        static const char motd_path[] = "/disk/motd";
+        static const char motd[] = "hello from the disk\n";
+        static const char ver_path[] = "/disk/etc/version";
+        static const char ver[] = "disk image 1\n";
+        static const char d1[] = "/disk/d1";
+        static const char f1[] = "/disk/d1/f.txt";
+        static const char d2[] = "/disk/d2";
+        static const char big[] = "/disk/big.txt";
+        static const char again[] = "second\n";
+        static struct stat st;
+        static char buf[128];
+        uint32_t r = 0u;
+        if (stat(root, &st) == 0 && st.st_mode == S_IFDIR) {
+            r += 1u;
+        }
+        if (stat(motd_path, &st) == 0 && st.st_size == sizeof(motd) - 1u) {
+            r += 2u;
+        }
+        int fd = open(motd_path, O_RDONLY);
+        if (fd >= 0 && read(fd, buf, sizeof(motd) - 1u) == (int)(sizeof(motd) - 1u) &&
+            find_in(buf, (int)(sizeof(motd) - 1u), motd) != NULL && read(fd, buf, 1u) == 0) {
+            r += 4u;
+        }
+        close(fd);
+        /* A directory, a file in it, grown by five writes of 120 bytes,
+         * each of one letter. */
+        if (mkdir(d1) == 0) {
+            fd = open(f1, O_RDWR | O_CREAT);
+            uint32_t written = 0u;
+            for (unsigned i = 0u; i < 5u; i++) {
+                for (unsigned j = 0u; j < 120u; j++) {
+                    buf[j] = (char)('A' + i);
+                }
+                written += (uint32_t)write(fd, buf, 120u);
+            }
+            close(fd);
+            if (written == 600u && stat(f1, &st) == 0 && st.st_size == 600u && st.st_mode == S_IFREG) {
+                r += 8u;
+            }
+        }
+        fd = open(f1, O_RDONLY);
+        /* Byte 119 is the last of the first write and byte 120 the first
+         * of the second: a read across the two writes gives both letters,
+         * and a read at the end of the file finds nothing. */
+        if (fd >= 0 && lseek(fd, 119, SEEK_SET) == 119 && read(fd, buf, 3u) == 3 &&
+            buf[0] == 'A' && buf[1] == 'B' && buf[2] == 'B' && lseek(fd, 600, SEEK_SET) == 600 &&
+            read(fd, buf, 1u) == 0) {
+            r += 16u;
+        }
+        close(fd);
+        DIR *dir = opendir(d1);
+        struct dirent *entry;
+        unsigned entries = 0u;
+        int seen = 0;
+        while (dir != NULL && (entry = readdir(dir)) != NULL) {
+            entries++;
+            seen += find_in(entry->d_name, (int)sizeof(entry->d_name), "f.txt") != NULL ? 1 : 0;
+        }
+        closedir(dir);
+        list_dir(con, "dir /disk/d1:", d1);
+        if (entries == 1u && seen == 1) {
+            r += 32u;
+        }
+        /* Unlinked and made again under the same name: the new file has
+         * only what was written to it. */
+        fd = -1;
+        int fresh = -1;
+        if (unlink(f1) == 0 && stat(f1, &st) == -1) {
+            fd = open(f1, O_RDWR | O_CREAT);
+            fresh = (int)write(fd, again, sizeof(again) - 1u);
+            close(fd);
+            fd = open(f1, O_RDONLY);
+        }
+        if (fd >= 0 && fresh == (int)(sizeof(again) - 1u) && read(fd, buf, 16u) == (int)(sizeof(again) - 1u) &&
+            find_in(buf, (int)(sizeof(again) - 1u), again) != NULL && stat(f1, &st) == 0 &&
+            st.st_size == sizeof(again) - 1u) {
+            r += 64u;
+        }
+        close(fd);
+        /* A directory with a file in it stays (128); an empty one goes (256). */
+        if (rmdir(d1) == -1) {
+            r += 128u;
+        }
+        if (mkdir(d2) == 0 && rmdir(d2) == 0 && stat(d2, &st) == -1) {
+            r += 256u;
+        }
+        /* Seven blocks: 5 direct, 2 through the indirect block. Each
+         * write is 128 bytes of one letter, 28 of them, the letter from
+         * the write's number. */
+        fd = open(big, O_RDWR | O_CREAT);
+        uint32_t written = 0u;
+        for (unsigned i = 0u; i < 28u; i++) {
+            for (unsigned j = 0u; j < 128u; j++) {
+                buf[j] = (char)('a' + i);
+            }
+            written += (uint32_t)write(fd, buf, 128u);
+        }
+        if (written == 3584u && stat(big, &st) == 0 && st.st_size == 3584) {
+            /* The last byte of the fifth block is in write 19 and the
+             * first byte of the sixth in write 20. */
+            if (lseek(fd, 5u * 512u - 1u, SEEK_SET) == 5u * 512u - 1 && read(fd, buf, 3u) == 3 &&
+                buf[0] == 't' && buf[1] == 'u' && buf[2] == 'u') {
+                r += 512u;
+            }
+            /* Byte 6 * 512 + 5 is in write 24. */
+            if (lseek(fd, 6u * 512u + 5u, SEEK_SET) == 6u * 512u + 5 && read(fd, buf, 7u) == 7) {
+                unsigned ok = 0u;
+                for (unsigned j = 0u; j < 7u; j++) {
+                    ok += buf[j] == 'y' ? 1u : 0u;
+                }
+                r += ok == 7u ? 1024u : 0u;
+            }
+            /* Past the largest file: refused, and the file keeps its size. */
+            if (lseek(fd, 68096, SEEK_SET) == 68096 && write(fd, "x", 1u) == -1 &&
+                stat(big, &st) == 0 && st.st_size == 3584) {
+                r += 4096u;
+            }
+        }
+        close(fd);
+        /* What the build tool wrote, read by the kernel's code: the two
+         * agree on the format. */
+        fd = open(ver_path, O_RDONLY);
+        if (fd >= 0 && read(fd, buf, sizeof(ver) - 1u) == (int)(sizeof(ver) - 1u) &&
+            find_in(buf, (int)(sizeof(ver) - 1u), ver) != NULL && read(fd, buf, 1u) == 0) {
+            r += 2048u;
+        }
+        close(fd);
+        write(con, g_diskfs, sizeof(g_diskfs) - 1u);
+        close(con);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 16u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

@@ -35,6 +35,7 @@ milestones additionally require a run on the real board.
 | M13 | A shell with pipes, redirection, `cd` and background jobs: words and operators (`sh.c` `next_token`: quotes keep blanks, a backslash takes the next character; `parse` makes a job of up to three programs with `<`, `>`, `|`, `&`), one child per program with a pipe between neighbours and files `dup2`'d onto 0 and 1, built-in `exit`, `cd`, `mkdir`, `rmdir`, `waitpid` with `WNOHANG` (`-1` when there is no child), background children collected before each prompt and at exit, `O_TRUNC` through the `truncate` hook of a vnode (`k_vfs.h`, `k_ramfs`), the position of an open file moved by a write, `/bin/cat`; guide chapter | done |
 | M14 | `stat` (`K_SYS_STAT`, `k_file_stat`: a lookup's kind and a file's size; `sys/stat.h` with the kernel's kinds), `opendir`/`readdir`/`closedir` (`dirent.h`) over the file layer's one name per read, `/bin/ls` (a name per line, `/` after a directory, the size after a file), a heap over `sbrk` (`stdlib.h`: `malloc`, `free`, `calloc`, `realloc`; an 8-byte header per block, a free list, the heap grows by a page when nothing fits); guide chapter | done |
 | M15 | A disk: a virtio-blk driver over the modern virtio-mmio transport (`unix/kernel/k_virtio_blk.c`: the board's regions through `hal_board_virtio_mmio` in `hal/bus.c`, feature negotiation, one split queue of 8 descriptors, polling, no interrupt), the block layer (`k_blk.c`: a table of devices that move one 512-byte sector, the vnode of a `K_VNODE_BLK` under `/dev` with partial-sector reads and read-modify-write, a request with interrupts masked), `lseek` (`K_SYS_LSEEK`, `k_file_lseek`; `S_IFBLK`), the disk image of the lesson built by the build tool; guide chapter | done |
+| M16 | A file system on the disk (`unix/kernel/k_diskfs.c`, mounted at `/disk`: a superblock, a block bitmap and an inode table of 32 inodes of 32 bytes in the first four blocks, five direct blocks and one indirect block per file, directories of 20-byte entries, lookup/create/mkdir/remove/readdir/read/write/truncate through the block layer, every operation with interrupts masked, no cache and no journal), the build tool's `mkfs` writes the same format (1 MiB image with `/motd` and `/etc/version`) and the test checks the image for what the lesson wrote (`disk-image-has?`); guide chapter | done |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared
@@ -45,7 +46,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M15 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M16 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |
