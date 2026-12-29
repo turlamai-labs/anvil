@@ -39,6 +39,7 @@ milestones additionally require a run on the real board.
 | M17 | A program on the disk: the loader reads an ELF through a vnode (`k_elf_load_file`/`k_elf_check_file`: the headers through a reader, each segment handed its file offset and read into its pages through the vnode), so `exec` and `spawn` load a program from the RAM file system or the disk; the lesson copies `/bin/echo` to `/disk/echo` and runs the copy; guide chapter | done |
 | M18 | The environment: `execve` takes an environment as well as an argument vector (`k_proc_execve` with `envp`: strings read out of the old image, written onto the new stack, the array's address in r2; `K_PROC_ENV_MAX`), `environ` and `getenv` (`unistd.h`), the shell keeps a table of names (`NAME=value`, `export`, `$NAME`, a program without a `/` looked up in every directory of `PATH`), `/bin/env`; the lesson sets two names and execs `env`; guide chapter | done |
 | M19 | Names of a file: `link` (`K_SYS_LINK`, `k_vfs_link`, the disk file system's second entry for an inode and its count of links; the file is gone at the last name) and `rename` (`K_SYS_RENAME`, `k_vfs_rename`: what the new name named is removed first, both paths in one mount; the disk file system and the RAM file system, where an entry keeps its pages and changes parent), a descriptor open across a rename, the order of writes that keeps a file reachable; `stdio.h` with `rename`, `unistd.h` `link`, the shell's `mv` and `ln`; the lesson checks each and the refusals; guide chapter | done |
+| M20 | A file in memory: `mmap` of a descriptor (`K_SYS_MMAPFILE`: a record of the space holds a copy of the vnode, the range, the offset and shared or private; the pages are read through the vnode at the first touch, `hal_user_fault` then `fmap_fill`), private mappings as read-only pages under copy on write, shared mappings written back page by page at `munmap` (`K_SYS_MUNMAP`) and when the space is released; fork copies the space's break, next mapping and records; `sys/mman.h` in the POSIX form with `MAP_SHARED`, `MAP_PRIVATE`, `MAP_FAILED` and `munmap`; the lesson checks each and the refusals; guide chapter | done |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared
@@ -49,7 +50,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M19 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M20 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |

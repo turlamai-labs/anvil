@@ -31,7 +31,11 @@
 (define repo-root (simplify-path (build-path tools-dir 'up)))
 (define build-dir (build-path repo-root "build"))
 
-(struct profile (name machine cpu march-flags linker-script sources user-programs qemu-expect)
+;; A profile's qemu-expect lines are matched in the order the kernel
+;; prints them (expect-in-order #t), or each one wherever it comes
+;; (#f: the lines of tasks that interleave, listed by subsystem).
+(struct profile (name machine cpu march-flags linker-script sources user-programs
+                 qemu-expect expect-in-order)
   #:transparent)
 
 (define common-cflags
@@ -81,7 +85,8 @@
              "[freertos] mutex taken"
              "[autosar ] init in mode 1" "[autosar ] cyclic 3"
              "[autosar ] event 0x2 from ISR" "[autosar ] event 0x1 from cyclic task"
-             "[autosar ] resource released" "[autosar ] spinlock released")))
+             "[autosar ] resource released" "[autosar ] spinlock released")
+           #f))
 
 (define unix-profile
   (profile "unix" "virt" "cortex-a7"
@@ -109,17 +114,15 @@
              ("unix/examples/ls.c" . "unix/boards/virt/user.ld")
              ("unix/examples/env.c" . "unix/boards/virt/user.ld"))
            '("=== anvil / unix profile ==="
-             "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
-             "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
              "mmu    : on, 131 sections"
-             "[unix  ] mmu on: 131 sections"
-             "[unix  ] threads: 4 created, starting"
-             "[unix  ] thread ping: round 1 (ping)"
-             "[unix  ] thread pong: round 2 (pong)"
-             "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] fs: " "bytes at /bin, console at /dev/console, ram at /tmp"
              "[unix  ] blk: virtio-blk at /dev/vblk, 2048 sectors of 512 bytes (1024 KiB)"
              "[unix  ] disk: bellows fs at /disk, 2048 blocks, 32 inodes"
+             "[unix  ] 10 ticks = 1 s" "[unix  ] SGI 0 pended from thread mode"
+             "[unix  ] SGI 0 handled" "[unix  ] uptime 3 s"
+             "[unix  ] mmu on: 131 sections"
+             "[unix  ] threads: 4 created, starting"
+             "[unix  ] thread ping: round 1 (ping)"
              "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] user reports 1"
              "hello from user mode"
@@ -189,8 +192,8 @@
              "[unix  ] proc 1 (user_hello): /bin/user_hello, "
              "[unix  ] proc 1 forked: proc 2"
              "[unix  ] proc 1: pipe read waits"
-             "pipe: ping after a wait"
              "[unix  ] proc 2 (user_hello) exited with code 3"
+             "pipe: ping after a wait"
              "[unix  ] proc 2 reaped"
              "[unix  ] user reports 3411"
              "[unix  ] proc 1 (user_hello) exited with code 3"
@@ -203,8 +206,6 @@
              "[unix  ] kmain: process 1 gone with code 9"
              "[unix  ] user reports 191117"
              "[unix  ] kmain: process 1 gone with code 10"
-             "[unix  ] threads: all exited, back in kmain"
-             "ticks with the tick stopped"
              "[signal] SIGALRM handler ran over the loop"
              "[signal] SIGUSR1 handler ran as raise returned"
              "killed by signal 15"
@@ -222,19 +223,30 @@
              "[disk] a block device: seek, a partial sector, two descriptors"
              "user reports 1023"
              "gone with code 15"
-             "[diskfs] a file system on the disk: files that outlive the board"
              "dir /disk/d1:"
              "  f.txt"
+             "[diskfs] a file system on the disk: files that outlive the board"
              "user reports 8191"
              "gone with code 16"
              "user reports 3"
-             "from the disk"
              "[unix  ] proc 1 (echo): exec 4508 bytes from /disk/echo with 2 arguments"
+             "from the disk"
              "user reports 21"
              "[unix  ] proc 1 (env): exec"
              "HOME=/disk"
              "LESSON=18"
-             "user reports 1023")))
+             "user reports 1023"
+             "gone with code 19"
+             "maps 2 pages of mapped20"
+             "page 1 of the file"
+             "unmapped mapped20, 0 pages written back"
+             "user reports 255"
+             "gone with code 20"
+             "[unix  ] thread pong: round 2 (pong)"
+             "[unix  ] thread zoom: round 3 (zoom)"
+             "[unix  ] threads: all exited, back in kmain"
+             "[unix  ] idle: 2 sleeps, 20 ticks with the tick stopped")
+           #t))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))
 
@@ -662,7 +674,12 @@
   (run/exit (qemu) (qemu-args p elf)))
 
 ;; Boots the ELF under QEMU, streams output, and succeeds once every expected
-;; line has been seen. Fails on timeout.
+;; Boots the ELF under QEMU, streams output, and succeeds once every expected
+;; line has been seen. In order (profile expect-in-order): each line of
+;; output takes off every expected line it holds, from the front of the
+;; list, and a report line that repeats an earlier lesson's value is not a
+;; pass of the later lesson. Out of order: each line wherever it comes
+;; (tasks that interleave). Fails on timeout.
 (define (qemu-expect p elf [timeout-sec 30])
   (define args (qemu-args p elf))
   (define-values (proc out _in _err)
@@ -675,6 +692,10 @@
                 (channel-put lines l)
                 (loop)))))
   (define deadline (+ (current-inexact-milliseconds) (* 1000 timeout-sec)))
+  (define (take-front l remaining)
+    (if (and (pair? remaining) (string-contains? l (car remaining)))
+        (take-front l (cdr remaining))
+        remaining))
   (define ok?
     (let loop ([remaining (profile-qemu-expect p)])
       (cond
@@ -686,7 +707,9 @@
            [(not l) (loop remaining)]
            [else
             (displayln l)
-            (loop (filter (lambda (e) (not (string-contains? l e))) remaining))])])))
+            (loop (if (profile-expect-in-order p)
+                      (take-front l remaining)
+                      (filter (lambda (e) (not (string-contains? l e))) remaining)))])])))
   (subprocess-kill proc #t)
   (subprocess-wait proc)
   ok?)

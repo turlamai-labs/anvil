@@ -179,6 +179,20 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * or -1 when the first is not a file, the two are not in one file
  * system, the file system has no links or the name is taken. */
 #define K_SYS_LINK 46u
+/* mmap of a file: a0 a descriptor of a readable file, a1 the length in
+ * bytes (rounded up to pages), a2 the offset in the file (a multiple
+ * of the page size) with bit 31 set for a shared mapping. The pages
+ * are read from the file when first touched. Returns the address of the
+ * first page, or -1 on a bad descriptor, a file that cannot be read
+ * through its vnode (a pipe, a device), a misaligned offset, or when
+ * the space has no mapping record left (K_SPACE_FMAPS, 4). */
+#define K_SYS_MMAPFILE 47u
+/* munmap: a0 an address, a1 a length in bytes. Every page in the range is
+ * unmapped and given back; a shared file mapping that starts at the
+ * address is written back to the file first (what it had at the end of
+ * the mapping is not made longer). Returns 0, or -1 when no page of the
+ * range was mapped. */
+#define K_SYS_MUNMAP 48u
 
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */

@@ -171,6 +171,16 @@ int k_file_rename(const char *from, const char *to, const char *cwd)
     return k_vfs_rename(from, to, cwd) ? 0 : -1;
 }
 
+bool k_file_vnode(k_pid pid, int fd, k_vnode *out)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL) {
+        return false;
+    }
+    *out = f->vnode;
+    return true;
+}
+
 int k_file_dup(k_pid pid, int fd)
 {
     struct k_file *f = desc_get(pid, fd);
