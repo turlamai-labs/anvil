@@ -45,6 +45,11 @@ typedef enum {
 
 typedef struct k_vnode k_vnode;
 
+/* Makes *out a vnode of no kind with the name and nothing else: every
+ * function pointer NULL. Every file system starts here and fills in what
+ * it has, so a field added here later is NULL where nobody set it. */
+void k_vnode_init(k_vnode *out, const char *name);
+
 /* Lists a directory: the name of the entry at `index`, or false past the
  * last one. The file system that answered the vnode answers this too. */
 typedef bool (*k_vfs_readdir_fn)(const k_vnode *dir, uint32_t index, const char **name);
@@ -58,6 +63,21 @@ typedef int (*k_vfs_read_fn)(const k_vnode *file, uint32_t pos, uint8_t *buf, ui
  * file system has no room. */
 typedef int (*k_vfs_write_fn)(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
 
+/* What a read or write function returns when it has nothing now but
+ * would later (a pipe with no bytes in it, no room left in it). The file
+ * layer then blocks the process on the vnode (block, below) and the call
+ * is made again once something woke it. */
+#define K_VFS_WOULD_BLOCK (-2)
+
+/* Three functions of a vnode that can be waited on (a pipe); NULL for a
+ * file. opened and closed: a description of the vnode was made or given
+ * up (k_file.h), which is how the vnode knows who is left on the other
+ * side, and so when a read is at the end of the file. block: the process
+ * waits for what the call wants (write: room, otherwise bytes); never
+ * returns to the caller, the call is made again instead (k_proc.h). */
+typedef void (*k_vfs_notify_fn)(const k_vnode *v);
+typedef void (*k_vfs_block_fn)(const k_vnode *v, bool write) __attribute__((noreturn));
+
 struct k_vnode {
     k_vnode_kind kind;
     const char *name;            /* the last component of the path */
@@ -70,6 +90,9 @@ struct k_vnode {
     k_vfs_readdir_fn readdir;    /* K_VNODE_DIR, NULL otherwise */
     k_vfs_read_fn read;          /* K_VNODE_FILE, NULL otherwise */
     k_vfs_write_fn write;        /* K_VNODE_FILE, NULL for a read-only file system */
+    k_vfs_notify_fn opened;      /* NULL unless the vnode can be waited on */
+    k_vfs_notify_fn closed;
+    k_vfs_block_fn block;
 };
 
 /* Fills *out with the thing the file system holds at that path: the path

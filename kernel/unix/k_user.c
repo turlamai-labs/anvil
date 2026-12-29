@@ -9,6 +9,7 @@
 
 #include <lib/string.h>
 
+#include <kernel/unix/k_proc.h>
 #include <kernel/unix/k_user.h>
 
 void k_user_in(uint8_t *dst, uint32_t src, uint32_t n)
@@ -18,6 +19,9 @@ void k_user_in(uint8_t *dst, uint32_t src, uint32_t n)
 
 void k_user_out(uint32_t dst, const uint8_t *src, uint32_t n)
 {
+    /* A write by the kernel is the program's write: a page it shares
+     * with a forked copy is copied first (k_proc.h). */
+    k_proc_user_writable(dst, n);
     memcpy((uint8_t *)(uintptr_t)dst, src, n);
 }
 

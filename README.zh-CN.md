@@ -64,8 +64,8 @@ docs/        路线图、ADR、HISTORY、Scribble 手册
 | unix 内存 | 内核在高半区（TTBR1），`startup.S` 里的引导页表，1 MB section，RAM 与设备两种属性，abort 报告出错地址（ADR 0004）；用户页表通过 HAL 池里的二级页表映射 4 KB 页（`HAL_MMU_L2_TABLES`） | 无大页、无 ASID（切进程即刷 TLB） |
 | unix 用户态 | 程序运行在低半区，有自己的 TTBR0 页表和非特权 CPU 模式，`svc` 系统调用进出，用户态异常只终止程序，内核继续运行 | 无写时复制（M8） |
 | unix ELF | 程序是独立于内核构建的 ELF 文件（`boards/virt/user.ld`）；`k_elf_load` 解析，内核逐页映射并拷入（`k_page`） | 无动态链接 |
-| unix 进程 | 最多 8 个进程，各自有地址空间；fork（写时复制：共享页只读，首次写入只拷那一 4 KB 页）、wait、exit，父进程回收僵尸进程，exec 从文件换程序；sleep 若干 tick、mmap 匿名零页、线程即共享一个地址空间的进程（`k_space`）、管道即文件 vnode（`k_pipe`）、dup；每页记录映射它的表数（`k_page.c`） | 无优先级、无 `brk`、无文件映射、无互斥锁（两个线程从不同时运行） |
-| unix posix | `compat/posix`：`unistd.h`、`fcntl.h`、`pthread.h`、`sys/mman.h`，全部是包在系统调用上的 static inline（open、read、write、close、dup、pipe、fork、waitpid、getpid、sleep、mmap、pthread_create/join/exit） | 无 errno、无分离线程、管道不阻塞 |
+| unix 进程 | 最多 8 个进程，各自有地址空间；fork（写时复制：共享页只读，首次写入只拷那一 4 KB 页）、wait、exit，父进程回收僵尸进程，exec 从文件换程序；sleep 若干 tick、mmap 匿名零页、线程即共享一个地址空间的进程（`k_space`）、管道即文件 vnode（`k_pipe`：读空管道会阻塞，直到有写入或最后一个写端关闭——即文件结束；无人读时写入被拒绝）、dup；每页记录映射它的表数（`k_page.c`） | 无优先级、无 `brk`、无文件映射、无互斥锁（两个线程从不同时运行） |
+| unix posix | `compat/posix`：`unistd.h`、`fcntl.h`、`pthread.h`、`sys/mman.h`，全部是包在系统调用上的 static inline（open、read、write、close、dup、pipe、fork、waitpid、getpid、sleep、mmap、pthread_create/join/exit） | 无 errno、无分离线程、无 `select` |
 | unix 调度 | 在 RUNNING 进程间轮转的调度循环（`k_proc_run`），进程可主动让出，或在 wait 等待仍在运行的子进程时阻塞（`K_SYS_YIELD`、`K_SYS_WAIT`，状态 BLOCKED），tick 中断在两个 tick 后抢占（`hal_user_preempt`），tick 计数可作系统调用读取（`K_SYS_TICKS`） | 无优先级、无 sleep、无定时唤醒（M8） |
 | unix 文件 | 字符设备（`k_dev`，控制台即 `/dev/console`），路径由拥有它的文件系统逐段解析（`k_vfs`），目录用 read 逐项列出（`k_vfs_readdir`），打开文件描述在 fork 间共享（`k_file`），构建工具打包的 ROM 文件系统挂在 `/bin`（目录是记录套记录），exec 从中装入；可写的 RAM 文件系统挂在 `/tmp`（`k_ramfs`，文件按页存放，`K_OPEN_CREAT` 建文件） | 无 "." 和 ".."、无 unlink、无磁盘（M8） |
 | unix 线程 | 协作式轮转内核线程，静态数组，调用方提供栈，栈切换用汇编实现（`hal_ctx_switch`） | 无抢占（下一步：定时器触发让出） |

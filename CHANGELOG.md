@@ -7,6 +7,27 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Unix: blocking pipes (Milestone 9 (1)). A read on an empty pipe blocks
+  until a write puts bytes in or the last write end is closed (then it
+  returns 0, the end of the file); a write that does not fit blocks until
+  a read makes room; a write with no read end open is refused. A process
+  blocked in a call is restarted, not resumed: k_proc_block and
+  k_proc_wake (kernel/unix/k_proc.c) back the saved pc up to the svc
+  instruction (hal_user_ctx_restart) so the call is made again when the
+  process runs. Vnodes gained three hooks (k_vfs.h: opened, closed,
+  block) and K_VFS_WOULD_BLOCK as the answer "not now, later"; vnodes
+  are made in one place (k_vnode_init), which zeroes them. The lesson's
+  eighth run forks, blocks on the pipe, sees the end of the file and a
+  broken pipe. Manual chapter "Unix: waiting for the other side".
+
+### Fixed
+
+- Unix: the kernel's copy into a program's memory after a read
+  (k_user_out) was a write the program's fault handler never saw, so
+  after a fork it hit the read-only shared page (a fault) or, had the
+  table let the kernel through, would have written into the page the
+  other process reads. k_proc_user_writable copies the page first; the
+  kernel's write is the program's write.
 - Unix: the POSIX layer (compat/posix: unistd.h, fcntl.h, pthread.h,
   sys/mman.h), static inline calls on the system calls: open, read,
   write, close, dup, pipe, fork, waitpid, getpid, sleep, mmap,

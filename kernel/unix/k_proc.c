@@ -40,6 +40,7 @@ struct k_proc {
     k_pid parent;
     k_pid waiting;        /* the child a BLOCKED process waits for */
     uint32_t wake_tick;   /* 0: not asleep; else the tick sleep ends at */
+    bool restart;         /* blocked in a call (k_proc_block): run the call again when woken */
     uint32_t arg;
     uint32_t exit_code;
     bool faulted;
@@ -235,6 +236,7 @@ k_pid k_proc_spawn(const char *path, uint32_t arg)
     p->parent = K_PID_NONE;
     p->waiting = K_PID_NONE;
     p->wake_tick = 0u;
+    p->restart = false;
     p->thread_stack = 0u;
     ctx_start(&p->ctx, entry, arg);
     k_printf("[unix  ] proc %" PRIu32 " (%s): %s, %" PRIu32 " bytes, entry %#" PRIx32 "\n",
@@ -386,6 +388,21 @@ bool hal_user_preempt(const hal_user_ctx *saved)
 
 /* Suspend the calling process: its registers are in its context and
  * the kernel's loop takes it from there. Never returns. */
+static void suspend_current(void) __attribute__((noreturn));
+
+void k_proc_block(void)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (!cur) {
+        hal_panic("k_proc: block outside k_proc_run");
+    }
+    cur->waiting = K_PID_NONE;
+    cur->wake_tick = 0u;
+    cur->restart = true;
+    cur->state = K_PROC_BLOCKED;
+    suspend_current();
+}
+
 static void suspend_current(void)
 {
     struct k_proc *cur = proc_slot(s_current);
@@ -393,20 +410,35 @@ static void suspend_current(void)
     hal_user_resume(HAL_USER_SUSPENDED, 0);
 }
 
-/* Copy on write (see fork): a write to a page the process maps
- * read-only. More than one table maps it: a new page holds the copy for
- * the writer, the shared one loses a table. One table left (the other
- * side copied first): the page is the writer's own, made writable where
- * it is. Either way the instruction is retried. */
-bool hal_user_fault(uint32_t far, bool write)
+void k_proc_wake(k_pid pid)
 {
-    struct k_proc *cur = proc_slot(s_current);
-    if (!cur || !write || far >= 0x80000000u) {
+    struct k_proc *p = proc_slot(pid);
+    if (p && p->state == K_PROC_BLOCKED && p->restart) {
+        p->restart = false;
+        /* The saved pc is after the trap instruction: back it up, and
+         * the resumed program makes the call again. */
+        hal_user_ctx_restart(&p->ctx);
+        p->state = K_PROC_RUNNING;
+    }
+}
+
+/* Copy on write (see fork) for one page the current process maps, which
+ * it is about to write: a write to a page more than one table maps. A
+ * new page holds the copy for the writer, the shared one loses a table.
+ * One table left (the other side copied first): the page is the
+ * writer's own, made writable where it is. False when the page is not
+ * the process's to write (not mapped, or not from the arena). */
+static bool cow_page(struct k_proc *cur, uint32_t va)
+{
+    uintptr_t pa;
+    bool writable;
+    if (!hal_mmu_user_page(cur->space->table, va, &pa, &writable)) {
         return false;
     }
-    uintptr_t va = far & ~(HAL_MMU_PAGE - 1u), pa;
-    bool writable;
-    if (!hal_mmu_user_page(cur->space->table, va, &pa, &writable) || writable || !k_page_in_arena(pa)) {
+    if (writable) {
+        return true;
+    }
+    if (!k_page_in_arena(pa)) {
         return false;
     }
     uint32_t refs = k_page_refs(pa);
@@ -429,8 +461,37 @@ bool hal_user_fault(uint32_t far, bool write)
     hal_mmu_user_map(cur->space->table, va, own, HAL_MMU_PAGE);
     hal_mmu_tlb_flush();
     k_printf("[unix  ] proc %" PRIu32 " (%s): copy on write at %#" PRIx32 "\n", (uint32_t)s_current,
-             cur->name, (uint32_t)va);
+             cur->name, va);
     return true;
+}
+
+/* The kernel writes the program's memory for it (k_user_out, after a
+ * read): the write is the program's, so a page shared since a fork is
+ * copied first, as the program's own write would have been. Without
+ * this the kernel's write would land in the page the other process
+ * reads (or fault, where the table keeps the kernel out too). */
+void k_proc_user_writable(uint32_t va, uint32_t n)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (!cur || n == 0u || va >= 0x80000000u) {
+        return;
+    }
+    uint32_t page = va & ~(K_PAGE - 1u);
+    uint32_t last = (va + n - 1u) & ~(K_PAGE - 1u);
+    for (; page <= last; page += K_PAGE) {
+        (void)cow_page(cur, page);
+    }
+}
+
+/* A write fault of the program: copy on write for the page, and the
+ * instruction is retried. */
+bool hal_user_fault(uint32_t far, bool write)
+{
+    struct k_proc *cur = proc_slot(s_current);
+    if (!cur || !write || far >= 0x80000000u) {
+        return false;
+    }
+    return cow_page(cur, far & ~(HAL_MMU_PAGE - 1u));
 }
 
 /* fork, wait, yield --------------------------------------------------------- */
@@ -522,6 +583,7 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t
         t->parent = s_current;
         t->waiting = K_PID_NONE;
         t->wake_tick = 0u;
+        t->restart = false;
         t->arg = a1;
         t->exit_code = 0u;
         t->faulted = false;
@@ -570,6 +632,7 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t
         child->state = K_PROC_RUNNING;
         child->parent = s_current;
         child->waiting = K_PID_NONE;
+        child->restart = false;
         child->arg = cur->arg;
         child->exit_code = 0;
         child->faulted = false;

@@ -89,12 +89,9 @@ static bool stream_find(const uint8_t *img, uint32_t size, const char *name, uin
         }
         const char *rec_name = (const char *)(img + off + 8u);
         if (nl == name_len + 1u && name_equals(rec_name, name, name_len)) {
-            out->name = rec_name;
+            k_vnode_init(out, rec_name);
             out->data = img + data_off;
             out->size = data_size;
-            out->readdir = NULL;
-            out->read = NULL;
-            out->write = NULL;
             if (kind == K_ROMFS_DIR) {
                 out->kind = K_VNODE_DIR;
                 out->readdir = romfs_readdir;
@@ -132,8 +129,8 @@ static bool romfs_lookup(const char *path, k_vnode *out)
     const char *p = path;
     if (*p == '\0') {
         /* "/bin" itself: the image, a directory. */
+        k_vnode_init(out, K_ROMFS_MOUNT);
         out->kind = K_VNODE_DIR;
-        out->name = K_ROMFS_MOUNT;
         out->data = img;
         out->size = size;
         out->readdir = romfs_readdir;

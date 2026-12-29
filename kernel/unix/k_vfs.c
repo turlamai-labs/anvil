@@ -19,16 +19,11 @@ struct k_mount {
 
 static struct k_mount s_mounts[K_MAX_MOUNTS];
 
-static void vnode_init(k_vnode *out, const char *name)
+/* Every file system starts its vnodes here (see k_vfs.h). */
+void k_vnode_init(k_vnode *out, const char *name)
 {
+    memset(out, 0, sizeof(*out));
     out->name = name;
-    out->dev = NULL;
-    out->data = NULL;
-    out->fs_data = NULL;
-    out->size = 0u;
-    out->readdir = NULL;
-    out->read = NULL;
-    out->write = NULL;
 }
 
 static bool dev_readdir(const k_vnode *dir, uint32_t index, const char **name)
@@ -42,7 +37,7 @@ static bool dev_lookup(const char *path, k_vnode *out)
 {
     if (*path == '\0') {
         /* "/dev" itself: the table, listed in registration order. */
-        vnode_init(out, "dev");
+        k_vnode_init(out, "dev");
         out->kind = K_VNODE_DIR;
         out->readdir = dev_readdir;
         return true;
@@ -55,7 +50,7 @@ static bool dev_lookup(const char *path, k_vnode *out)
     if (dev == NULL) {
         return false;
     }
-    vnode_init(out, dev->name);
+    k_vnode_init(out, dev->name);
     out->kind = K_VNODE_DEV;
     out->dev = dev;
     return true;
@@ -150,7 +145,7 @@ bool k_vfs_lookup(const char *path, k_vnode *out)
     if (m == NULL) {
         return false;
     }
-    vnode_init(out, "");
+    k_vnode_init(out, "");
     out->kind = K_VNODE_NONE;
     return m->lookup(rest, out);
 }
@@ -162,7 +157,7 @@ bool k_vfs_create(const char *path, k_vnode *out)
     if (m == NULL || m->create == NULL) {
         return false;
     }
-    vnode_init(out, "");
+    k_vnode_init(out, "");
     out->kind = K_VNODE_NONE;
     return m->create(rest, out);
 }

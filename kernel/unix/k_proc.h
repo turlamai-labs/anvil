@@ -121,6 +121,22 @@ bool k_proc_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t
 /* The running process (K_PID_NONE outside k_proc_run). */
 k_pid k_proc_current(void);
 
+/* Blocks the calling process where it is, inside a system call, until
+ * k_proc_wake names it (k_pipe.h is the first user). When it is woken
+ * the call is not resumed where it stopped but made again from its
+ * start: the trap instruction runs again with the same registers
+ * (hal_user_ctx_restart), the kernel sees the same call and answers it
+ * again, this time with what the process waited for. So only a call
+ * that may be repeated may block: a read on a pipe, a write to one.
+ * Never returns. */
+void k_proc_block(void) __attribute__((noreturn));
+
+/* Makes a process blocked by k_proc_block RUNNING again; nothing for
+ * one that waits for a child or for the end of a sleep. Called from
+ * the kernel for another process (the writer that made bytes for the
+ * reader); the scheduler's loop runs the woken one at its turn. */
+void k_proc_wake(k_pid pid);
+
 /* exec: replaces the running process's program with the file at `path`,
  * which starts with `arg` in r0, and suspends the process so that the
  * scheduler's loop runs it at its turn (never returns to the caller).
@@ -130,3 +146,9 @@ int k_proc_exec(const char *path, uint32_t arg);
 
 /* Marks a zombie's slot free and gives its pages back. */
 void k_proc_reap(k_pid pid);
+
+/* The kernel is about to write n bytes of the running program's memory
+ * for it (k_user_out): a page shared since a fork is copied first (copy
+ * on write), as the program's own write would have been. Call before the
+ * copy, with the user address. */
+void k_proc_user_writable(uint32_t va, uint32_t n);

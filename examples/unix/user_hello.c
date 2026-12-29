@@ -242,6 +242,47 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 8u, 0u, 0u);
     }
 
+    /* arg 8: a pipe between two processes. The child sleeps first, so
+     * the parent's read finds the pipe empty and waits (k_proc_block);
+     * the child's write wakes it. The child then closes its write end
+     * and exits, the parent closed its own write end before reading,
+     * so the next read is the end of the file: 0. A second pipe with
+     * its read end closed: the write is refused, -1, a broken pipe. The
+     * report packs them: the bytes read (4), the end of file (0), the
+     * broken pipe (1), and the parent exits with the child's code. */
+    if (arg == 8u) {
+        static char buf[64];
+        int con = open(g_console, O_WRONLY);
+        int fds[2];
+        pipe(fds);
+        pid_t child = fork();
+        if (child == 0) {
+            close(fds[0]);
+            sleep(1u);
+            write(fds[1], g_pipe_text, 4u);
+            close(fds[1]);
+            _exit(3);
+        }
+        close(fds[1]);
+        int got = read(fds[0], buf, sizeof buf);      /* waits for the child */
+        write(con, "pipe: ", 6u);
+        write(con, buf, (size_t)got);
+        write(con, " after a wait\n", 14u);
+        int end = read(fds[0], buf, sizeof buf);       /* 0: no writer is left */
+        int other[2];
+        pipe(other);
+        close(other[0]);
+        int broken = write(other[1], "x", 1u) == -1;
+        int status = 0;
+        waitpid(child, &status);
+        hal_user_syscall(SYS_REPORT, (uint32_t)got * 100u + (end == 0 ? 10u : 0u) +
+                                        (broken ? 1u : 0u) + (uint32_t)status * 1000u, 0u, 0u);
+        close(fds[0]);
+        close(other[1]);
+        close(con);
+        hal_user_syscall(HAL_SYS_EXIT, (uint32_t)status, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

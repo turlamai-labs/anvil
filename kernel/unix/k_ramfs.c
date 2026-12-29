@@ -30,9 +30,8 @@ static struct k_ramfs_file *file_of(const k_vnode *v)
 
 static void vnode_of(k_vnode *out, struct k_ramfs_file *f)
 {
+    k_vnode_init(out, f->name);
     out->kind = K_VNODE_FILE;
-    out->name = f->name;
-    out->data = NULL;
     out->fs_data = f;
     out->size = f->size;
     out->read = ramfs_read;
@@ -66,14 +65,9 @@ static bool ramfs_lookup(const char *path, k_vnode *out)
 {
     if (*path == '\0') {
         /* "/tmp" itself: the files, in slot order. */
+        k_vnode_init(out, K_RAMFS_MOUNT);
         out->kind = K_VNODE_DIR;
-        out->name = K_RAMFS_MOUNT;
-        out->data = NULL;
-        out->fs_data = NULL;
-        out->size = 0u;
         out->readdir = ramfs_readdir;
-        out->read = NULL;
-        out->write = NULL;
         return true;
     }
     if (!single_name(path)) {

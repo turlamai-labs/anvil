@@ -79,11 +79,18 @@ systems, the guide explains it in a "history" box.
   `sleep`, and nothing wakes one but a child's exit or the end of its
   sleep. That is enough to teach the switch, which is the lesson;
   priorities come with something that needs them (a shell).
-- **A pipe that blocks.** A read on an empty pipe returns -1 and a
-  write on a full one too, where Unix would wait. Blocking needs the
-  reader to be woken by the writer, which is the same mechanism as a
-  timer (a list of processes per pipe); the lesson's pipe carries four
-  bytes between two runs of the same program, which needs no waiting.
+- **A pipe that blocks a partial write.** A write that does not fit
+  puts nothing in and waits for room; a write longer than the pipe is
+  refused, since it would wait forever. Writing what fits and waiting
+  for the rest needs a call that remembers what it did, and a call that
+  blocks is restarted here, not resumed (docs/manual.scrbl, "Unix:
+  waiting for the other side"), so it may have done nothing.
+- **Waiting for one of several files.** `select` and `poll` need a
+  process on two wait lists at once and a wake that removes it from
+  both; the pipe here has one list per side, and a process is on one.
+- **Detecting a deadlock.** A process blocked on a pipe with nothing
+  else left to run ends the run: `k_proc_run` returns, and the family
+  is reaped. Nothing says why.
 - **A thread that is not a process.** A thread is a process that shares
   its creator's address space (a `k_space`: the table and a count) and
   gets a stack mapped by the kernel. It is scheduled, reaped and

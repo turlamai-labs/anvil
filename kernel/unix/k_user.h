@@ -26,7 +26,8 @@
  * The caller bounds n to what dst holds. */
 void k_user_in(uint8_t *dst, uint32_t src, uint32_t n);
 
-/* Copies n bytes from the kernel buffer src to the user address dst. */
+/* Copies n bytes from the kernel buffer src to the user address dst: a
+ * page the program shares since a fork is copied first (k_proc.h). */
 void k_user_out(uint32_t dst, const uint8_t *src, uint32_t n);
 
 /* Copies the NUL-terminated string at the user address src into dst (at

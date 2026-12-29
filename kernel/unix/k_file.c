@@ -51,6 +51,11 @@ static void desc_put(struct k_file *f)
 {
     f->refs--;
     if (f->refs == 0u) {
+        /* The last descriptor of the description is gone: a vnode that
+         * counts its open ends (a pipe) is told. */
+        if (f->vnode.closed != NULL) {
+            f->vnode.closed(&f->vnode);
+        }
         f->used = false;
     }
 }
@@ -77,6 +82,9 @@ int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags)
     f->refs = 1u;
     f->flags = flags;
     s_fds[pid][fd] = f;
+    if (f->vnode.opened != NULL) {
+        f->vnode.opened(&f->vnode);
+    }
     return fd;
 }
 
@@ -123,6 +131,15 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
             return 0;
         }
         int got = f->vnode.read(&f->vnode, f->pos, buf, n);
+        if (got == K_VFS_WOULD_BLOCK) {
+            /* Nothing now, later maybe (a pipe): the process waits on the
+             * vnode, and the call is made again from its start when it is
+             * woken, so the position is not moved here. */
+            if (f->vnode.block == NULL) {
+                return -1;
+            }
+            f->vnode.block(&f->vnode, false);
+        }
         if (got > 0) {
             f->pos += (uint32_t)got;
         }
@@ -161,6 +178,12 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
         return -1;
     }
     int wrote = f->vnode.write(&f->vnode, f->pos, buf, n);
+    if (wrote == K_VFS_WOULD_BLOCK) {
+        if (f->vnode.block == NULL) {
+            return -1;
+        }
+        f->vnode.block(&f->vnode, true);
+    }
     if (wrote > 0) {
         f->pos += (uint32_t)wrote;
     }

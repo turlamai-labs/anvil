@@ -122,6 +122,12 @@ typedef struct hal_user_ctx {
  * registers into *ctx. */
 void hal_user_ctx_save(hal_user_ctx *ctx);
 
+/* Cortex-A: backs the saved pc up to the trap instruction the saved
+ * program called with (SVC: 2 bytes in Thumb, 4 in ARM), so that the
+ * program makes the same call again when it is resumed, with the same
+ * r0-r3: a system call that blocked is restarted, not resumed. */
+void hal_user_ctx_restart(hal_user_ctx *ctx);
+
 /* Cortex-A: resumes the program from *ctx (after the kernel has put the
  * program's table in TTBR0 with hal_mmu_user_switch): the registers, the
  * user stack and the return address are the context's. This is how a

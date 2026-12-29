@@ -239,6 +239,15 @@ static void lesson_processes(void)
     k_proc_reap(posix);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)posix,
              code);
+
+    /* One whose pipe makes two processes wait for each other: the
+     * parent's read blocks until the child writes, then sees the end of
+     * the file (examples/unix, arg 8). */
+    k_pid piped = k_proc_spawn(PROGRAM, 8u);
+    k_proc_run(piped, &code, &faulted);
+    k_proc_reap(piped);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)piped,
+             code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

@@ -167,6 +167,15 @@
              "[unix  ] proc 1 (user_hello) exited with code 8"
              "[unix  ] proc 1 reaped"
              "[unix  ] kmain: process 1 gone with code 8"
+             "[unix  ] proc 1 (user_hello): /bin/user_hello, "
+             "[unix  ] proc 1 forked: proc 2"
+             "[unix  ] proc 1: pipe read waits"
+             "pipe: ping after a wait"
+             "[unix  ] proc 2 (user_hello) exited with code 3"
+             "[unix  ] proc 2 reaped"
+             "[unix  ] user reports 3411"
+             "[unix  ] proc 1 (user_hello) exited with code 3"
+             "[unix  ] kmain: process 1 gone with code 3"
              "[unix  ] threads: all exited, back in kmain")))
 
 (define profiles (hash "rtos" rtos-profile "unix" unix-profile))

@@ -774,8 +774,9 @@ small file or one more case:
  with a read function and a write function, which makes it a file
  vnode (@secref["guide-unix-ramfs"]) and nothing more: the rest of the
  kernel has no pipe case. @tt{pipe(fds)} gets two descriptors, one
- opened for reading, one for writing. Not yet: blocking (a read on an
- empty pipe returns -1 where Unix would wait).}
+ opened for reading, one for writing. Blocking came with the next
+ milestone (@secref["guide-unix-wait"]); here a read on the empty pipe
+ returned -1.}
  @item{@bold{sleep} (@racket[K_SYS_SLEEP]): the process is BLOCKED with
  @racket[wake_tick] set, and @racket[k_proc_tick] makes it RUNNING when
  the tick comes round. The scheduler's loop, finding nothing to run,
@@ -818,10 +819,95 @@ pipe, the mmap'd word (0x5a5a), two thread writes, ten ticks asleep
 
 @margin-note{Not here: mutexes and condition variables (no two threads
 run at once, so a write is never interrupted by another thread's
-write), thread-local storage, detached threads, blocking pipes and
-end-of-file on a pipe, @tt{munmap}, @tt{exec} from a thread (refused:
-its image is not its own to replace). Each needs something the
-kernel does not have yet; see docs/HISTORY.md.}
+write), thread-local storage, detached threads, @tt{munmap}, @tt{exec}
+from a thread (refused: its image is not its own to replace). Each
+needs something the kernel does not have yet; see docs/HISTORY.md.}
+
+@subsection[#:tag "guide-unix-wait"]{Unix: waiting for the other side}
+
+A pipe with a reader and no bytes in it is the first thing a process
+waits for that is not a child or a tick: the reader waits for the
+writer, and the writer is another process, running or about to.
+Milestone 9 (1) makes the wait work, and it comes down to one decision
+about what a woken process does.
+
+@bold{A woken call is made again, not resumed.} When a process blocks
+in @tt{wait} or @tt{sleep}, the kernel knows what the answer is when it
+wakes the process (the child's code, 0 for the sleep) and puts it in
+r0. A read on a pipe does not know: when the reader is woken, the
+bytes may be gone again, or there may be fewer than asked for. So the
+kernel does not resume the call where it stopped. It backs the saved
+pc up to the @tt{svc} instruction (@racket[hal_user_ctx_restart]: 2
+bytes in Thumb, 4 in ARM) and when the process runs, it makes the same
+system call again, with the same r0 to r3. The kernel answers it from
+the start, this time with the bytes in the ring. The call was restarted
+(@racket[k_proc_block] and @racket[k_proc_wake], @filepath{k_proc.c});
+nothing in the kernel remembers that it was made before.
+
+@margin-note{Linux does the same for a few calls (a @tt{read} on a
+pipe, a @tt{wait}), and has to for a reason the lesson does not have:
+a signal. A call interrupted by a signal is restarted with
+ERESTARTSYS, and the registers are backed up past the trap, as here.
+Only a call that has done nothing when it blocks can be restarted:
+a read that has copied half its bytes into the program's buffer cannot
+be made again from the start. That is why a pipe's read here copies
+nothing until it has bytes.}
+
+The pipe (k_pipe.c) keeps what the wait needs: a count of the open
+descriptions of each end, and a bit per process for those blocked on
+each side. The file layer (k_file.c) does the bookkeeping through two
+more vnode hooks, @racket[opened] and @racket[closed], called when a
+description is made and when the last descriptor of one is gone; a
+third, @racket[block], is called by a read or write whose file
+function returned @racket[K_VFS_WOULD_BLOCK] (the pipe's way of saying
+"not now, later"), and never returns: the process is blocked, and the
+call is made again when it runs. The four cases:
+
+@itemize[
+ @item{read, the pipe is empty, a write end is open: the reader is put
+ in the read-side waiters and blocked; the write that puts bytes in
+ wakes every reader on the pipe.}
+ @item{read, the pipe is empty, no write end is open: 0, the end of
+ the file. The last close of a write end wakes the readers so they see
+ it.}
+ @item{write, no room for all of it, a read end is open: the writer
+ waits; a read that makes room wakes the writers.}
+ @item{write, no read end is open: -1, a broken pipe, however much
+ room there is.}
+]
+
+A vnode is made in one place now, @racket[k_vnode_init], which
+zeroes it: the three hooks were added after four file systems each
+filled a vnode by hand, and the first run of the lesson jumped to a
+garbage pointer. A write of more than the pipe holds is refused rather
+than waited for (it would wait forever), and a write that has to wait
+puts nothing in (all of it, or wait).
+
+@bold{The second bug the lesson found.} The parent read into its
+buffer and the kernel died on the write: the page was read-only. It
+was read-only because the parent had forked, and the kernel's copy
+into user memory (@racket[k_user_out]) was a write the program's
+fault handler never saw. Had the table let the kernel through, the
+bytes would have landed in the page the child also mapped. The
+kernel's write is the program's write: @racket[k_proc_user_writable]
+copies the page first, exactly as the fault does, and @racket[k_user_out]
+calls it before every copy.
+
+The lesson's eighth run (argument 8): the parent makes a pipe and
+forks; the child sleeps a second, writes @tt{ping} and exits with 3;
+the parent closes its own write end, and its read blocks
+(@tt{pipe read waits}) until the child writes. The next read is 0: the
+child is gone, and the parent's write end is closed. A second pipe
+with its read end closed refuses the write. The report packs the
+facts (4 bytes, the end of file, the broken pipe, the child's code:
+3411), and the parent exits with the child's code, 3.
+
+@margin-note{Not here: a pipe that blocks a writer who wrote part of
+its bytes, @tt{select} and @tt{poll} (waiting for one of several
+files: one wait list per file, and a process on two of them), and a
+process that is blocked on a pipe with nothing else left to run ends
+the run (@racket[k_proc_run] returns): a deadlock is not detected, it
+is just the end of the family.}
 
 @subsection[#:tag "guide-rtos-m2"]{RTOS: waiting without polling}
 
@@ -1095,6 +1181,19 @@ standard's own error for the rest.
  come from @racket[mmap]), a file behind @racket[mmap]; a disk.}
 ]
 
+@subsection{Milestone 9 (unix): waiting}
+
+@itemize[
+ @item{@secref["guide-unix-wait"] makes a process wait for another
+ process through a file: a read on an empty pipe blocks and the write
+ wakes it (@racket[k_proc_block], @racket[k_proc_wake]), a woken call
+ is made again rather than resumed (@racket[hal_user_ctx_restart]),
+ the pipe counts its open ends through the vnode's @racket[opened] and
+ @racket[closed] hooks (end of file, a broken pipe), and the kernel's
+ own writes into user memory go through copy on write
+ (@racket[k_proc_user_writable]).}
+]
+
 @section[#:tag "reference"]{Reference}
 
 @section[#:tag "ref-hal"]{HAL}
@@ -1152,6 +1251,11 @@ the user sp and lr and the pc and cpsr to return to.}
 @defproc[(hal_user_ctx_save [ctx hal_user_ctx?]) void?]{Cortex-A:
 fills @racket[ctx] from the system call frame the program's latest
 @tt{svc} left. Only valid inside a system call.}
+@defproc[(hal_user_ctx_restart [ctx hal_user_ctx?]) void?]{Cortex-A:
+backs @racket[ctx]'s pc up to the @tt{svc} instruction the program
+called with, so that the program resumed from @racket[ctx] makes the
+same call again with the same registers (what @racket[k_proc_wake] does
+for a call that blocked).}
 
 @defproc[(hal_user_ctx_load [ctx hal_user_ctx?]) void?]{Cortex-A:
 restores @racket[ctx] and returns to the program: the way the scheduler
@@ -1354,6 +1458,17 @@ what @racket[K_SYS_TICKS] returns.}
 @defproc[(k_proc_reap [pid pid?]) void?]{Frees a zombie's slot and gives
 its pages back (@racket[k_page_release] for each page its table maps,
 then @racket[hal_mmu_user_table_clear]).}
+@defproc[(k_proc_block) void?]{Blocks the running process inside the
+call it is making until @racket[k_proc_wake] names it; the call is then
+made again from its start (@racket[hal_user_ctx_restart]), so only a
+call that has done nothing when it blocks may block. Never returns.}
+@defproc[(k_proc_wake [pid pid?]) void?]{Makes a process blocked by
+@racket[k_proc_block] RUNNING, with its pc backed up to the trap
+instruction; nothing for one that waits for a child or for a tick.}
+@defproc[(k_proc_user_writable [va exact-nonnegative-integer?] [n exact-nonnegative-integer?]) void?]{Before
+the kernel writes @racket[n] bytes at the user address @racket[va] for
+the program, copies every page of the range the program shares since a
+fork (copy on write), as the program's own write would have been.}
 
 @section[#:tag "ref-files"]{Files (unix)}
 
@@ -1389,6 +1504,25 @@ functions) or a directory (@racket[K_VNODE_DIR], with its listing
 function). False for a malformed path (empty component, @tt{"."},
 @tt{".."}, a component over @racket[K_VFS_NAME_MAX]) and for a file in
 the middle of a path.}
+@defproc[(k_vnode_init [out k_vnode?] [name string?]) void?]{Makes
+@racket[out] a vnode of no kind with the name and every function pointer
+NULL; a file system starts here and fills in what it has.}
+@defproc[(k_vfs_read_fn) contract?]{A file's read function: up to
+@racket[n] bytes from @racket[pos] into a kernel buffer; the number
+read, 0 at the end, @racket[K_VFS_WOULD_BLOCK] (-2) when it has nothing
+now but would later (a pipe): the file layer then blocks the process
+on the vnode's @racket[block] hook and the call is made again.}
+@defproc[(k_vfs_write_fn) contract?]{The same for a write: the number
+written, -1 refused, @racket[K_VFS_WOULD_BLOCK] when it has no room
+now but would later.}
+@defproc[(k_vfs_notify_fn) contract?]{@racket[opened] and @racket[closed]:
+called by the file layer when a description of the vnode is made and
+when the last descriptor of one is gone; how a pipe counts its open
+ends.}
+@defproc[(k_vfs_block_fn) contract?]{The vnode's @racket[block] hook:
+the running process waits for what the call wants (@racket[write]:
+room, otherwise bytes) and never returns to the caller; the call is
+made again when the process is woken.}
 @defproc[(k_vfs_create [path string?] [out (box/c k_vnode?)]) boolean?]{Makes
 a file at the path in the file system mounted there; false when the
 file system is read-only or has an entry there already.}
@@ -1457,9 +1591,11 @@ reads as zero.}
 @defproc[(k_pipe_create [rd (box/c k_vnode?)] [wr (box/c k_vnode?)]) boolean?]{Makes
 a pipe (a ring of @racket[K_PIPE_BYTES] bytes, at most @racket[K_PIPE_MAX]
 of them) and fills @racket[rd] and @racket[wr] with its ends as file
-vnodes: a read on the one takes bytes from the ring, -1 when it is
-empty; a write on the other puts them in, -1 when they do not fit.
-Open each with @racket[k_file_open_vnode].}
+vnodes: open each with @racket[k_file_open_vnode]. A read on the empty
+pipe blocks until a write puts bytes in (the number read) or the last
+write end is closed (0); a write that does not fit blocks until a read
+makes room, returns -1 with no read end open, and is refused when it is
+longer than the pipe.}
 
 @subsection{The POSIX layer: @filepath{compat/posix}}
 

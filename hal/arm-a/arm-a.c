@@ -422,6 +422,13 @@ void hal_user_ctx_save(hal_user_ctx *c)
     hal_user_ctx_save_frame(s_svc_frame, s_svc_spsr, c);
 }
 
+void hal_user_ctx_restart(hal_user_ctx *c)
+{
+    /* The T bit of the saved cpsr says which instruction set the program
+     * ran in: a Thumb SVC is 2 bytes, an ARM one 4. */
+    c->pc -= (c->cpsr & 0x20u) != 0u ? 2u : 4u;
+}
+
 void hal_user_ctx_load(const hal_user_ctx *to)
 {
     register uint32_t base __asm__("r0") = (uint32_t)to;
