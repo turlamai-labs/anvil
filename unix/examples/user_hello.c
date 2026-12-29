@@ -37,6 +37,7 @@
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_proc.h>
 
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -157,6 +158,18 @@ static void *thread_consumer(void *arg)
     g_data = g_data + 1u;
     g_ready = 0u;
     (void)pthread_mutex_unlock(&g_mutex);
+    return NULL;
+}
+
+/* Lesson 23: fails on purpose and leaves the reason in g_count: the
+ * thread's own errno, which the thread that joined it then compares
+ * with its own. */
+static void *thread_errno(void *arg)
+{
+    (void)arg;
+    if (open("/no/such/in/a/thread", O_RDONLY) == -1) {
+        g_count = (uint32_t)errno;
+    }
     return NULL;
 }
 static uint32_t g_own = 0x1234u;          /* .data: in the file */
@@ -1452,6 +1465,70 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         }
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 22u, 0u, 0u);
+    }
+
+    /* Lesson 23: errno. A call that fails answers -1 and leaves the
+     * reason in errno, a word of the thread's own block (r9 points at
+     * it): a file that is not there, a descriptor that is not open, a
+     * seek on a pipe, a write to a descriptor open for reading, a
+     * directory that exists, an unlink of an open file. A call that
+     * succeeds leaves errno alone, and the program may set it itself. A
+     * thread's errno is its own: the thread fails with one reason while
+     * this thread's errno is another. perror prints the reason. One bit
+     * per check, 255 when all pass. */
+    if (arg == 23u) {
+        uint32_t r = 0u;
+        static int pipefd[2];
+        static char text[8];
+        if (open("/no/such/file", O_RDONLY) == -1 && errno == ENOENT) {
+            r += 1u;
+        }
+        int fd = open_file(g_console);
+        (void)fd;
+        if (read(7, text, 4u) == -1 && errno == EBADF) {
+            r += 2u;
+        }
+        if (pipe(pipefd) == 0 && lseek(pipefd[0], 0, 0) == -1 && errno == ESPIPE) {
+            r += 4u;
+        }
+        if (write(pipefd[0], "x", 1u) == -1 && errno == EBADF) {
+            r += 8u;   /* the read end is open for reading only */
+        }
+        if (mkdir("/tmp") == -1 && errno == EEXIST) {
+            r += 16u;
+        }
+        int held = open("/tmp/hello", O_RDONLY | O_CREAT);
+        if (held >= 0 && unlink("/tmp/hello") == -1 && errno == EBUSY) {
+            r += 32u;  /* the file is open: its inode number is in use */
+        }
+        (void)close(held);
+        /* errno is the program's to set; a call that succeeds does not
+         * touch it. */
+        errno = EPERM;
+        fd = open_file(g_console);
+        if (errno == EPERM) {
+            r += 64u;
+        }
+        /* A thread of its own: it fails with ENOENT while this thread's
+         * errno stays EPERM. */
+        g_count = 0u;
+        pthread_t t = 0;
+        (void)pthread_create(&t, thread_errno, NULL);
+        (void)pthread_join(t, NULL);
+        if (g_count == (uint32_t)ENOENT && errno == EPERM) {
+            r += 128u;
+        }
+        (void)close(fd);
+        (void)close(pipefd[0]);
+        (void)close(pipefd[1]);
+        (void)unlink("/tmp/hello");
+        /* perror writes to descriptor 2, which a program starts without:
+         * the console is put there first. */
+        (void)dup2(open_file(g_console), 2);
+        errno = ENOENT;
+        perror("open /no/such/file");
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 23u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

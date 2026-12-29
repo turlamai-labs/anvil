@@ -102,11 +102,16 @@ systems, the guide explains it in a "history" box.
   cannot `exec`, since the image is not its own to replace.
 - **Anything between two threads.** No two threads run at once (one
   core, no preemption inside the kernel), so a write is never seen
-  half done: there is no mutex and no thread-local storage. Both come
+  half done: there is no mutex (M21 gives the futex and builds one in
+  the program) and thread-local storage is one page per thread (M23,
+  errno), not a compiler `__thread`. Both come
   with a second core or an interrupt that runs a thread, not before.
-- **errno.** A POSIX call that fails returns -1; the kernel's result
-  says nothing more. The layer is a set of names for the system calls,
-  not a C library.
+- **errno.** A POSIX call that fails returns -1 and sets errno, a word
+  of the thread's own block (`unix/kernel/k_errno.h` names the
+  numbers; the block is the page r9 points at, `K_PROC_TLS_VA` or the
+  page under a thread's stack). The kernel's failing function says why
+  in one word of the kernel's own, copied into the thread's block when
+  the call returns -1.
 - **A process switch inside a system call.** Preemption happens only
   when the tick interrupts user mode; a system call runs to its end.
   This is why the unix kernel needs no locks yet, and it stays until

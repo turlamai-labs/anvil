@@ -12,8 +12,8 @@
  * int: it runs with every other signal blocked, on the program's own
  * stack, over the point the signal interrupted; when it returns the
  * interrupted code goes on, and a system call it interrupted either
- * finishes with its result or, if it was waiting, is made again. No
- * errno: a call that fails returns -1.
+ * finishes with its result or, if it was waiting, is made again. errno
+ * is errno.h's: a call that fails returns -1 and says why there.
  *
  * sigprocmask takes SIG_BLOCK, SIG_UNBLOCK or SIG_SETMASK. SIGKILL
  * cannot be caught, blocked or ignored; a signal sent to a process that

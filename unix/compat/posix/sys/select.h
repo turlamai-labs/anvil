@@ -15,9 +15,7 @@
  * or room, or its other side closes). A file and the console are always
  * ready. -1 when a set names a descriptor that is not open, or nothing
  * is ready and nothing asked about can ever become ready is 0, as in
- * POSIX with a zero timeout.
- *
- * errno is not here: a call that fails returns -1 and says no more.
+ * POSIX with a zero timeout. errno (errno.h) says EBADF for the first.
  */
 
 #pragma once
