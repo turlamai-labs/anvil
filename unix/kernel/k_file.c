@@ -120,7 +120,7 @@ int k_file_stat(const char *path, const char *cwd, uint32_t *kind, uint32_t *siz
         return -1;
     }
     *kind = (uint32_t)vnode.kind;
-    *size = vnode.kind == K_VNODE_FILE ? vnode.size : 0u;
+    *size = vnode.kind == K_VNODE_FILE || vnode.kind == K_VNODE_BLK ? vnode.size : 0u;
     return 0;
 }
 
@@ -279,9 +279,10 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
     if (f->vnode.kind == K_VNODE_DEV) {
         return (int)f->vnode.dev->read(buf, n);
     }
-    if (f->vnode.kind == K_VNODE_FILE && f->vnode.read != NULL) {
-        /* A file ends at its size; a stream (a pipe) ends when its read
-         * function says so, and has no position to keep. */
+    /* A file or a block device: through the vnode's read function. A file
+     * ends at its size; a stream (a pipe) ends when its read function
+     * says so, and has no position to keep. */
+    if ((f->vnode.kind == K_VNODE_FILE || f->vnode.kind == K_VNODE_BLK) && f->vnode.read != NULL) {
         if (!f->vnode.stream && f->pos > f->vnode.size) {
             return 0;
         }
@@ -328,9 +329,10 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
     if (f->vnode.kind == K_VNODE_DEV) {
         return f->vnode.dev->write == NULL ? -1 : (int)f->vnode.dev->write(buf, n);
     }
-    /* A file: through its file system, which says how much it took. The
-     * position moves with it; a read-only file system has no write. */
-    if (f->vnode.kind != K_VNODE_FILE || f->vnode.write == NULL) {
+    /* A file or a block device: through the file system, which says how
+     * much it took. The position moves with it; a read-only file system
+     * has no write. */
+    if ((f->vnode.kind != K_VNODE_FILE && f->vnode.kind != K_VNODE_BLK) || f->vnode.write == NULL) {
         return -1;
     }
     int wrote = f->vnode.write(&f->vnode, f->pos, buf, n);
@@ -345,6 +347,38 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
         f->pos += (uint32_t)wrote;   /* a file: the next write goes after this one */
     }
     return wrote;
+}
+
+int k_file_lseek(k_pid pid, int fd, int32_t offset, uint32_t whence, uint32_t *pos)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL || f->vnode.stream || f->vnode.kind == K_VNODE_DEV ||
+        f->vnode.kind == K_VNODE_DIR) {
+        return -1;   /* bad, or a thing with no position: a pipe, a device, a directory */
+    }
+    /* The position is an unsigned byte count; a negative sum is before
+     * the start and a positive one past the end is allowed, as in POSIX:
+     * the next read finds the end, the next write makes a hole. */
+    int64_t next;
+    switch (whence) {
+    case K_SEEK_SET:
+        next = offset;
+        break;
+    case K_SEEK_CUR:
+        next = (int64_t)(uint32_t)offset + (int64_t)f->pos;
+        break;
+    case K_SEEK_END:
+        next = (int64_t)(uint32_t)offset + (int64_t)f->vnode.size;
+        break;
+    default:
+        return -1;
+    }
+    if (next < 0) {
+        return -1;
+    }
+    f->pos = (uint32_t)next;
+    *pos = f->pos;
+    return 0;
 }
 
 int k_file_close(k_pid pid, int fd)

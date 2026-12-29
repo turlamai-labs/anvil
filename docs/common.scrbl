@@ -168,5 +168,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   kernel. M12: directories a program can make, the working directory
   and the removal of a file. M13: a shell with pipes, redirection, a
   working directory of its own and background jobs. M14: @tt{stat}, a
-  directory listing, @tt{ls} and a heap over @tt{sbrk}.}
+  directory listing, @tt{ls} and a heap over @tt{sbrk}. M15: a disk over
+  virtio-blk, the block layer and @tt{lseek}.}
 ]

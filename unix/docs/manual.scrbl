@@ -1043,6 +1043,110 @@ each end only when it is not 1, which is what a shell should do too
   set of @racket[DIR] records in each (the headers keep state).}
 ]
 
+@section[#:tag "guide-unix-blk"]{Bellows: a disk}
+
+Every file so far lived in memory: the ROM image in place, the RAM file
+system in pages. Milestone 15 adds the one thing a system keeps when the
+power goes: a disk, as a block device the kernel can read and write one
+sector at a time. The disk is QEMU's (@tt{-drive} and @tt{-device
+virtio-blk-device}), the driver is @filepath{unix/kernel/k_virtio_blk.c},
+and the disk shows as the file @tt{/dev/vblk}. No file system is on it
+yet: a program reads and writes the disk's bytes by position, which is
+what a file system will do under the hood next.
+
+@bold{The bus, the queue, the device.} virtio is the way a virtual
+machine gives a guest its devices: a few registers in memory (the
+virtio-mmio transport, version 2) and rings in memory through which the
+driver hands the device buffers and the device hands them back. The
+board says where the devices are (@racket[hal_board_virtio_mmio],
+@filepath{unix/boards/virt/board.c}: 32 regions of 0x200 bytes, a device
+answering the word @tt{"virt"} at its first register and its type at the
+eighth; a region with no device answers 0). The driver walks them and
+takes the first block device. The initialization is the same for every
+virtio device: reset, acknowledge the device, take the one feature the
+driver wants (the version 1 interface; nothing else, so no indirect
+descriptors, no event indices), set @tt{FEATURES\_OK} and read it back,
+then give the device the queue's three parts by physical address (a
+kernel address with bit 31 cleared, @secref["guide-unix-m3"]) and set
+@tt{DRIVER\_OK}.
+
+A split queue has a descriptor table (16 bytes each: an address, a
+length, flags and the next descriptor of a chain), a ring the driver
+fills with chain heads (@racket[avail]) and a ring the device fills with
+the chains it used (@racket[used]). A block request is a chain of three:
+the 16-byte request header (a type, a reserved word, the sector number),
+the 512 bytes of the sector and a status byte the device writes. The
+driver fills the chain, publishes its head in the available ring, orders
+its writes with a barrier (@tt{dmb}) and notifies the device (one
+register); then it waits by reading the used ring's index until the
+device changes it, orders its reads, and reads the status byte. That is
+polling, and it is the one shortcut of the driver: the device raises an
+interrupt when it uses a buffer, and a driver with nothing else to do
+would sleep until it; here the interrupt line is never enabled at the
+controller, so it stops there.
+
+@bold{The block layer.} @filepath{unix/kernel/k_blk.c} is what the rest
+of the kernel sees: a table of block devices, each a name, a sector
+count and two functions that move one sector. The layer knows nothing of
+virtio, and the next driver (an SD card on a real board, the way
+@secref["guide-unix-dir"] knows nothing of which pages a file is in)
+will register itself the same way. The layer also makes the device a
+vnode of a new kind, @racket[K_VNODE_BLK], listed under @tt{/dev} next
+to the character devices and readable and writable by byte position
+like a file: a read at a position that is not a multiple of 512 reads
+the sector it is in and copies the part asked for; a write of a few
+bytes in a sector reads the sector, changes those bytes and writes the
+sector back, so the rest of the sector stays. A block request runs with
+interrupts masked, since the sector buffer is one for the whole kernel:
+the simple answer for a device that answers in microseconds, and the
+wrong one for a disk that takes milliseconds (which needs a wait queue
+and an interrupt).
+
+@bold{The position: lseek.} A program could only read a file from its
+start until now. @racket[K_SYS_LSEEK] sets a description's position from
+the start, the current position or the end (@racket[SEEK_SET],
+@racket[SEEK_CUR], @racket[SEEK_END]; @racket[k_file_lseek]) and returns
+it; a position past the end is kept, one before the start is refused, and
+a thing with no position (a pipe, a character device, a directory)
+answers -1. @racket[stat] on a block device answers @racket[S_IFBLK] (the
+fourth kind, 4) and its size in bytes, which is what @tt{ls} shows as a
+name alone, as it does a character device.
+
+The fifteenth program (@filepath{unix/examples/user_hello.c}) checks it
+with one bit per fact: @tt{stat} says a block device of the disk's size
+(1, 2), the label the build wrote into sector 0 is what the first read
+sees (4), @tt{/dev} lists @tt{vblk} (8), a write at sector 5 and a read
+back at an offset in it agree (16), a write that starts three bytes
+before a sector's end lands in two sectors (32), a write in the middle
+of a sector leaves the rest of it as it was (64), the end is the disk's
+size and a read there finds it (128), a position before the start and a
+position on a pipe are refused (256), and a second descriptor of the
+same disk starts at the label and sees what the first one wrote (512):
+
+@verbatim{
+[unix  ] blk: virtio-blk at /dev/vblk, 128 sectors of 512 bytes (64 KiB)
+[disk] a block device: seek, a partial sector, two descriptors
+[unix  ] user reports 1023
+[unix  ] kmain: process 1 gone with code 15
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A driver is three things
+  in one file: how to talk to the bus (registers, initialization, a
+  queue), what the bytes of the device mean (a request header, a status
+  byte), and what the kernel wants from it (one sector in, one sector
+  out). The block layer is the seam between the two: a file system asks
+  for sectors and never knows the device.}
+ @item{@bold{What is not here yet.} No file system on the disk (the next
+  milestone); one request at a time, by polling; no interrupt and no
+  wait queue for a disk; no cache of sectors, so a file system on it
+  would read the same sector many times; the legacy (version 1) virtio
+  interface is refused, and QEMU's @tt{virt} machine offers it by default
+  (@tt{-global virtio-mmio.force-legacy=false} in @filepath{tools/build.rkt});
+  no device tree, so the driver walks the 32 regions; no @tt{ioctl}, so
+  a program cannot ask the disk its geometry except through @tt{stat}.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1630,6 +1734,28 @@ that name.}
 @defproc[(k_console_init) void?]{Registers the HAL's UART as the device
 @tt{console} (@filepath{unix/kernel/k_console.c}).}
 
+@subsection{Block devices: @filepath{unix/kernel/k_blk.h}}
+
+@defproc[(k_blk_register [blk k_blk?]) boolean?]{Puts the block device in
+the table under its name; false when the table (@racket[K_MAX_BLKS] 2)
+is full or the name is taken. A @deftech{k_blk} holds a name, a count of
+@racket[K_BLK_SECTOR] 512-byte sectors, a @racket[read] that fills a
+buffer with one sector and a @racket[write] that takes one (NULL for a
+medium that cannot be written).}
+@defproc[(k_blk_find [name string?]) (or/c false? k_blk?)]{The block
+device with that name.}
+@defproc[(k_blk_vnode_read [file k_vnode?] [pos exact-nonnegative-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{The
+read function of a block device's vnode under @tt{/dev} (a
+@racket[K_VNODE_BLK]): the bytes at @racket[pos], whole sectors under
+it; the end of the medium ends the read. @racket[k_blk_vnode_write]
+is the write: bytes in the middle of a sector change those alone.
+@racket[k_file_lseek] moves the position (@secref["guide-unix-blk"]).}
+@defproc[(k_virtio_blk_init) exact-nonnegative-integer?]{@filepath{unix/kernel/k_virtio_blk.c};
+brings up the first virtio-blk device the board has
+(@racket[hal_board_virtio_mmio]) over the modern virtio-mmio transport
+and registers it as the block device @tt{vblk}; how many sectors the
+disk has, or 0 when there is no such device.}
+
 @subsection{Paths: @filepath{unix/kernel/k_vfs.h}}
 
 @defproc[(k_vfs_mount [prefix string?] [lookup procedure?] [create (or/c procedure? #f)]
@@ -1727,13 +1853,20 @@ function; 0 at end of file, -1 on a bad descriptor. On a directory, one
 name per call, NUL-terminated (when @racket[n] is at least the name's
 length plus one), 0 at the end of the list.}
 @defproc[(k_file_write [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Writes
-to a device or, through the vnode's write function, to a file; -1 on a
-bad descriptor or a read-only file system. On a file the description's
-position moves by what was written; a stream has no position.}
+to a device or, through the vnode's write function, to a file or a block
+device; -1 on a bad descriptor or a read-only file system. On a file the
+description's position moves by what was written; a stream has no
+position.}
+@defproc[(k_file_lseek [pid pid?] [fd exact-integer?] [offset exact-integer?] [whence exact-nonnegative-integer?] [pos box?]) exact-integer?]{Sets
+the description's position to @racket[offset] from @racket[K_SEEK_SET],
+@racket[K_SEEK_CUR] or @racket[K_SEEK_END] and writes it to
+@racket[pos]; 0, or -1 on a bad descriptor, a vnode with no position or
+a position before the start.}
 @defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
 the descriptor, the description when that was its last one.}
 @defproc[(k_file_stat [path string?] [cwd (or/c string? #f)] [kind (box/c exact-nonnegative-integer?)] [size (box/c exact-nonnegative-integer?)]) exact-integer?]{Resolves
-the path once and writes the vnode's kind and a file's size (0 for
+the path once and writes the vnode's kind (a device, a file, a directory,
+a block device) and a file's or a block device's size (0 for
 anything else) to @racket[kind] and @racket[size]; 0, or -1 when the
 path does not resolve (@secref["guide-unix-stat"]).}
 @defproc[(k_file_open_vnode [pid pid?] [vnode k_vnode?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
@@ -1843,9 +1976,17 @@ directory), @racket[unlink] (a file; -1 while a process has it open)
 and @racket[rmdir] (a directory that is empty).}
 @defproc[(stat [path string?] [st stat?]) exact-integer?]{@tt{sys/stat.h};
 fills @racket[st.st_mode] (@racket[S_IFCHR] 1, @racket[S_IFREG] 2,
-@racket[S_IFDIR] 3: the kernel's kinds) and @racket[st.st_size] (a
-file's bytes, 0 otherwise); 0, or -1 when the path does not resolve,
-and @racket[st] is then not written (@secref["guide-unix-stat"]).}
+@racket[S_IFDIR] 3, @racket[S_IFBLK] 4: the kernel's kinds) and
+@racket[st.st_size] (a file's bytes, a block device's bytes, 0
+otherwise); 0, or -1 when the path does not resolve, and @racket[st] is
+then not written (@secref["guide-unix-stat"]).}
+@defproc[(lseek [fd exact-integer?] [offset exact-integer?] [whence exact-integer?]) exact-integer?]{@tt{unistd.h};
+sets the position of the open file description of @racket[fd] to
+@racket[offset] from @racket[SEEK_SET], @racket[SEEK_CUR] or
+@racket[SEEK_END] (a file's or a block device's size) and returns the
+position; -1 on a bad descriptor, a thing with no position (a pipe, a
+character device, a directory) or a position before the start. A
+position past the end is kept (@secref["guide-unix-blk"]).}
 @defproc[(opendir [path string?]) (or/c false/c dir?)]{@tt{dirent.h};
 opens the directory at @racket[path] (relative to the working
 directory) and keeps its descriptor in one of @racket[DIRS_MAX] 2 static

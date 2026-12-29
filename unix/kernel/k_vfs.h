@@ -12,6 +12,9 @@
  *   K_VNODE_FILE  a file: the vnode says how to read it (and write it,
  *                 when the file system can)
  *   K_VNODE_DIR   a directory: the vnode holds a way to list its entries
+ *   K_VNODE_BLK   a block device (k_blk.h): the vnode names it and gives
+ *                 it read and write functions over its sectors, so it is
+ *                 read and written by position like a file
  *
  * A file's bytes are read through the vnode's read function, so the
  * kernel never cares where the bytes are: in the ROM image in place
@@ -42,6 +45,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <unix/kernel/k_blk.h>
 #include <unix/kernel/k_dev.h>
 
 #define K_VFS_NAME_MAX 15u
@@ -54,6 +58,7 @@ typedef enum {
     K_VNODE_DEV,
     K_VNODE_FILE,
     K_VNODE_DIR,
+    K_VNODE_BLK,
 } k_vnode_kind;
 
 typedef struct k_vnode k_vnode;
@@ -104,16 +109,17 @@ struct k_vnode {
     k_vnode_kind kind;
     const char *name;            /* the last component of the path */
     const struct k_dev *dev;     /* K_VNODE_DEV */
+    const struct k_blk *blk;     /* K_VNODE_BLK */
     const uint8_t *data;         /* K_VNODE_DIR: the fs's own; K_VNODE_FILE: in place, when
                                   * the file system keeps its bytes in one array (NULL then
                                   * only for a file system that uses fs_data) */
     void *fs_data;               /* K_VNODE_FILE: the fs's own handle (k_ramfs.c) */
-    uint32_t size;               /* K_VNODE_FILE: bytes; K_VNODE_DIR: the fs's own */
+    uint32_t size;               /* K_VNODE_FILE, K_VNODE_BLK: bytes; K_VNODE_DIR: the fs's own */
     bool stream;                 /* K_VNODE_FILE: bytes in sequence and no position (a
                                   * pipe): the read function decides the end, not size */
     k_vfs_readdir_fn readdir;    /* K_VNODE_DIR, NULL otherwise */
-    k_vfs_read_fn read;          /* K_VNODE_FILE, NULL otherwise */
-    k_vfs_write_fn write;        /* K_VNODE_FILE, NULL for a read-only file system */
+    k_vfs_read_fn read;          /* K_VNODE_FILE, K_VNODE_BLK; NULL otherwise */
+    k_vfs_write_fn write;        /* K_VNODE_FILE, K_VNODE_BLK; NULL when it cannot be written */
     k_vfs_truncate_fn truncate;  /* K_VNODE_FILE, NULL when it cannot be made empty */
     k_vfs_notify_fn opened;      /* NULL unless the vnode can be waited on */
     k_vfs_notify_fn closed;
@@ -179,5 +185,6 @@ bool k_vfs_remove(const char *path, const char *cwd, bool directory);
  * the last one and for a vnode that is not a directory. */
 bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
 
-/* The device file system: mounts the device table at "/dev". */
+/* The device file system: the device table (character devices) and the
+ * block device table as the entries of "/dev". */
 void k_vfs_mount_dev(void);

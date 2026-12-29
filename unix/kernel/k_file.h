@@ -86,6 +86,18 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n);
  * vnode that cannot be written. */
 int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n);
 
+/* lseek: sets the position of the open file description to offset from
+ * the start (K_SEEK_SET), the current position (K_SEEK_CUR) or the end
+ * (K_SEEK_END; a file's or a block device's size), and writes it to *pos.
+ * Returns 0, or -1 on a bad descriptor, a vnode with no position (a pipe,
+ * a character device, a directory) or a position before the start. A
+ * position past the end is kept: the next read finds the end of the file,
+ * the next write makes the file longer over what is between. */
+#define K_SEEK_SET 0u
+#define K_SEEK_CUR 1u
+#define K_SEEK_END 2u
+int k_file_lseek(k_pid pid, int fd, int32_t offset, uint32_t whence, uint32_t *pos);
+
 /* Closes the descriptor (the description when that was its last one).
  * Returns 0, or -1 on a bad descriptor. */
 int k_file_close(k_pid pid, int fd);

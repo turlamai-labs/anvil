@@ -73,6 +73,14 @@ stop mode with a wake-up timer) does it here. The weak default in
 @racket[hal_tick_wake] after the sleep instruction; puts back
 whatever @racket[hal_board_sleep] changed.}
 
+@defproc[(hal_board_virtio_mmio [index exact-nonnegative-integer?]) exact-nonnegative-integer?]{Board:
+the kernel's address of the @racket[index]-th virtio-mmio device on the
+board, or 0 when the board has none or @racket[index] is past the last
+one. A board with virtio maps the region and answers the device's
+registers; a driver asks for each in turn and binds to the devices it
+knows (the unix profile's block driver). The weak default in
+@filepath{hal/bus.c} answers 0: a board without virtio defines nothing.}
+
 @defproc[(hal_user_enter [entry exact-nonnegative-integer?] [sp exact-nonnegative-integer?] [arg exact-nonnegative-integer?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Runs
 the program linked at the user address @racket[entry] on the user stack
 ending at @racket[sp], with @racket[arg] in its r0. The program's table

@@ -25,10 +25,11 @@
 #define S_IFCHR 1u
 #define S_IFREG 2u
 #define S_IFDIR 3u
+#define S_IFBLK 4u
 
 struct stat {
-    unsigned st_mode;   /* S_IFCHR, S_IFREG or S_IFDIR */
-    size_t st_size;     /* a file's bytes; 0 for anything else */
+    unsigned st_mode;   /* S_IFCHR, S_IFREG, S_IFDIR or S_IFBLK */
+    size_t st_size;     /* a file's bytes, a block device's bytes; 0 for anything else */
 };
 
 /* Makes a directory at `path` (relative to the working directory);
