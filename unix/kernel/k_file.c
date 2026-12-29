@@ -116,7 +116,7 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
         }
     }
     if ((flags & K_OPEN_TRUNC) != 0u && vnode.truncate != NULL) {
-        (void)vnode.truncate(&vnode);
+        (void)vnode.truncate(&vnode, 0u);
         /* The file's old pages are not the new file's: out of the cache. */
         k_cache_drop(&vnode);
         flags &= ~K_OPEN_TRUNC;   /* a flag of the open, not of the description */
@@ -492,6 +492,85 @@ int k_file_lseek(k_pid pid, int fd, int32_t offset, uint32_t whence, uint32_t *p
     }
     f->pos = (uint32_t)next;
     *pos = f->pos;
+    return 0;
+}
+
+/* Makes the file of the description `size` bytes long (ftruncate): the
+ * bytes past it are gone and the blocks they were in are free again. The
+ * description must be open for writing. Every other open description of
+ * the file learns the new size (each holds a copy of the vnode), and the
+ * file's pages leave the cache: the ones past the end are not read
+ * again, the ones under it are read in again when needed. */
+int k_file_truncate(k_pid pid, int fd, uint32_t size)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL) {
+        k_errno_set(EBADF);
+        return -1;
+    }
+    if ((f->flags & (K_OPEN_WRONLY | K_OPEN_RDWR)) == 0u) {
+        k_errno_set(EINVAL);   /* open for reading only */
+        return -1;
+    }
+    if (f->vnode.kind != K_VNODE_FILE || f->vnode.truncate == NULL) {
+        k_errno_set(EROFS);
+        return -1;
+    }
+    if (f->vnode.truncate(&f->vnode, size) != 0) {
+        k_errno_set(EIO);
+        return -1;
+    }
+    k_cache_drop(&f->vnode);
+    for (unsigned i = 0; i < K_OPEN_MAX; i++) {
+        if (s_open[i].used && s_open[i].vnode.kind == K_VNODE_FILE &&
+            s_open[i].vnode.fs_data == f->vnode.fs_data && s_open[i].vnode.read == f->vnode.read) {
+            s_open[i].vnode.size = size;
+        }
+    }
+    return 0;
+}
+
+/* Makes the file at `path` `size` bytes long (truncate), as above. */
+int k_file_truncate_path(const char *path, const char *cwd, uint32_t size)
+{
+    k_vnode v;
+    if (!k_vfs_lookup(path, cwd, &v)) {
+        k_errno_set(ENOENT);
+        return -1;
+    }
+    if (v.kind != K_VNODE_FILE || v.truncate == NULL) {
+        k_errno_set(v.kind == K_VNODE_FILE ? EROFS : EINVAL);
+        return -1;
+    }
+    if (v.truncate(&v, size) != 0) {
+        k_errno_set(EIO);
+        return -1;
+    }
+    k_cache_drop(&v);
+    for (unsigned i = 0; i < K_OPEN_MAX; i++) {
+        if (s_open[i].used && s_open[i].vnode.kind == K_VNODE_FILE &&
+            s_open[i].vnode.fs_data == v.fs_data && s_open[i].vnode.read == v.read) {
+            s_open[i].vnode.size = size;
+        }
+    }
+    return 0;
+}
+
+/* fsync: every write of the file went to the disk before the write
+ * answered (the cache is written through, k_cache.h), so there is
+ * nothing to push; the call says the descriptor is open, and nothing
+ * more. */
+int k_file_sync(k_pid pid, int fd)
+{
+    struct k_file *f = desc_get(pid, fd);
+    if (f == NULL) {
+        k_errno_set(EBADF);
+        return -1;
+    }
+    if (f->vnode.kind != K_VNODE_FILE && f->vnode.kind != K_VNODE_BLK) {
+        k_errno_set(EINVAL);   /* a pipe or a device has nothing to push */
+        return -1;
+    }
     return 0;
 }
 

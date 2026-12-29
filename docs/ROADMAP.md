@@ -43,6 +43,7 @@ milestones additionally require a run on the real board.
 | M21 | The futex: `K_SYS_FUTEX_WAIT` (the kernel compares a word of the program's memory with a value and sleeps the caller unless they differ, with interrupts masked; a woken waiter makes its call again and answers 0 through a flag, `futex_woken`) and `K_SYS_FUTEX_WAKE` (up to n waiters on that address in the caller's address space); mutexes and condition variables built in `pthread.h` over it (an atomic exchange and a wait on the word; a counter a waiter remembers, frees the mutex and waits on), `sched.h` `sched_yield`; the lesson shows lost updates without the mutex, none with it, a condition, and the two answers of a futex; guide chapter | done |
 | M22 | The page cache (`k_cache.c`): thirty-two pages named by a vnode's read function and the file system's handle; a read through a descriptor, the program loader and a mapping's page fault take the same page (a descriptor's write is what a mapping reads); write through the file first, into the cached page after; when the cache is full a page nobody maps is pushed out, round robin; a file made empty or removed drops its pages; the lesson shows the coherence both ways, a file starting over, and two files larger than the cache read back the same; guide chapter | done |
 | M23 | errno and the thread's own block: the kernel's one word `k_errno`, set by a failing kernel function (`k_errno.h` names the numbers) and copied into the calling thread's block when the call returns -1 (`k_proc_call_result`); a page per thread under its stack, r9 pointing at it from the first instruction (`-ffixed-r9`), so errno is per thread and an lvalue; `errno.h` with `__errno_location`, `strerror`, `perror`; the lesson fails six ways, checks a success leaves errno, a thread's errno is its own, and prints with `perror`; guide chapter | done |
+| M24 | A file's size: the vnode's truncate takes the size (`k_vfs_truncate_fn`), the disk and RAM file systems free the blocks past it and zero the tail of the last block; `ftruncate` and `truncate` (`K_SYS_FTRUNCATE`, `K_SYS_TRUNCATE`) tell every open description the new size and drop the file's pages from the cache; `fsync` (`K_SYS_FSYNC`) answers 0 (writes go through); the lesson cuts a file mid-block, reads to the end, extends, cuts by path and checks a refusal; guide chapter | done |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared
@@ -53,7 +54,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M23 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M24 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |

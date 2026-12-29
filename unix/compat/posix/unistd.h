@@ -6,6 +6,7 @@
  *
  *   open, read, write, close, dup, dup2   files (k_file.h)
  *   lseek                          the position of an open file or disk
+ *   ftruncate, truncate, fsync     a file's size (k_file.h)
  *   pipe                           a queue between two descriptors (k_pipe.h)
  *   fork, waitpid, getpid, _exit   processes (k_proc.h)
  *   execv                          a new program with arguments (k_proc.h)
@@ -81,6 +82,28 @@ static inline int write(int fd, const void *buf, size_t n)
 static inline int pipe(int fds[2])
 {
     return (int)hal_user_syscall(K_SYS_PIPE, (uint32_t)fds, 0u, 0u);
+}
+
+/* Makes the open file `size` bytes long: the bytes past it are gone
+ * (-1 with EINVAL when fd is open for reading only, EBADF when it is
+ * not open). */
+static inline int ftruncate(int fd, long size)
+{
+    return (int)hal_user_syscall(K_SYS_FTRUNCATE, (uint32_t)fd, (uint32_t)size, 0u);
+}
+
+/* The same for the file at `path` (-1 with ENOENT when there is no such
+ * file). */
+static inline int truncate(const char *path, long size)
+{
+    return (int)hal_user_syscall(K_SYS_TRUNCATE, (uint32_t)path, (uint32_t)size, 0u);
+}
+
+/* 0: every write of the file reached the disk before its write answered
+ * (there is nothing buffered to push); -1 with EBADF or EINVAL. */
+static inline int fsync(int fd)
+{
+    return (int)hal_user_syscall(K_SYS_FSYNC, (uint32_t)fd, 0u, 0u);
 }
 
 /* 0 in the child, the child's pid in the parent, -1 when the table is

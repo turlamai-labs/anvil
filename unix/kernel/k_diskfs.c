@@ -103,7 +103,7 @@ static bool diskfs_rename(const char *from, const char *to);
 static bool diskfs_readdir(const k_vnode *dir, uint32_t index, const char **name);
 static int diskfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n);
 static int diskfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
-static int diskfs_truncate(k_vnode *file);
+static int diskfs_truncate(k_vnode *file, uint32_t size);
 
 /* ---------------------------------------------------------- bytes on disk */
 
@@ -913,17 +913,61 @@ static int diskfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_
     return done;
 }
 
-static int diskfs_truncate(k_vnode *file)
+static int diskfs_truncate(k_vnode *file, uint32_t size)
 {
     bool prev = hal_critical_enter();
-    uint32_t n = (uint32_t)(uintptr_t)file->fs_data;
+    uint32_t n_ino = (uint32_t)(uintptr_t)file->fs_data;
     struct diskfs_inode ino;
     int r = -1;
-    if (read_inode(n, &ino) == 0 && ino.type == 2u) {
-        release_blocks(&ino);
-        ino.size = 0u;
-        file->size = 0u;
-        r = write_inode(n, &ino);
+    if (size > K_DISKFS_MAX_FILE) {
+        hal_critical_exit(prev);
+        return -1;
+    }
+    if (read_inode(n_ino, &ino) == 0 && ino.type == 2u) {
+        /* The blocks the first `size` bytes are in stay; the rest go.
+         * The last block that stays is read and zeroed past `size`, so a
+         * file made longer again later is zero there, not what an older
+         * file left in the block. */
+        uint32_t keep = (size + K_BLK_SECTOR - 1u) / K_BLK_SECTOR;
+        bool ind_loaded = ino.indirect != 0u;
+        if (ind_loaded && load_indirect(&ino) != 0) {
+            hal_critical_exit(prev);
+            return -1;
+        }
+        for (uint32_t i = 0u; i < K_DISKFS_DIRECT; i++) {
+            if (i >= keep && ino.direct[i] != 0u) {
+                free_block(ino.direct[i]);
+                ino.direct[i] = 0u;
+            }
+        }
+        if (ind_loaded) {
+            bool any = false;
+            for (uint32_t i = 0u; i < K_DISKFS_INDIRECT; i++) {
+                uint32_t b = get32(s_ind + 4u * i);
+                if (i + K_DISKFS_DIRECT >= keep && b != 0u) {
+                    free_block(b);
+                    put32(s_ind + 4u * i, 0u);
+                }
+                any = any || get32(s_ind + 4u * i) != 0u;
+            }
+            if (!any) {
+                free_block(ino.indirect);
+                ino.indirect = 0u;
+            } else if (write_block(ino.indirect, s_ind) != 0) {
+                hal_critical_exit(prev);
+                return -1;
+            }
+        }
+        if (size != 0u && (size % K_BLK_SECTOR) != 0u) {
+            uint32_t last = file_block(&ino, (size - 1u) / K_BLK_SECTOR);
+            if (last != 0u && read_block(last, s_buf) == 0) {
+                memset(s_buf + (size % K_BLK_SECTOR), 0, K_BLK_SECTOR - (size % K_BLK_SECTOR));
+                (void)write_block(last, s_buf);
+            }
+        }
+        ino.size = size;
+        file->size = size;
+        r = write_inode(n_ino, &ino);
     }
     hal_critical_exit(prev);
     return r;
