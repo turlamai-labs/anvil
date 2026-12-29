@@ -1254,9 +1254,11 @@ dir /disk/d1:  f.txt
   sit next to a ROM image and a RAM file system without the rest of the
   kernel knowing which is which. The indirect block is the whole idea of
   a Unix inode's addresses in miniature.}
- @item{@bold{What is not here yet.} No cache and no write-back, so the
-  same block is read from the disk many times and every write waits for
-  the disk; no journal or consistency check at mount; no
+ @item{@bold{What is not here yet.} No cache of the file system's own
+  tables (what is free, what a file is, where its bytes are: they are read
+  from the disk on every open; a file's bytes are cached,
+  @secref["guide-unix-cache"]), and every write waits for the disk; no
+  journal or consistency check at mount; no
   metadata (owner, times, permissions), no
   @tt{.} and @tt{..} on the disk; a file is at most 68096 bytes and a
   directory 125 entries; one file system on one disk.}
@@ -1463,9 +1465,9 @@ has (@secref["guide-unix-cow"]), so the page is copied for the writer and
 the file is never touched (@racket[cow_page] with one table left makes the
 page the writer's own). Private cost nothing beyond the shared case.
 
-@bold{The three simplifications.} (1) No page cache: every page is read
-from the file when touched and written back whole, so a file mapped by
-two processes is read twice, and a shared page goes back even if it was
+@bold{The three simplifications.} (1) The page a fault maps is the page
+cache's page (@secref["guide-unix-cache"]), so a descriptor's write and a
+mapping's read are one page; a shared page goes back whole even if it was
 not written. (2) The write-back covers what the file had when it was
 mapped: a page past the end of the file reads as zero and is not written
 (@racket[fmap_bytes]), and a shared mapping does not make the file
@@ -1506,8 +1508,7 @@ refused. One bit per check:
   the only code that runs between the two. Private versus shared is
   one bit: whether the page is mapped writable, or left to copy on
   write.}
- @item{@bold{What is not here yet.} No page cache (one copy of a file's
-  page for all who map or read it), no @tt{MAP_FIXED}, no @tt{msync},
+ @item{@bold{What is not here yet.} No @tt{MAP_FIXED}, no @tt{msync},
   no protection bits (a private mapping is read and write), no shared
   mapping across a fork, no mapping of a device.}
 ]
@@ -1579,6 +1580,77 @@ with no waiter wakes nobody. One bit per check:
   no recursive mutexes, no process-shared mutex (a futex address is in
   one address space: a mutex in a file mapped shared by two processes
   wakes nobody), no thread-local storage.}
+]
+
+@section[#:tag "guide-unix-cache"]{Bellows: the page cache}
+
+A program was read from the disk every time it ran, a second process
+mapping a file read the pages the first had just read, and a descriptor
+and a mapping of one file were two copies: what one wrote the other did
+not see until the mapping was unmapped. Milestone 22 keeps one copy of a
+file's page for everyone: the page cache
+(@filepath{unix/kernel/k_cache.h}).
+
+@bold{What a page is kept as.} @racket[K_CACHE_PAGES] records, each with
+the file a page belongs to and the page. A file is named by its read
+function and the file system's own handle (@racket[fs_data]: the inode
+number on the disk, the node in the RAM file system), the same pair the
+file layer uses to know whether a file is open. The page is an arena
+page (@secref["guide-unix-cow"]), and the cache holds one reference to
+it: a mapping that maps it holds another, which is what keeps it from
+being pushed out under a mapping.
+
+@bold{Read on a miss, write through.} @racket[k_cache_page] reads the
+whole page in through the vnode when it is not there (zero past the end
+of the file) and gives the caller one more reference;
+@racket[k_cache_read] copies out of it. @racket[k_cache_write] writes
+through the vnode first and then into the cached page, if there is one:
+a page is never dirty in the cache, so nothing is lost that the file did
+not get, and a read that follows a write sees the write. The one place a
+page is changed without the vnode is a shared mapping, and that is
+written back whole at @racket[munmap] as before
+(@secref["guide-unix-mmap-file"]): since the mapping maps the cache's
+own page, the write-back and the cache agree.
+
+@bold{Who goes out.} When the cache is full a page nobody maps (one
+reference: the cache's) is given back, round robin from the last place
+found. A page every mapping holds has to stay, and if all of them do the
+caller reads through the vnode without the cache
+(@racket[k_cache_page] answers 0, and @racket[k_file_read] and
+@racket[fmap_fill] fall back). A file made empty or removed drops its
+pages (@racket[k_cache_drop]): the inode number may be the next file's,
+and the next file must not start with the old one's pages.
+
+@bold{Three readers, one page.} A read through a descriptor
+(@racket[k_file_read]), the program loader (@racket[read_file_bytes] in
+@racket[k_proc.c]) and a mapping's page fault (@racket[fmap_fill]) all
+take the same page. A ROM file, whose bytes are in place in the image, is
+not cached: there is nothing to save a copy of.
+
+The twenty-second program (@filepath{unix/examples/user_hello.c}) maps
+two pages of a three-page file shared, writes through the descriptor at
+one offset and reads it back through the mapping, writes through the
+mapping and reads it back through the descriptor, checks the whole file
+through a new descriptor, makes the file empty and checks it starts over,
+and reads two files of sixteen pages each, more than the cache holds, with
+the same bytes before and after pages were pushed out. One bit per check:
+
+@verbatim{
+[unix  ] proc 4 (user_hello): unmapped page22, 2 pages written back
+[unix  ] user reports 63
+[unix  ] cache: 67 pages read in, 1595 found, 29 pushed out
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} The cache is what makes a
+  descriptor and a mapping one file: they are the same page. Its policy
+  is the one that cannot lose data (write through), at the price that a
+  write still waits for the disk.}
+ @item{@bold{What is not here yet.} No write-back cache (dirty pages
+  written later), no read-ahead, no LRU list (a round-robin search), no
+  cache of the file system's own tables (the inode and the block map
+  are read from the disk on every open), no @tt{msync}, no way to pin or
+  flush a file's pages, and no coherence for a file on two mounts.}
 ]
 
 @section[#:tag "guide-unix-dir"]{Bellows: directories}

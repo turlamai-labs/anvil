@@ -11,6 +11,7 @@
 
 #include <lib/string.h>
 
+#include <unix/kernel/k_cache.h>
 #include <unix/kernel/k_file.h>
 #include <unix/kernel/k_proc.h>
 
@@ -103,6 +104,8 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
     }
     if ((flags & K_OPEN_TRUNC) != 0u && vnode.truncate != NULL) {
         (void)vnode.truncate(&vnode);
+        /* The file's old pages are not the new file's: out of the cache. */
+        k_cache_drop(&vnode);
         flags &= ~K_OPEN_TRUNC;   /* a flag of the open, not of the description */
     }
     return k_file_open_vnode(pid, &vnode, flags);
@@ -159,14 +162,20 @@ int k_file_unlink(const char *path, const char *cwd, bool directory)
     if (!directory && file_is_open(&v)) {
         return -1;
     }
+    /* The inode number may be given to the next file made: its pages
+     * are not that file's. */
+    k_cache_drop(&v);
     return k_vfs_remove(path, cwd, directory) ? 0 : -1;
 }
 
 int k_file_rename(const char *from, const char *to, const char *cwd)
 {
     k_vnode v;
-    if (k_vfs_lookup(to, cwd, &v) && v.kind == K_VNODE_FILE && file_is_open(&v)) {
-        return -1;
+    if (k_vfs_lookup(to, cwd, &v) && v.kind == K_VNODE_FILE) {
+        if (file_is_open(&v)) {
+            return -1;
+        }
+        k_cache_drop(&v);   /* what the new name names goes: its pages with it */
     }
     return k_vfs_rename(from, to, cwd) ? 0 : -1;
 }
@@ -305,7 +314,11 @@ int k_file_read(k_pid pid, int fd, uint8_t *buf, uint32_t n)
         if (!f->vnode.stream && f->pos > f->vnode.size) {
             return 0;
         }
-        int got = f->vnode.read(&f->vnode, f->pos, buf, n);
+        /* A file read through the page cache (k_cache.h) when it can be;
+         * a block device, or a file out of room in the cache, through the
+         * vnode. */
+        int got = k_cacheable(&f->vnode) ? k_cache_read(&f->vnode, f->pos, buf, n)
+                                        : f->vnode.read(&f->vnode, f->pos, buf, n);
         if (got == K_VFS_WOULD_BLOCK) {
             /* Nothing now, later maybe (a pipe): the process waits on the
              * vnode, and the call is made again from its start when it is
@@ -354,7 +367,8 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
     if ((f->vnode.kind != K_VNODE_FILE && f->vnode.kind != K_VNODE_BLK) || f->vnode.write == NULL) {
         return -1;
     }
-    int wrote = f->vnode.write(&f->vnode, f->pos, buf, n);
+    int wrote = k_cacheable(&f->vnode) ? k_cache_write(&f->vnode, f->pos, buf, n)
+                                       : f->vnode.write(&f->vnode, f->pos, buf, n);
     if (wrote == K_VFS_WOULD_BLOCK) {
         if (f->vnode.wait == NULL) {
             return -1;

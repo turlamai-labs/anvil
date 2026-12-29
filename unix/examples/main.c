@@ -44,6 +44,7 @@
 #include <hal/hal.h>
 #include <hal/mmu.h>
 #include <unix/kernel/k_blk.h>
+#include <unix/kernel/k_cache.h>
 #include <unix/kernel/k_console.h>
 #include <unix/kernel/k_diskfs.h>
 #include <unix/kernel/k_file.h>
@@ -388,6 +389,11 @@ static void lesson_processes(void)
     k_proc_run(locked, &code, &faulted);
     k_proc_reap(locked);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)locked, code);
+    /* Lesson 22: the page cache (unix/examples, arg 22). */
+    k_pid cached = k_proc_spawn(PROGRAM, 22u);
+    k_proc_run(cached, &code, &faulted);
+    k_proc_reap(cached);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)cached, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a
@@ -440,6 +446,12 @@ static void lesson_threads(void)
     k_proc_idle_stats(&stops, &slept);
     k_printf("[unix  ] idle: %" PRIu32 " sleeps, %" PRIu32 " ticks with the tick stopped\n",
              stops, slept);
+    uint32_t filled = 0;
+    uint32_t hits = 0;
+    uint32_t pushed = 0;
+    k_cache_stats(&filled, &hits, &pushed);
+    k_printf("[unix  ] cache: %" PRIu32 " pages read in, %" PRIu32 " found, %" PRIu32 " pushed out\n",
+             filled, hits, pushed);
 }
 
 void kmain(void)
