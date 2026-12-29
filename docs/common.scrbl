@@ -89,8 +89,10 @@ file, and each file includes only what the layers beneath it provide.
   private and nothing outside @filepath{rtos/kernel} includes it.}
  @item{One primitive per file, shortest first: @filepath{k_sem.c},
   @filepath{k_mutex.c}, @filepath{k_queue.c}, @filepath{k_event.c},
-  @filepath{k_pool.c} under @filepath{rtos/kernel/}. Each header states
-  the rule the primitive adds on top of @filepath{k_wait.c}.}
+  @filepath{k_pool.c}, @filepath{k_timer.c} under @filepath{rtos/kernel/}.
+  Each header states the rule the primitive adds on top of
+  @filepath{k_wait.c}; the timer is the one that runs its callbacks from
+  a kernel task of its own.}
  @item{@filepath{rtos/examples/}: one lesson per file, in the order
   @filepath{demos.h} lists them. @filepath{main.c} only starts them.
   @filepath{demo_tickless.c} is the one to read together with the idle
@@ -154,7 +156,8 @@ Each milestone ends with a working image under QEMU and a smoke test in
   semaphores, priority-inheriting mutexes, queues, event groups, memory
   pools, interrupt handlers. M3: the FreeRTOS API on the same kernel.
   M4: the AUTOSAR OS API on the same kernel. M5: tickless idle, the
-  tick stopped while the processor sleeps.}
+  tick stopped while the processor sleeps. M6: software timers, their
+  callbacks run by one kernel task.}
  @item{Bellows. M1: boot on Cortex-A7. M2: the interrupt path. M3:
   translation. M4: user mode. M5: kernel threads. M6: loading an ELF,
   processes. M7: files. M8: scheduling, directories, copy on write, a

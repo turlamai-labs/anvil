@@ -14,7 +14,7 @@
 就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。仓库用的是第一个
 系统的名字：单说「Anvil」指 RTOS，「Anvil 和 Bellows」指两者。
 
-**状态：Anvil 里程碑 M5 完成，Bellows 里程碑 M9 完成。** 两条线均以
+**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M9 完成。** 两条线均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
 首批目标是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。
 
@@ -101,7 +101,8 @@ racket tools/build.rkt dist unix --version 0.1.0
 | rtos 启动 | QEMU netduinoplus2，USART1 控制台 | 未配置时钟树（PLL），仅使用 HSI |
 | rtos 调度器 | 固定优先级、时间片轮转、`k_sleep`、保存 FPU 帧的 PendSV 切换 | — |
 | rtos 功耗 | tickless 空闲：SysTick 单次定时到下一个 deadline，唤醒时补计 tick，板级 sleep/wake 钩子 | H1 之前无 stop 模式和 RTC 唤醒 |
-| rtos 同步 | 信号量、优先级继承互斥、队列、事件组、内存池、tick 超时、ISR 安全的 give、中断注册 | 尚无软件定时器（M6） |
+| rtos 同步 | 信号量、优先级继承互斥、队列、事件组、内存池、tick 超时、ISR 安全的 give、中断注册 | — |
+| rtos 定时器 | 单次和周期软件定时器，deadline 被 tickless 空闲尊重，回调由内核 timer 任务按到期顺序执行 | 无 FreeRTOS 定时器 API（`xTimerCreate`） |
 | rtos compat | `rtos/compat/freertos`：任务、队列、信号量、互斥、事件组，仅静态分配 | 无软件定时器、流缓冲；无递归互斥（有意为之） |
 | rtos compat | `rtos/compat/autosar`：声明式任务、事件、资源、闹钟、自旋锁、中断控制、钩子，X-macro 配置 | 无调度表、无多重激活、无任务切换钩子 |
 | unix 启动 | QEMU virt，PL011 控制台，通用计数器作时基 | 程序以进程运行（M6），不再链接进镜像 |

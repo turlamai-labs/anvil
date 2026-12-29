@@ -262,7 +262,53 @@ does not change what the lesson measures.
   chapter stops at the sleep instruction.}
 ]
 
-@include-section["../../docs/hal.scrbl"]
+@section[#:tag "guide-rtos-m6"]{RTOS: software timers}
+
+@secref["guide-rtos-m2"] gave a task a way to wait. A timer gives a
+@italic{callback} a way to wait: "call this function in 700 ticks, and
+then every 300 ticks", without a task and a stack per callback and
+without an interrupt per timer. It is the mechanism under a debounce, a
+blink, a timeout on a protocol and a periodic sample.
+
+@filepath{rtos/kernel/k_timer.c} is three pieces, each one already seen:
+
+@itemize[
+ @item{The list of running timers in @racket[k_timer_start]: each entry
+  holds a deadline, as a sleeping task does, and a period (0 for a
+  one-shot). The scheduler's @racket[k_sched_next_wake] asks
+  @racket[k_timer_next] for the earliest of them, so the tickless idle of
+  @secref["guide-rtos-m5"] treats a timer like any other deadline and
+  never sleeps past one.}
+ @item{The tick's pass in @racket[k_timer_tick]: every timer whose
+  deadline has passed is moved to the expired list and a semaphore is
+  given. A periodic timer keeps its phase: its next deadline is a whole
+  number of periods after the previous one, also when the tick jumped
+  over several periods at once.}
+ @item{The timer task: one kernel task of priority
+  @racketid{K_TIMER_PRIO}, just above the idle task, that takes the
+  semaphore and runs the callbacks one at a time in the order they
+  expired.}
+]
+
+The consequence of the third piece is the rule of the whole chapter: a
+timer callback runs in task context, not in the tick interrupt. It may
+sleep, take a semaphore, post to a queue or stop a timer, which the
+lesson does from inside a callback; what it may not do is assume it runs
+at the deadline. A callback that blocks delays every callback behind
+it, and a callback that must run at the deadline is an alarm in
+interrupt context, which @secref["guide-rtos-m4"] shows for the AUTOSAR
+API.
+
+@itemize[
+ @item{@bold{What a reader should take away.} A software timer is a
+  deadline plus a callback, and both halves already existed: the deadline
+  is a sleeping task's deadline, the callback is a task woken by a
+  semaphore. What the file adds is the queue between them.}
+ @item{@bold{Stopping a timer.} @racket[k_timer_stop] removes a running
+  timer from the list. A callback that was already handed to the timer
+  task is not run: the expired entry is dropped. The same is true for a
+  timer restarted before its callback ran.}
+]
 
 @section[#:tag "ref-rtos"]{RTOS API}
 
@@ -286,6 +332,25 @@ ticks while the idle task sleeps with the tick stopped.}
 times the idle task stopped the tick and how many ticks passed while it
 was stopped. The difference across a sleep shows what the sleep cost:
 see @secref["guide-rtos-m5"].}
+
+@subsection{Software timers}
+
+A timer is a deadline with a callback. The callback runs in the timer
+task, one at a time in the order of expiry; see @secref["guide-rtos-m6"].
+
+@defproc[(k_timer_init [t k_timer?] [fn procedure?] [arg any/c]) void?]{Initialises
+a timer that calls @racket[fn](@racket[arg]). The timer is not running.}
+
+@defproc[(k_timer_start [t k_timer?] [ticks exact-nonnegative-integer?] [period exact-nonnegative-integer?]) void?]{Arms
+the timer to fire @racket[ticks] from now (0 fires at the next tick) and
+to repeat every @racket[period] ticks afterwards; a period of 0 makes it
+a one-shot. Starting a running timer restarts it. Safe from tasks and
+interrupt handlers.}
+
+@defproc[(k_timer_stop [t k_timer?]) void?]{Stops the timer; a callback
+already queued is not run.}
+
+@defproc[(k_timer_running [t k_timer?]) boolean?]{True while the timer is armed.}
 
 @subsection{Synchronisation}
 

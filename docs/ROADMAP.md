@@ -13,8 +13,8 @@ milestones additionally require a run on the real board.
 | M3 | `rtos/compat/freertos`: FreeRTOS-compatible API layer; guide chapter mapping every API to its FreeRTOS counterpart | done |
 | M4 | `rtos/compat/autosar`: AUTOSAR OS (ISO 17356-3) API layer: tasks, events, resources, alarms, spinlocks, interrupt control, hooks; X-macro configuration; guide chapter with mapping table and list of what is left out | done |
 | M5 | Power: tickless idle (SysTick one-shot, ticks counted on wake), board sleep/wake hooks (`hal/power.c`), wake hook for timers outside the task table (AUTOSAR alarms) | done |
-| M6 | Software timers on the wake hook | next |
-| H1 | Hardware bring-up on STM32F4: clock tree (PLL), USART, SysTick timing measured against a logic analyzer or the system timer, low-power timer driver (stop mode, RTC wake-up) | planned |
+| M6 | Software timers (`rtos/kernel/k_timer.c`): one-shot and periodic, deadlines that the tickless idle honours, callbacks run by one kernel task | done |
+| H1 | Hardware bring-up on STM32F4: clock tree (PLL), USART, SysTick timing measured against a logic analyzer or the system timer, low-power timer driver (stop mode, RTC wake-up) | next |
 
 ## Bellows (`unix/`, Cortex-A7, i.MX6ULL)
 
@@ -39,7 +39,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M5 done; Bellows M1 to M9 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M9 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |

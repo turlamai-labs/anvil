@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Ji Ren
  *
- * Lesson 8: the same kernel through the AUTOSAR OS API.
+ * Lesson 10: the same kernel through the AUTOSAR OS API.
  *
  * Everything below is written the way an AUTOSAR integrator writes it:
  * a configuration block that a generator would emit (object lists and
  * definitions), then task bodies with TASK(), an ISR with ISR(), and the
  * standard's services. rtos/compat/autosar/ turns each service into the anvil
- * primitive from lessons 1 to 6.
+ * primitive from lessons 1 to 8.
  *
  * The story: InitTask starts a one-shot alarm. That alarm activates
  * CyclicTask, which starts a periodic alarm that reactivates it every
