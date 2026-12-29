@@ -382,6 +382,12 @@ static void lesson_processes(void)
     k_proc_run(mapped, &code, &faulted);
     k_proc_reap(mapped);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)mapped, code);
+    /* Lesson 21: a mutex and a condition variable over the futex
+     * (unix/examples, arg 21). */
+    k_pid locked = k_proc_spawn(PROGRAM, 21u);
+    k_proc_run(locked, &code, &faulted);
+    k_proc_reap(locked);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)locked, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

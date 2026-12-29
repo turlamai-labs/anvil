@@ -1512,6 +1512,75 @@ refused. One bit per check:
   mapping across a fork, no mapping of a device.}
 ]
 
+@section[#:tag "guide-unix-futex"]{Bellows: the futex, a mutex and a condition variable}
+
+Two threads of one process share everything, including the variables
+they both write. The kernel preempts a thread after its slice
+(@secref["guide-unix-m8"]), so a thread can be stopped between the read
+of a variable and the write back of the new value, and the other thread's
+update is lost. Milestone 21 gives the program the one primitive every
+production kernel gives it for this, and nothing more: the futex.
+
+@bold{What the kernel does, and does not do.} A futex is a 4-byte word in
+the program's memory. @racket[K_SYS_FUTEX_WAIT] compares the word with a
+value the caller saw, and sleeps the caller unless they differ (then -1
+at once: what the caller saw is gone). @racket[K_SYS_FUTEX_WAKE] wakes
+up to @racket[n] processes sleeping on that address in the caller's
+address space. The kernel does not know what the word means: not a
+lock, not a condition, just a word. The comparison and the sleep happen
+with interrupts masked, so a wake cannot land between them and be lost.
+A waiter is restarted rather than resumed (the rule of
+@secref["guide-unix-wait"]), and its call is made again: the kernel
+keeps a flag that says the restart is the answer of a wake
+(@racket[futex_woken]), so the restarted call answers 0 without looking
+at the word, which another thread may have changed again since.
+
+@bold{A mutex.} @tt{pthread_mutex_lock} takes the word with one atomic
+exchange (the other threads cannot interleave with it) and, when the word
+was taken, waits on it with the value it saw; woken, it tries the
+exchange again. @tt{pthread_mutex_unlock} puts 0 and wakes one waiter.
+The mutex lives in the program's memory: no kernel object, no limit on
+how many, and the fast path (the word free) is one instruction and no
+system call. This is how Linux does it, which is why a futex is
+``fast userspace mutexes''.
+
+@bold{A condition variable.} A counter, and a waiter that remembers the
+counter, frees the mutex and waits for the counter to change. A signal
+moves the counter and wakes one waiter; a broadcast moves it and wakes
+every one. The order (remember, free the mutex, wait) has a window: a
+signal between the free and the wait changes the word, the kernel
+answers -1, and the waiter goes on as if woken, so no signal is lost.
+The wake says nothing about the condition: another waiter may have
+taken what the signal announced, so the waiter always loops around its
+own condition with the mutex held, as POSIX asks.
+
+The twenty-first program (@filepath{unix/examples/user_hello.c}) runs two
+threads that each add one fifty times to a counter, with a yield between
+the read and the write so the other thread runs in that window. Without
+the mutex updates are lost (fewer than 100 adds land); with it the count
+is 100. A consumer thread waits on a condition until the program sets a
+value and signals; the consumer sees the value. A futex wait on a word
+that does not hold the expected value answers -1 at once, and a wake
+with no waiter wakes nobody. One bit per check:
+
+@verbatim{
+[unix  ] proc 2 (user_hello): futex wake at 0x1045ec: 1 woken
+[unix  ] user reports 31
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} The kernel's part in
+  synchronization is tiny on purpose: compare a word and sleep, or wake.
+  Everything with a meaning (a lock, a condition) is built in the
+  program over that, in its own memory, and costs nothing when there is
+  no contention.}
+ @item{@bold{What is not here yet.} No priority inheritance (a thread
+  holding a mutex is preempted like any other), no timed lock or wait,
+  no recursive mutexes, no process-shared mutex (a futex address is in
+  one address space: a mutex in a file mapped shared by two processes
+  wakes nobody), no thread-local storage.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1676,13 +1745,12 @@ blocks for ten ticks. The report packs the facts: 4 bytes through the
 pipe, the mmap'd word (0x5a5a), two thread writes, ten ticks asleep
 (425140). Exit 8.
 
-@margin-note{Not here: mutexes and condition variables (no two threads
-run at once, so a write is never interrupted by another thread's
-write), thread-local storage, detached threads, @tt{exec}
+@margin-note{Not here: thread-local storage, detached threads, @tt{exec}
 from a thread (refused: its image is not its own to replace). Each
 needs something the kernel does not have yet; see docs/HISTORY.md.
 @tt{munmap} and @tt{mmap} of a file came with milestone 20
-(@secref["guide-unix-mmap-file"]).}
+(@secref["guide-unix-mmap-file"]), mutexes and condition variables
+with milestone 21 (@secref["guide-unix-futex"]).}
 
 @section[#:tag "guide-unix-wait"]{Bellows: waiting for the other side}
 
@@ -2365,6 +2433,26 @@ many, or -1. No timeout here; the sets may be NULL.}
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]
 (@racket[waitpid] on the thread) and @racket[pthread_exit].}
+@defproc[(futex_wait [addr any/c] [val exact-nonnegative-integer?]) exact-integer?]{@tt{pthread.h};
+@racket[K_SYS_FUTEX_WAIT]: the caller sleeps until a @racket[futex_wake]
+of @racket[addr] in the same address space, unless the word at
+@racket[addr] is not @racket[val] (-1 at once). 0 when woken.}
+@defproc[(futex_wake [addr any/c] [n exact-integer?]) exact-integer?]{@tt{pthread.h};
+@racket[K_SYS_FUTEX_WAKE]: wakes up to @racket[n] waiters on @racket[addr]
+in the caller's address space; how many were woken.}
+@defproc[(pthread_mutex_lock [m any/c]) exact-integer?]{@tt{pthread.h};
+takes the mutex: an atomic exchange of its word, and a
+@racket[futex_wait] on it while another thread holds it; with
+@racket[pthread_mutex_unlock] (the word to 0 and a @racket[futex_wake] of
+one waiter), @racket[pthread_mutex_trylock],
+@racket[pthread_mutex_init], @racket[pthread_mutex_destroy] and
+@racket[PTHREAD_MUTEX_INITIALIZER].}
+@defproc[(pthread_cond_wait [c any/c] [m any/c]) exact-integer?]{@tt{pthread.h};
+frees @racket[m], waits for the condition's counter to move
+(@racket[futex_wait] on it), takes @racket[m] again; with
+@racket[pthread_cond_signal] (the counter one more, one waiter woken),
+@racket[pthread_cond_broadcast] (every waiter), @racket[pthread_cond_init],
+@racket[pthread_cond_destroy] and @racket[PTHREAD_COND_INITIALIZER].}
 @defproc[(mmap [addr any/c] [len exact-nonnegative-integer?] [prot exact-integer?]
  [flags exact-integer?] [fd exact-integer?] [offset exact-integer?]) bytes?]{@tt{sys/mman.h};
 @racket[MAP_ANONYMOUS]: zeroed pages for @racket[len] bytes at the address
