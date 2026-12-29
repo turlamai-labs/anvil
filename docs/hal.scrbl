@@ -42,6 +42,31 @@ this writes the GIC's software interrupt register.}
 
 @defproc[(hal_millis) uint32?]{Milliseconds since boot.}
 
+@defproc[(hal_tick_sleep [ticks exact-nonnegative-integer?]) boolean?]{Stops
+the periodic tick and loads the hardware timer once for @racket[ticks]
+ticks, then calls @racket[hal_board_sleep]. Call with interrupts masked,
+before @racket[hal_wait_for_interrupt]. Any interrupt may end the sleep
+early. Returns @racketid{#f} when a tick was already pending: nothing
+was stopped and @racket[hal_tick_wake] then reports nothing. Cortex-M:
+the sleep is at most @tt{0xFFFFFF / cycles-per-tick} ticks long.}
+
+@defproc[(hal_tick_wake) exact-nonnegative-integer?]{Calls
+@racket[hal_board_wake], counts the ticks that passed while the tick was
+stopped, advances @racket[hal_millis] by them and restarts the periodic
+tick. A fraction of a tick becomes the first, shorter period of the
+restarted tick. Call with interrupts masked, after the sleep
+instruction, whether or not @racket[hal_tick_sleep] stopped the tick.}
+
+@defproc[(hal_board_sleep) void?]{Board: entered from
+@racket[hal_tick_sleep] before the sleep instruction. A board that can go
+deeper than that instruction's sleep state (a lower clock, a regulator, a
+stop mode with a wake-up timer) does it here. The weak default in
+@filepath{hal/power.c} does nothing.}
+
+@defproc[(hal_board_wake) void?]{Board: entered from
+@racket[hal_tick_wake] after the sleep instruction; puts back
+whatever @racket[hal_board_sleep] changed.}
+
 @defproc[(hal_user_enter [entry exact-nonnegative-integer?] [sp exact-nonnegative-integer?] [arg exact-nonnegative-integer?] [exit-code (box/c exact-nonnegative-integer?)]) exact-integer?]{Runs
 the program linked at the user address @racket[entry] on the user stack
 ending at @racket[sp], with @racket[arg] in its r0. The program's table

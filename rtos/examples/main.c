@@ -31,6 +31,7 @@ void kmain(void)
     demo_queue();
     demo_event();
     demo_pool();
+    demo_tickless();
     demo_freertos();
     demo_autosar();   /* never returns: calls StartOS, which starts the scheduler */
 

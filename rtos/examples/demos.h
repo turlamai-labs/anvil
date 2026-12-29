@@ -23,7 +23,9 @@ void demo_queue(void);
 void demo_event(void);
 /* 6. a memory pool: blocking until a block is freed */
 void demo_pool(void);
-/* 7. the same kernel through the FreeRTOS API (rtos/compat/freertos) */
+/* 7. sleeping without a tick: the idle task stops the tick and wakes on time */
+void demo_tickless(void);
+/* 8. the same kernel through the FreeRTOS API (rtos/compat/freertos) */
 void demo_freertos(void);
-/* 8. the same kernel through the AUTOSAR OS API (rtos/compat/autosar); starts the scheduler */
+/* 9. the same kernel through the AUTOSAR OS API (rtos/compat/autosar); starts the scheduler */
 __attribute__((noreturn)) void demo_autosar(void);

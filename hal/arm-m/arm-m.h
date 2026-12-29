@@ -19,6 +19,8 @@
 #define ARM_M_SCB_CPACR (*(volatile uint32_t *)(ARM_M_SCB_BASE + 0x088u))
 
 #define ARM_M_ICSR_PENDSVSET (1u << 28)
+#define ARM_M_ICSR_PENDSTSET (1u << 26)
+#define ARM_M_ICSR_PENDSTCLR (1u << 25)
 #define ARM_M_ICSR_VECTACTIVE_MASK 0x1FFu
 
 /* Nested Vectored Interrupt Controller (0xE000E100) */

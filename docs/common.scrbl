@@ -92,7 +92,10 @@ file, and each file includes only what the layers beneath it provide.
   @filepath{k_pool.c} under @filepath{rtos/kernel/}. Each header states
   the rule the primitive adds on top of @filepath{k_wait.c}.}
  @item{@filepath{rtos/examples/}: one lesson per file, in the order
-  @filepath{demos.h} lists them. @filepath{main.c} only starts them.}
+  @filepath{demos.h} lists them. @filepath{main.c} only starts them.
+  @filepath{demo_tickless.c} is the one to read together with the idle
+  loop in @filepath{k_task.c}: it shows the tick stopped while the
+  processor sleeps.}
  @item{@filepath{rtos/compat/freertos/}: the FreeRTOS names for everything
   above, one header and one source file each. Read it last, or first if
   you already know FreeRTOS.}
@@ -150,7 +153,8 @@ Each milestone ends with a working image under QEMU and a smoke test in
  @item{Anvil. M1: boot and the first context switch. M2: waiting,
   semaphores, priority-inheriting mutexes, queues, event groups, memory
   pools, interrupt handlers. M3: the FreeRTOS API on the same kernel.
-  M4: the AUTOSAR OS API on the same kernel.}
+  M4: the AUTOSAR OS API on the same kernel. M5: tickless idle, the
+  tick stopped while the processor sleeps.}
  @item{Bellows. M1: boot on Cortex-A7. M2: the interrupt path. M3:
   translation. M4: user mode. M5: kernel threads. M6: loading an ELF,
   processes. M7: files. M8: scheduling, directories, copy on write, a

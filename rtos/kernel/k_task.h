@@ -75,8 +75,15 @@ void k_yield(void);
 /* Sleeps for the given number of kernel ticks. 0 is equivalent to k_yield(). */
 void k_sleep(uint32_t ticks);
 
-/* Kernel tick counter since boot (wraps after ~49 days at 1 kHz). */
+/* Kernel tick counter since boot (wraps after ~49 days at 1 kHz). Counted
+ * while tasks run and, in whole ticks, while the idle task sleeps. */
 uint32_t k_ticks(void);
+
+/* Tickless idle statistics: how many times the idle task stopped the tick
+ * to sleep (interrupts masked, through hal_tick_sleep) and how many ticks
+ * passed while it was stopped. The difference across a sleep shows what
+ * the sleep cost: one stop and no tick interrupt per tick. */
+void k_idle_stats(uint32_t *sleeps, uint32_t *ticks_asleep);
 
 /* Currently running task. NULL before k_start(). */
 k_task *k_current(void);

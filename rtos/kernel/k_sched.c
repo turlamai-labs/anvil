@@ -21,11 +21,33 @@ k_task *k_cur;
 
 static k_task *s_ready[K_PRIO_LEVELS];
 static uint32_t s_ticks;
-static void (*s_tick_hook)(void);
+static void (*s_tick_hook)(uint32_t ticks);
+static uint32_t (*s_wake_hook)(void);
+static uint32_t s_idle_sleeps;
+static uint32_t s_idle_ticks;
 
-void k_sched_set_tick_hook(void (*fn)(void))
+void k_sched_set_tick_hook(void (*fn)(uint32_t ticks))
 {
     s_tick_hook = fn;
+}
+
+void k_sched_set_wake_hook(uint32_t (*fn)(void))
+{
+    s_wake_hook = fn;
+}
+
+void k_sched_idle_slept(uint32_t ticks)
+{
+    s_idle_sleeps++;
+    s_idle_ticks += ticks;
+}
+
+void k_sched_idle_stats(uint32_t *sleeps, uint32_t *ticks)
+{
+    bool crit = hal_critical_enter();
+    *sleeps = s_idle_sleeps;
+    *ticks = s_idle_ticks;
+    hal_critical_exit(crit);
 }
 
 static void push_tail(k_task *t)
@@ -76,7 +98,15 @@ void k_sched_preempt_check(void)
 
 void k_sched_tick(void)
 {
-    s_ticks++;
+    k_sched_tick_n(1);
+}
+
+void k_sched_tick_n(uint32_t ticks)
+{
+    if (ticks == 0u) {
+        return;
+    }
+    s_ticks += ticks;
 
     /* Wake tasks whose deadline has passed. Signed difference handles wrap. */
     k_task *pool = k_task_pool();
@@ -95,7 +125,7 @@ void k_sched_tick(void)
     }
 
     if (s_tick_hook != NULL) {
-        s_tick_hook();
+        s_tick_hook(ticks);
     }
 
     /* Time slicing: rotate the running task to the tail of its level. */
@@ -151,4 +181,31 @@ void k_sched_reprioritize(k_task *t, uint8_t prio)
 uint32_t k_sched_ticks(void)
 {
     return s_ticks;
+}
+
+uint32_t k_sched_next_wake(void)
+{
+    uint32_t best = 0;   /* 0: nothing is pending */
+    k_task *pool = k_task_pool();
+    for (uint8_t i = 0; i < k_task_pool_size(); i++) {
+        k_task *t = &pool[i];
+        bool timed = (t->state == K_BLOCKED_SLEEP) || (t->state == K_BLOCKED && t->wait_timed);
+        if (!timed) {
+            continue;
+        }
+        int32_t left = (int32_t)(t->wake_tick - s_ticks);
+        if (left <= 0) {
+            return 1;   /* due now: one more tick and the deadline pass wakes it */
+        }
+        if (best == 0u || (uint32_t)left < best) {
+            best = (uint32_t)left;
+        }
+    }
+    if (s_wake_hook != NULL) {
+        uint32_t left = s_wake_hook();
+        if (left != 0u && (best == 0u || left < best)) {
+            best = left;
+        }
+    }
+    return best;
 }

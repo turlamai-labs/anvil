@@ -20,4 +20,5 @@ Os_TaskControlType *os_current_task(void);
 
 void os_tasks_autostart(AppModeType mode);
 void os_alarms_autostart(AppModeType mode);
-void os_alarm_tick(void);
+void os_alarm_tick(uint32_t ticks);
+uint32_t os_alarm_next(void);
