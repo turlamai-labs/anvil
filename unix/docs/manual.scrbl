@@ -840,6 +840,116 @@ report:
   (the listing is the kernel's @racket[k_vfs_readdir]).}
 ]
 
+@section[#:tag "guide-unix-shell2"]{Bellows: a shell with pipes, files and background jobs}
+
+The shell of milestone 9 ran one program per line and cut the line at
+spaces. Milestone 13 makes it a shell: a line is a job of up to three
+programs (@filepath{unix/examples/sh.c}), with a file in place of a
+program's input or output, a pipe between neighbours, and a job that
+runs in the background while the shell goes on to the next line.
+
+@bold{Words first, operators after.} A Unix shell reads a line in two
+steps. @racket[next_token] cuts it into words and operators
+(@tt{<}, @tt{>}, @tt{|}, @tt{&}): a word is a run of characters that
+are not separators, with a quoted part keeping the spaces inside it and
+a backslash taking the next character as it is. The quotes go: the
+word is compacted in place, which is why it only gets shorter, and
+what the rest of the shell sees is the word itself. Then
+@racket[parse] builds the job: a word is an argument of the current
+program, @tt{<} and @tt{>} take the next word as a file name,
+@tt{|} ends the program's arguments and starts the next program, and
+@tt{&} ends the line and marks the job as background. An operator with
+nothing around it (@tt{|} first, @tt{&} followed by more) is not a job,
+and the shell says so rather than guessing.
+
+@bold{One child per program, a pipe between neighbours.} Running the job
+is what the shell of milestone 9 did, once per program: a pipe is made
+for each pair of neighbours, a child is forked per program, and the
+child puts the ends it uses on descriptor 0 and 1 (@racket[dup2]) and
+closes every other end, so that the end of the pipe is seen by the
+program after it and not held open by the one before. For a file, the
+child opens it read-only for @tt{<}, and for @tt{>} with
+@tt{O_WRONLY | O_CREAT | O_TRUNC}, and @racket[dup2] puts it on the
+descriptor; the open file description is shared by the two descriptors
+until the child closes the original one. The shell waits for all of
+the job's children, in a row.
+
+@bold{A position that moves.} @tt{O_TRUNC} is new, and so is the
+@racket[truncate] hook of a vnode (@racket[k_vfs.h]): the file layer
+asks the file system to make the file empty before the open is
+complete, and clears the flag so that it does not reach the description
+(this is a flag of the open, not of the file). The first run of the
+lesson found a bug older than this milestone: @racket[k_file_write] did
+not move the description's position after a write, so a second write to
+the same file went over the first. Every earlier lesson wrote a file
+in one call and never saw it. A write to a file now moves the position
+by what was written; a pipe (@racket[stream]) has no position to move.
+
+@bold{The working directory of a shell.} @tt{cd} is a command of the
+shell itself, as it is in Unix: a program cannot change the directory
+of the program that ran it. @tt{mkdir} and @tt{rmdir} are built in too,
+for the same reason the shell runs them itself: there is no
+@tt{/bin/mkdir} in the ROM image, and a shell that forked and exec'd
+would fail. The four built-in commands are the words @tt{exit},
+@tt{cd}, @tt{mkdir} and @tt{rmdir}, checked before the shell forks
+anything (@racket[word_is]); a word that is not one of them is a
+program under @tt{/bin}.
+
+@bold{Background jobs, and a wait that does not wait.} A job that ends
+with @tt{&} is run like any other and not waited for: the shell
+prints the next prompt at once. Before each prompt and before it
+exits, the shell asks for any child without blocking
+(@racket[waitpid] with @racket[WNOHANG], the third argument): the call
+returns a child's pid and its code when one has ended, 0 when none
+has, and -1 when there is no child at all. Before this milestone the
+call blocked until a child ended and, asked for any child when there
+was none, blocked forever. The shell collects its background children
+that way, so they do not stay zombies, and on @tt{exit} it waits for
+all of them to end.
+
+@bold{A pipe holds 64 bytes.} The lesson runs the shell with its input
+and output on pipes and reads the shell's output back, and this found
+two limits that a shell lesson has to respect. A write of more than
+@racket[K_PIPE_BYTES] to a pipe is refused, so the lesson writes the
+script a line at a time. And the shell's output, read back through a
+pipe, has to stay under those 64 bytes until the lesson reads it: a
+shell that said more would wait for the reader while the reader waited
+for the shell. The script keeps its output small, and a shell that
+runs under a pipe for long needs a reader at the other end.
+
+The thirteenth program (@filepath{unix/examples/user_hello.c}) runs
+the shell on a pipe with a six-line script: @tt{cd /tmp},
+@tt{mkdir d}, a quoted @tt{echo} to a file in the new directory,
+@tt{cat} of that file, a pipeline of two programs, a background job,
+and @tt{exit}. The parent reads the shell's output back, then checks
+the two files the script made and the shell's exit code, with one bit
+per fact:
+
+@verbatim{
+[shell] cd, a file, a pipeline and a background job
+[unix  ] user reports 63
+[unix  ] kmain: process 1 gone with code 13
+}
+
+The bits: 1 the quoted word reached the file with both its spaces, 2
+the pipeline's output came back, 4 there were seven prompts (one per
+line of the script), 8 the file @tt{d/out.txt} holds the 13 bytes
+written to it, 16 the background job wrote its file, 32 the shell
+exited with 0.
+
+@itemize[
+ @item{@bold{What a reader should take away.} A shell is a program like
+  any other, built from @tt{fork}, @tt{dup2} and @tt{exec}: the
+  operators of a line are a plan for descriptors, and the built-in
+  commands are the ones that must run in the shell's own process.}
+ @item{@bold{What is not here yet.} A job of at most three programs, 16
+  words and 128 bytes; no variables, no globbing, no quoting of
+  operators, no @tt{>>}, no parentheses; a background job is collected
+  before the next prompt or at exit, not when it ends; the shell does
+  not report a background job's end; no @tt{kill}, no @tt{wait} for a
+  given job.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -1188,12 +1298,12 @@ the second @tt{select}, finding nothing, blocks until the child's write
 wakes it and names the first alone. The report packs the facts, 191117,
 and the parent exits with 10.
 
-@margin-note{Not here: the shell has no quotes, no redirection and no
-pipes between its programs (each is a descriptor or a pipe away);
-@tt{sbrk} only grows and shrinks the end, there is no @tt{malloc};
-@tt{select} has no timeout and no write sets (the hooks are there for
-both); @tt{execve} has no environment, and a fault on a bad
-@racket{argv} is the program's.}
+@margin-note{Not here: @tt{sbrk} only grows and shrinks the end, there
+is no @tt{malloc}; @tt{select} has no timeout and no write sets (the
+hooks are there for both); @tt{execve} has no environment, and a fault
+on a bad @racket{argv} is the program's. The shell of this section is
+the one of milestone 9; quotes, redirection, pipes between programs
+and background jobs are milestone 13 (@secref["guide-unix-shell2"]).}
 
 
 @include-section["../../docs/hal.scrbl"]
@@ -1501,6 +1611,11 @@ into a kernel buffer, 0 at the end.}
 type of a file's write function: @racket[n] bytes at @racket[pos],
 extending the file's size in the vnode; -1 when the file system has
 no room.}
+@defproc[(k_vfs_truncate_fn [file k_vnode?]) exact-integer?]{The
+type of the optional @racket[truncate] hook of a file's vnode: makes
+the file empty (the RAM file system gives its pages back). NULL on a
+file system that cannot; @racket[k_file_open] then ignores
+@racket[K_OPEN_TRUNC].}
 
 @subsection{Open files: @filepath{unix/kernel/k_file.h}}
 
@@ -1508,7 +1623,10 @@ no room.}
 the path for the process: a new open file description (the vnode and a
 position) and the process's lowest free descriptor. -1 when the path
 does not resolve or a table is full. @racket[K_OPEN_CREAT] makes the
-file when it is not there and the file system can create it.}
+file when it is not there and the file system can create it;
+@racket[K_OPEN_TRUNC] asks the file system's @racket[truncate] hook to
+make the file empty first and is cleared before the description is
+made.}
 @defproc[(k_file_read [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Reads
 up to @racket[n] bytes into the kernel buffer through the vnode's read
 function; 0 at end of file, -1 on a bad descriptor. On a directory, one
@@ -1516,7 +1634,8 @@ name per call, NUL-terminated (when @racket[n] is at least the name's
 length plus one), 0 at the end of the list.}
 @defproc[(k_file_write [pid pid?] [fd exact-integer?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Writes
 to a device or, through the vnode's write function, to a file; -1 on a
-bad descriptor or a read-only file system.}
+bad descriptor or a read-only file system. On a file the description's
+position moves by what was written; a stream has no position.}
 @defproc[(k_file_close [pid pid?] [fd exact-integer?]) exact-integer?]{Closes
 the descriptor, the description when that was its last one.}
 @defproc[(k_file_open_vnode [pid pid?] [vnode k_vnode?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
@@ -1582,11 +1701,14 @@ The layer is a set of headers of static inline functions, one system call
 each; the manual gives them here as the program sees them.
 
 @defproc[(open [path string?] [flags exact-integer?]) exact-integer?]{@tt{unistd.h};
-@tt{O_RDONLY}, @tt{O_WRONLY}, @tt{O_RDWR}, @tt{O_CREAT} are in
-@tt{fcntl.h}. The same file has @racket[read], @racket[write],
-@racket[close], @racket[dup], @racket[dup2], @racket[pipe],
-@racket[fork], @racket[waitpid] (a pid, or -1 for any child; the code
-goes to the second argument), @racket[getpid], @racket[_exit],
+@tt{O_RDONLY}, @tt{O_WRONLY}, @tt{O_RDWR}, @tt{O_CREAT} and
+@tt{O_TRUNC} (an existing file is made empty first; a file system
+without a @racket[truncate] hook ignores it) are in @tt{fcntl.h}. The
+same file has @racket[read], @racket[write], @racket[close],
+@racket[dup], @racket[dup2], @racket[pipe], @racket[fork],
+@racket[waitpid] (a pid, or -1 for any child; the code goes to the
+second argument; the third is @racket[WNOHANG]: return 0 when no child
+has ended, -1 when there is none), @racket[getpid], @racket[_exit],
 @racket[execv] (a program and its argument vector) and @racket[sleep]
 (seconds, rounded to whole ticks); @racket[sbrk] moves the end of the
 data and returns the old end.}

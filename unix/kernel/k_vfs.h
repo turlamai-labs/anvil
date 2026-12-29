@@ -75,6 +75,10 @@ typedef int (*k_vfs_read_fn)(const k_vnode *file, uint32_t pos, uint8_t *buf, ui
  * `pos`, extending the file; returns the number written or -1 when the
  * file system has no room. */
 typedef int (*k_vfs_write_fn)(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
+/* Makes the file empty (NULL for a file system that cannot): its bytes
+ * are gone and its size 0, while it stays where it is. open with
+ * K_OPEN_TRUNC calls it (k_file.h). */
+typedef int (*k_vfs_truncate_fn)(k_vnode *file);
 
 /* What a read or write function returns when it has nothing now but
  * would later (a pipe with no bytes in it, no room left in it). The file
@@ -110,6 +114,7 @@ struct k_vnode {
     k_vfs_readdir_fn readdir;    /* K_VNODE_DIR, NULL otherwise */
     k_vfs_read_fn read;          /* K_VNODE_FILE, NULL otherwise */
     k_vfs_write_fn write;        /* K_VNODE_FILE, NULL for a read-only file system */
+    k_vfs_truncate_fn truncate;  /* K_VNODE_FILE, NULL when it cannot be made empty */
     k_vfs_notify_fn opened;      /* NULL unless the vnode can be waited on */
     k_vfs_notify_fn closed;
     k_vfs_ready_fn ready;

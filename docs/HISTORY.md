@@ -92,13 +92,6 @@ systems, the guide explains it in a "history" box.
   process on a pipe's list and on the tick's at once, and a wake from
   one that takes it off the other; `poll` is `select` with another
   shape and comes with it.
-- **A shell with quotes, redirection and pipes.** The shell
-  (unix/examples/sh.c) cuts a line at spaces into words, runs a word
-  as a program under `/bin`, and is driven through a pipe on its
-  standard input. Quoting needs a tree of words, redirection is
-  `dup2` on a parsed token and a pipe between programs is a pipe made
-  before the fork; all three are exercises on the pieces that are
-  here, and the shell is kept small enough to read in one sitting.
 - **Detecting a deadlock.** A process blocked on a pipe with nothing
   else left to run ends the run: `k_proc_run` returns, and the family
   is reaped. Nothing says why.

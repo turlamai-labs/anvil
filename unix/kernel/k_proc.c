@@ -961,14 +961,35 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
          * with K_PID_ANY in waiting and the exit path (k_proc_run) picks
          * the child that ended. */
         bool any = a0 == K_PID_ANY;
+        bool nohang = a2 != 0u;   /* WNOHANG: 0 when no child has ended, never block */
         k_pid pid = any ? K_PID_NONE : a0;
+        bool has_child = false;
         if (any) {
             for (k_pid i = 1; i < K_MAX_PROCS; i++) {
-                if (s_procs[i].state == K_PROC_ZOMBIE && s_procs[i].parent == s_current) {
-                    pid = i;
-                    break;
+                if (s_procs[i].state != K_PROC_FREE && s_procs[i].parent == s_current) {
+                    has_child = true;
+                    if (s_procs[i].state == K_PROC_ZOMBIE) {
+                        pid = i;
+                        break;
+                    }
                 }
             }
+        }
+        if (any && !has_child) {
+            *result = (uint32_t)-1;   /* nothing to wait for */
+            return true;
+        }
+        if (nohang) {
+            /* No blocking: a zombie (pid found above, or the one named) or 0. */
+            struct k_proc *z = proc_slot(pid);
+            *result = (pid != K_PID_NONE && z != NULL && z->state == K_PROC_ZOMBIE) ? pid : 0u;
+            if (*result != 0u && a1 != 0u) {
+                k_user_out(a1, (const uint8_t *)&z->exit_code, sizeof(z->exit_code));
+            }
+            if (*result != 0u) {
+                k_proc_reap(pid);
+            }
+            return true;
         }
         if (pid == K_PID_NONE) {
             /* Any child, and none has ended: wait for the next one. */

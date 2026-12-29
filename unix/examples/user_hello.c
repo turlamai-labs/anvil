@@ -64,6 +64,30 @@ static const char g_sig_alrm[] = "[signal] SIGALRM handler ran over the loop\n";
 static const char g_sig_usr1[] = "[signal] SIGUSR1 handler ran as raise returned\n";
 static const char g_sig_none[] = "[signal] no handler ran\n";
 static const char g_dirs[] = "[dirs] made, entered, cleaned and removed\n";
+static const char g_shell[] = "[shell] cd, a file, a pipeline and a background job\n";
+
+/* The first place `needle` (without its terminator) is in the `n` bytes
+ * of `hay`, or NULL. */
+static const char *find_in(const char *hay, int n, const char *needle)
+{
+    unsigned len = 0u;
+    while (needle[len] != '\0') {
+        len++;
+    }
+    if (len == 0u || (int)len > n) {
+        return NULL;
+    }
+    for (int i = 0; i + (int)len <= n; i++) {
+        unsigned j = 0u;
+        while (j < len && hay[i + j] == needle[j]) {
+            j++;
+        }
+        if (j == len) {
+            return hay + i;
+        }
+    }
+    return NULL;
+}
 static uint32_t g_thread_hits;   /* arg 7: the threads write it, the parent reads it */
 static volatile int g_alrm_hits; /* arg 11: what the SIGALRM handler counted */
 static volatile int g_usr1_hits;  /* arg 11: what the SIGUSR1 handler counted */
@@ -298,7 +322,7 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(other[0]);
         int broken = write(other[1], "x", 1u) == -1;
         int status = 0;
-        waitpid(child, &status);
+        waitpid(child, &status, 0u);
         hal_user_syscall(SYS_REPORT, (uint32_t)got * 100u + (end == 0 ? 10u : 0u) +
                                         (broken ? 1u : 0u) + (uint32_t)status * 1000u, 0u, 0u);
         close(fds[0]);
@@ -336,7 +360,7 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         write(fds[1], "exit\n", 5u);
         close(fds[1]);
         int status = 0;
-        pid_t done = waitpid(-1, &status);
+        pid_t done = waitpid(-1, &status, 0u);
         write(out, "shell: done\n", 12u);
         hal_user_syscall(SYS_REPORT, (uint32_t)done * 10u + (uint32_t)status, 0u, 0u);
         close(con);
@@ -387,7 +411,7 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         int a_second = (int)FD_ISSET(a[0], &readers);
         int b_second = (int)FD_ISSET(b[0], &readers);
         int status = 0;
-        waitpid(writer, &status);
+        waitpid(writer, &status, 0u);
         hal_user_syscall(SYS_REPORT,
                          (uint32_t)first * 1000u + (uint32_t)second * 100u + (uint32_t)b_first * 10u +
                              (uint32_t)a_first + (uint32_t)heap[0] + (uint32_t)heap[8191] * 10000u +
@@ -467,6 +491,99 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         close(con);
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 12u, 0u, 0u);
+    }
+
+    /* arg 13: the shell as a shell. A script goes in through one pipe and
+     * everything the shell writes comes back through another, so the
+     * program can look at it: "cd" into /tmp, a directory, a quoted
+     * word written to a file (the two blanks kept), the file read back
+     * through "<", a pipeline "echo piped | cat", a job in the
+     * background writing a file, and "exit" after the shell has waited
+     * for it. The report has one bit per fact: the quoted word came back
+     * (1), the pipeline's output (2), seven prompts (4), the file holds
+     * the word (8), the background job's file holds its word (16), the
+     * shell's code is 0 (32). */
+    if (arg == 13u) {
+        static char sh_name[] = "sh";
+        static char script[] = "cd /tmp\nmkdir d\necho \"hello  world\" > d/out.txt\ncat < d/out.txt\n"
+                               "echo piped | cat\necho bg > d/b.txt &\nexit\n";
+        static char out[256];
+        static char buf[32];
+        int con = open(g_console, O_WRONLY);
+        int in_pipe[2], out_pipe[2];
+        pipe(in_pipe);
+        pipe(out_pipe);
+        pid_t child = fork();
+        if (child == 0) {
+            dup2(in_pipe[0], 0);
+            close(in_pipe[0]);
+            close(in_pipe[1]);
+            dup2(out_pipe[1], 1);
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+            char *sh_args[2];
+            sh_args[0] = sh_name;
+            sh_args[1] = NULL;
+            execv("/bin/sh", sh_args);
+            _exit(127);
+        }
+        close(in_pipe[0]);
+        close(out_pipe[1]);
+        /* A pipe holds 64 bytes and a write of more is refused: the script
+         * goes in one line at a time. */
+        for (const char *s = script; *s != '\0';) {
+            unsigned n = 0u;
+            while (s[n] != '\0' && s[n++] != '\n') {
+            }
+            (void)write(in_pipe[1], s, n);
+            s += n;
+        }
+        close(in_pipe[1]);
+        int status = 1;
+        waitpid(child, &status, 0u);
+        int total = read(out_pipe[0], out, sizeof(out) - 1u);
+        close(out_pipe[0]);
+        if (total < 0) {
+            total = 0;
+        }
+        out[total] = '\0';
+        (void)write(con, out, (unsigned)total);
+        (void)write(con, "\n", 1u);
+        uint32_t r = 0u;
+        if (find_in(out, total, "hello  world\n") != NULL) {
+            r += 1u;
+        }
+        if (find_in(out, total, "piped\n") != NULL) {
+            r += 2u;
+        }
+        unsigned prompts = 0u;
+        for (int i = 0; i + 1 < total; i++) {
+            if (out[i] == '$' && out[i + 1] == ' ') {
+                prompts++;
+            }
+        }
+        if (prompts == 7u) {
+            r += 4u;
+        }
+        int fd = open("/tmp/d/out.txt", O_RDONLY);
+        int n = read(fd, buf, sizeof(buf));
+        close(fd);
+        if (n == 13 && buf[0] == 'h' && buf[5] == ' ' && buf[6] == ' ' && buf[7] == 'w' && buf[12] == '\n') {
+            r += 8u;
+        }
+        fd = open("/tmp/d/b.txt", O_RDONLY);
+        n = read(fd, buf, sizeof(buf));
+        close(fd);
+        if (n == 3 && buf[0] == 'b' && buf[1] == 'g' && buf[2] == '\n') {
+            r += 16u;
+        }
+        if (status == 0) {
+            r += 32u;
+        }
+        write(con, g_shell, sizeof(g_shell) - 1u);
+        close(con);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 13u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

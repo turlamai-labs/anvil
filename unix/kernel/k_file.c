@@ -101,6 +101,10 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
             return K_FD_NONE;
         }
     }
+    if ((flags & K_OPEN_TRUNC) != 0u && vnode.truncate != NULL) {
+        (void)vnode.truncate(&vnode);
+        flags &= ~K_OPEN_TRUNC;   /* a flag of the open, not of the description */
+    }
     return k_file_open_vnode(pid, &vnode, flags);
 }
 
@@ -327,6 +331,7 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
         k_proc_block();
     }
     if (wrote > 0 && !f->vnode.stream) {
+        f->pos += (uint32_t)wrote;   /* a file: the next write goes after this one */
     }
     return wrote;
 }
