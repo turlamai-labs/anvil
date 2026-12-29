@@ -195,7 +195,9 @@ static uint32_t file_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
         return (uint32_t)k_proc_sbrk((int32_t)a0);
     case K_SYS_SELECT: {
         /* The two sets come in as single words (a 0 address: none), and
-         * go back as the descriptors that are ready. */
+         * go back as the descriptors that are ready. a0 holds nfds in
+         * its low 8 bits and a time limit in kernel ticks above them (0:
+         * no limit). */
         uint32_t readfds = 0u, writefds = 0u;
         if (a1 != 0u) {
             k_user_in((uint8_t *)&readfds, a1, sizeof(readfds));
@@ -203,7 +205,7 @@ static uint32_t file_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2)
         if (a2 != 0u) {
             k_user_in((uint8_t *)&writefds, a2, sizeof(writefds));
         }
-        int ready = k_file_select(k_proc_current(), a0, &readfds, &writefds);
+        int ready = k_file_select(k_proc_current(), a0 & 0xffu, &readfds, &writefds, a0 >> 8);
         if (ready >= 0) {
             if (a1 != 0u) {
                 k_user_out(a1, (const uint8_t *)&readfds, sizeof(readfds));
@@ -428,6 +430,11 @@ static void lesson_processes(void)
     k_proc_run(sized, &code, &faulted);
     k_proc_reap(sized);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)sized, code);
+    /* Lesson 25: a time limit on waiting (unix/examples, arg 25). */
+    k_pid limited = k_proc_spawn(PROGRAM, 25u);
+    k_proc_run(limited, &code, &faulted);
+    k_proc_reap(limited);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)limited, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

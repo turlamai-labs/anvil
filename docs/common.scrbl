@@ -177,5 +177,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   and shared. M21: the futex, and a mutex and a condition variable over
   it. M22: the page cache, one copy of a file's page for every reader
   and every mapping. M23: errno, and the thread's own block it lives
-  in. M24: a file's size, ftruncate and truncate and fsync.}
+  in. M24: a file's size, ftruncate and truncate and fsync. M25: a time
+  limit on waiting, select_timeout.}
 ]

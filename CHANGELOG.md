@@ -7,6 +7,13 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 25: a time limit on waiting. `select_timeout`
+  (`sys/select.h`) is `select` with a limit in ticks of the kernel; the
+  call blocks with `k_proc_block_until`, which keeps the tick the
+  tickless idle starts the tick for, and when the tick comes first the
+  call is made again with a flag (`k_proc_timed_out`) and answers 0
+  with both sets empty unless something is ready by then. The
+  twenty-fifth lesson; guide chapter.
 - Bellows milestone 24: a file's size. `ftruncate` (`K_SYS_FTRUNCATE`)
   and `truncate` (`K_SYS_TRUNCATE`) make a file a given number of bytes
   long: the vnode's truncate takes the size, the file system frees the

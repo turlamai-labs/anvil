@@ -291,6 +291,17 @@ k_pid k_proc_current(void);
  * Never returns. */
 void k_proc_block(void) __attribute__((noreturn));
 
+/* As k_proc_block, and when `tick` is not 0 the process is also made
+ * RUNNING again when the kernel's tick count reaches it (k_proc_tick):
+ * the call is made again and k_proc_timed_out (below) says why. The
+ * first to happen wins; the other does nothing then. Never returns. */
+void k_proc_block_until(uint32_t tick) __attribute__((noreturn));
+
+/* Whether the running process was made RUNNING by the tick out of a
+ * call blocked with a time limit (k_proc_block_until) rather than by
+ * what it waited for; true once per call that ran out of time. */
+bool k_proc_timed_out(void);
+
 /* Makes a process blocked by k_proc_block RUNNING again; nothing for
  * one that waits for a child or for the end of a sleep. Called from
  * the kernel for another process (the writer that made bytes for the

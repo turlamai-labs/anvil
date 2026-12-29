@@ -253,10 +253,12 @@
              "gone with code 23"
              "user reports 127"
              "gone with code 24"
+             "user reports 15"
+             "gone with code 25"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"
-             "[unix  ] idle: 2 sleeps, 20 ticks with the tick stopped"
+             "[unix  ] idle: 3 sleeps, 21 ticks with the tick stopped"
              "[unix  ] cache: ")
            #t))
 
