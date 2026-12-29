@@ -46,6 +46,7 @@
 #define K_OPEN_WRONLY 1u
 #define K_OPEN_RDWR 2u
 #define K_OPEN_CREAT 4u   /* make the file when it is not there (k_ramfs) */
+#define K_OPEN_TRUNC 8u   /* make the file empty first (a file system that can: k_vfs.h) */
 
 /* Opens the path for the process and returns its descriptor (the lowest
  * free one), or K_FD_NONE when the path does not resolve, the process

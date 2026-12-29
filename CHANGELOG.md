@@ -7,6 +7,20 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 13: a shell with pipes, redirection, `cd` and
+  background jobs. `sh` cuts a line into words and operators (quotes
+  keep blanks, a backslash takes the next character), runs a job of up
+  to three programs with a pipe between neighbours, `<` and `>` on
+  each program (a file is `dup2`'d onto descriptor 0 or 1) and `&` to
+  run the job in the background; `exit`, `cd`, `mkdir` and `rmdir` are
+  built in. `waitpid` takes `WNOHANG` as a third argument (0 when no
+  child has ended, -1 when there is none) and no longer blocks forever
+  when asked for any child and there is none; `O_TRUNC` and the
+  `truncate` hook of a vnode (`k_vfs.h`, the RAM file system gives its
+  pages back); `cat` under `/bin`. A write to a file moves the
+  description's position (a second write went over the first). The
+  thirteenth lesson; guide chapter.
+
 - Bellows milestone 12: directories one can make. The RAM file system is
   one table of entries with a parent index, so a program can `mkdir`,
   create files in the directory and `rmdir` it when it is empty;

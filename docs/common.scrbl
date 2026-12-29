@@ -166,5 +166,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   the generic timer while every process sleeps. M11: signals and alarms,
   a handler entered through a trampoline and the registers kept by the
   kernel. M12: directories a program can make, the working directory
-  and the removal of a file.}
+  and the removal of a file. M13: a shell with pipes, redirection, a
+  working directory of its own and background jobs.}
 ]

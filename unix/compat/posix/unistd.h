@@ -75,11 +75,15 @@ static inline pid_t fork(void)
 
 /* Waits for the child `pid` to exit, or for any child when pid is -1;
  * *status gets its exit code when status is not NULL. Returns the
- * child's pid, or -1 when the pid is not a child of the caller. */
-static inline pid_t waitpid(pid_t pid, int *status)
+ * child's pid, or -1 when the pid is not a child of the caller (or,
+ * for -1, when the caller has no child). With WNOHANG the call never
+ * blocks: it returns 0 when the child (any child for -1) still runs. */
+#define WNOHANG 1u
+static inline pid_t waitpid(pid_t pid, int *status, unsigned options)
 {
-    if (pid == -1) {
-        return (pid_t)hal_user_syscall(K_SYS_WAITPID, K_PID_ANY, (uint32_t)status, 0u);
+    if (pid == -1 || options != 0u) {
+        uint32_t r = hal_user_syscall(K_SYS_WAITPID, (uint32_t)pid, (uint32_t)status, options);
+        return r == 0xFFFFFFFFu ? -1 : (pid_t)r;
     }
     uint32_t code = hal_user_syscall(K_SYS_WAIT, (uint32_t)pid, 0u, 0u);
     if (status != NULL) {

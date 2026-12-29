@@ -49,7 +49,7 @@ static inline int pthread_create(pthread_t *thread, void *(*fn)(void *), void *a
 /* Waits for the thread and gives its exit code to *retval. */
 static inline int pthread_join(pthread_t thread, int *retval)
 {
-    return waitpid(thread, retval) == -1 ? -1 : 0;
+    return waitpid(thread, retval, 0u) == -1 ? -1 : 0;
 }
 
 static inline __attribute__((noreturn)) void pthread_exit(int code)
