@@ -50,6 +50,7 @@ milestones additionally require a run on the real board.
 | M28 | Symbolic links: the disk file system keeps a link as an inode of type 3 whose first block holds the target (`diskfs_symlink`); the VFS follows a link that is the last component of a path (`k_vfs_lookup`, target relative to the link's directory unless absolute, at most `K_VFS_LINK_DEPTH` times, then ELOOP), `k_vfs_lookup_link` answers the link itself, and `symlink`, `readlink`, `lstat` (`K_SYS_SYMLINK`, `K_SYS_READLINK`, `K_SYS_LSTAT`); `unlink` removes the link, not its target; the RAM file system and the image have none; the lesson reads through a relative link, a link in a subdirectory and a self-naming one; guide chapter | done |
 | M29 | The clock and sleeping: `gettimeofday`, `clock_gettime` (`CLOCK_REALTIME`, `CLOCK_MONOTONIC`: one clock, `hal_millis` since boot, the board has no time of day) and `nanosleep` (`K_SYS_NANOSLEEP`: the request is kept in the process, the kernel sleeps to the next tick and reads the clock again, so a sleep is at least the request and at most a tick more); `sleep` goes through it; the lesson checks the readings, the two clocks, EINVAL, a zero and a null request, and `sleep(1)`; guide chapter | done |
 | M30 | Mounting at run time: `mount(source, target)` gives the file system at one mount point a second one (`k_vfs_bind`: a copy of the table entry, the name kept by the kernel; `K_MAX_MOUNTS` 6); `umount(target)` clears the entry (`k_vfs_umount`) and the file layer refuses (EBUSY) while a descriptor is open on a file the mount answered (the vnode carries the mount's prefix); `sys/mount.h`; the lesson mounts, reads through both names, is refused a taken target, an unmounted source and a two-name target, is refused `umount` with a file open, then takes the name away; guide chapter | done |
+| M31 | The tools over the calls: the shell's `ln -s`, `mount`, `umount` and `sleep` in seconds; `ls` lists an entry that is not a directory as itself (the size after a file, an arrow and the target after a link, through `lstat` and `readlink`); `/bin/uptime` writes the time since boot to a millisecond; the lesson runs a script that uses each and reads the shell's output as the shell writes it; guide chapter | done |
 | H1 | Hardware bring-up on i.MX6ULL: U-Boot `bootz`, i.MX UART driver, GIC, generic timer, SDRAM already configured by U-Boot | planned |
 
 ## Shared
@@ -60,7 +61,7 @@ milestones additionally require a run on the real board.
 | `tools/build.rkt check`: include layering and no-asm rules, run by `test` | done |
 | GitHub Actions CI (build + QEMU smoke test on Linux) | done |
 | Scribble manual skeleton (guide + reference) | done |
-| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M30 done |
+| Guide chapters per milestone | Anvil M1 to M6 done; Bellows M1 to M31 done |
 | Tree laid out by track (`rtos/`, `unix/`); the layering check forbids includes across tracks (ADR 0005) | done |
 | Two manuals, Anvil and Bellows, sharing one opening chapter on kernel versus operating system | done |
 | `tools/build.rkt dist <track> --version X`: a source bundle per track (the track, hal, lib, tools, shared manual chapters, LICENSE, MANIFEST.sha1) named after the product | done |

@@ -50,6 +50,35 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv)
     char **args = (char **)argv;
     const char *dir_path = argc > 1u ? args[1] : ".";
     static char path[64];
+    struct stat st0;
+    /* An entry that is not a directory (a file, a link, a device) is
+     * listed as itself: the name after the last slash, the size after a
+     * file, the target after a link. */
+    if (lstat(dir_path, &st0) == 0 && st0.st_mode != S_IFDIR) {
+        static char target[64];
+        const char *slash = dir_path;
+        const char *name = dir_path;
+        while (*slash != '\0') {
+            if (*slash == '/') {
+                name = slash + 1;
+            }
+            slash++;
+        }
+        say(name);
+        if (st0.st_mode == S_IFLNK) {
+            int t = readlink(dir_path, target, sizeof(target));
+            if (t < 0) {
+                t = 0;
+            }
+            say(" -> ");
+            (void)write(1, target, (unsigned)t);
+        } else if (st0.st_mode == S_IFREG) {
+            say(" ");
+            say_number((unsigned)st0.st_size);
+        }
+        say("\n");
+        _exit(0);
+    }
     DIR *dir = opendir(dir_path);
     if (dir == NULL) {
         say("ls: not a directory: ");
@@ -58,6 +87,7 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv)
         _exit(1);
     }
     unsigned base = len(dir_path);
+
     if (base > sizeof(path) - 1u - NAME_MAX - 1u) {
         base = sizeof(path) - 1u - NAME_MAX - 1u;
     }
@@ -80,11 +110,20 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv)
         }
         path[cut + n] = '\0';
         struct stat st;
-        if (stat(path, &st) != 0) {
+        if (lstat(path, &st) != 0) {
             continue;   /* went between the listing and the stat: not shown */
         }
         (void)write(1, name, n);
-        if (st.st_mode == S_IFDIR) {
+        if (st.st_mode == S_IFLNK) {
+            /* The link itself: its target follows the arrow. */
+            static char target[64];
+            int t = readlink(path, target, sizeof(target));
+            if (t < 0) {
+                t = 0;
+            }
+            say(" -> ");
+            (void)write(1, target, (unsigned)t);
+        } else if (st.st_mode == S_IFDIR) {
             say("/");
         } else if (st.st_mode == S_IFREG) {
             say(" ");
