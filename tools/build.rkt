@@ -113,7 +113,8 @@
              ("unix/examples/echo.c" . "unix/boards/virt/user.ld")
              ("unix/examples/cat.c" . "unix/boards/virt/user.ld")
              ("unix/examples/ls.c" . "unix/boards/virt/user.ld")
-             ("unix/examples/env.c" . "unix/boards/virt/user.ld"))
+             ("unix/examples/env.c" . "unix/boards/virt/user.ld")
+             ("unix/examples/uptime.c" . "unix/boards/virt/user.ld"))
            '("=== anvil / unix profile ==="
              "mmu    : on, 131 sections"
              "[unix  ] fs: " "bytes at /bin, console at /dev/console, ram at /tmp"
@@ -265,10 +266,12 @@
              "gone with code 29"
              "user reports 383"
              "gone with code 30"
+             "user reports 766"
+             "gone with code 31"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"
-             "[unix  ] idle: 35 sleeps, 35 ticks with the tick stopped"
+             "[unix  ] idle: 45 sleeps, 45 ticks with the tick stopped"
              "[unix  ] cache: ")
            #t))
 

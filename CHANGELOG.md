@@ -7,6 +7,11 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 31: the tools over the calls. The shell has `ln -s`,
+  `mount`, `umount` and `sleep` in seconds; `ls` lists an entry that is
+  not a directory as itself, with an arrow and the target after a link;
+  `/bin/uptime` writes the time since boot. The thirty-first lesson;
+  guide chapter.
 - Bellows milestone 30: mounting at run time. `mount(source, target)`
   (`K_SYS_MOUNT`) gives the file system at one mount point a second one
   (a copy of the table entry; the mount table has two free slots), and

@@ -180,5 +180,6 @@ Each milestone ends with a working image under QEMU and a smoke test in
   in. M24: a file's size, ftruncate and truncate and fsync. M25: a time
   limit on waiting, select_timeout. M26: the detached thread. M27:
   appending, and names that fit. M28: symbolic links. M29: the clock
-  and sleeping. M30: mounting at run time.}
+  and sleeping. M30: mounting at run time. M31: the tools over the
+  calls.}
 ]

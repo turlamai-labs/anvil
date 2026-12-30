@@ -56,7 +56,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define LINE_MAX 128u
@@ -770,9 +772,40 @@ __attribute__((noreturn)) void user_main(uint32_t argc, uint32_t argv, uint32_t 
             continue;
         }
         if (n == 1 && first[1] != NULL && first[2] != NULL && word_is(first[0], "ln")) {
-            if (link(first[1], first[2]) != 0) {
+            /* ln -s target name makes a symbolic link; ln a b a second
+             * name for a file. */
+            bool symbolic = word_is(first[1], "-s") && first[3] != NULL;
+            const char *a = symbolic ? first[2] : first[1];
+            const char *b = symbolic ? first[3] : first[2];
+            int rc = symbolic ? symlink(a, b) : link(a, b);
+            if (rc != 0) {
                 say("sh: not linked\n");
             }
+            continue;
+        }
+        /* mount, umount and sleep are the kernel's: the shell waits. */
+        if (n == 1 && first[1] != NULL && first[2] != NULL && word_is(first[0], "mount")) {
+            if (mount(first[1], first[2]) != 0) {
+                say("sh: not mounted\n");
+            }
+            continue;
+        }
+        if (n == 1 && first[1] != NULL && word_is(first[0], "umount")) {
+            if (umount(first[1]) != 0) {
+                say("sh: not unmounted\n");
+            }
+            continue;
+        }
+        if (n == 1 && first[1] != NULL && word_is(first[0], "sleep")) {
+            /* A number of seconds, in decimal. */
+            unsigned secs = 0u;
+            for (const char *p = first[1]; *p >= '0' && *p <= '9'; p++) {
+                secs = secs * 10u + (unsigned)(*p - '0');
+            }
+            struct timespec req;
+            req.tv_sec = (time_t)secs;
+            req.tv_nsec = 0;
+            (void)nanosleep(&req, NULL);
             continue;
         }
         run(cmds, n, pids);

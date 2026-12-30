@@ -2009,6 +2009,95 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 30u, 0u, 0u);
     }
 
+    /* Lesson 31: the tools over milestone 28 to 30. The shell makes a
+     * symbolic link with "ln -s", refuses a second one at the same
+     * name, mounts the RAM file system at /mnt and takes it away
+     * again, sleeps a second and runs uptime; ls shows a link with an
+     * arrow and the root's listing has the mount point while it is
+     * mounted. One bit per check, 766 when all pass. */
+    if (arg == 31u) {
+        static char sh_name[] = "sh";
+        static char script[] = "cd /disk\nln -s /disk/motd l31\nln -s /disk/motd l31\nls l31\ncd /\n"
+                               "mount /tmp /mnt\nls /\numount /mnt\nsleep 1\nuptime\nexit\n";
+        static char out[512];
+        static struct stat st;
+        static struct timeval t0, t1;
+        int con = open(g_console, O_WRONLY);
+        int in_pipe[2], out_pipe[2];
+        pipe(in_pipe);
+        pipe(out_pipe);
+        pid_t child = fork();
+        if (child == 0) {
+            dup2(in_pipe[0], 0);
+            close(in_pipe[0]);
+            close(in_pipe[1]);
+            dup2(out_pipe[1], 1);
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+            char *sh_args[2];
+            sh_args[0] = sh_name;
+            sh_args[1] = NULL;
+            execv("/bin/sh", sh_args);
+            _exit(127);
+        }
+        close(in_pipe[0]);
+        close(out_pipe[1]);
+        gettimeofday(&t0, NULL);
+        for (const char *s = script; *s != '\0';) {
+            unsigned n = 0u;
+            while (s[n] != '\0' && s[n++] != '\n') {
+            }
+            (void)write(in_pipe[1], s, n);
+            s += n;
+        }
+        close(in_pipe[1]);
+        /* Everything the shell writes, read as it comes (the pipe holds
+         * 64 bytes; the shell would wait on a full one) until its side
+         * closes: the shell has exited. */
+        int total = 0;
+        int k;
+        while (total < (int)sizeof(out) - 1 && (k = read(out_pipe[0], out + total, sizeof(out) - 1u - (unsigned)total)) > 0) {
+            total += k;
+        }
+        close(out_pipe[0]);
+        int status = 1;
+        waitpid(child, &status, 0u);
+        gettimeofday(&t1, NULL);
+        out[total] = '\0';
+        uint32_t r = 0u;
+        if (status == 0 && find_in(out, total, "l31 -> /disk/motd\n") != NULL) {
+            r += 2u;   /* ln -s made a link, ls shows where it points */
+        }
+        if (find_in(out, total, "sh: not linked\n") != NULL) {
+            r += 4u;   /* the name was taken */
+        }
+        if (find_in(out, total, "mnt/\n") != NULL) {
+            r += 8u;   /* the root's listing has the mount point */
+        }
+        if (find_in(out, total, "up ") != NULL) {
+            r += 16u;  /* uptime ran */
+        }
+        (void)unlink("/disk/l31");
+        if (lstat("/disk/l31", &st) == -1 && stat("/disk/motd", &st) == 0) {
+            r += 32u;  /* the link went; the file it named stayed */
+        }
+        uint32_t us0 = (uint32_t)t0.tv_sec * 1000000u + (uint32_t)t0.tv_usec;
+        uint32_t us1 = (uint32_t)t1.tv_sec * 1000000u + (uint32_t)t1.tv_usec;
+        if (us1 - us0 >= 1000000u) {
+            r += 64u;  /* sleep 1 was a second at least */
+        }
+        if (us1 - us0 < 3000000u) {
+            r += 512u; /* and under three */
+        }
+        errno = 0;
+        if (mount("/tmp", "/mnt") == 0 && umount("/mnt") == 0) {
+            r += 128u; /* the shell's umount took the name away */
+        }
+        (void)con;
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 31u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

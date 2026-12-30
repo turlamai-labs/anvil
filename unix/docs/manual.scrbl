@@ -617,7 +617,7 @@ The pieces, from the bottom up:
   were taken and how many ticks passed that way.}
  @item{@filepath{unix/examples/main.c}: the measurement. The lesson's
   programs sleep for seconds and for parts of a second; the last line of
-  the run, @tt{idle: 35 sleeps, 35 ticks with the tick stopped}, says
+  the run, @tt{idle: 45 sleeps, 45 ticks with the tick stopped}, says
   that those ticks passed without one tick interrupt (each sleep with a
   deadline stops the tick for exactly that long).}
 ]
@@ -2128,6 +2128,56 @@ mounted there any more (ENOENT). One bit per check:
   mapped page under a name that is taken away is not refused.}
 ]
 
+@section[#:tag "guide-unix-tools"]{Bellows: the tools over the calls}
+
+Milestones 28 to 30 gave the kernel symbolic links, the clock and
+mounting at run time, and each had a lesson that made the calls
+itself. Milestone 31 gives them to the shell and the programs, which
+is what a user of the system sees.
+
+@bold{In the shell.} @tt{ln -s target name} makes a symbolic link
+(@racket[symlink]; @tt{ln a b} stays the hard link); @tt{mount src
+dst} and @tt{umount name} are the mount calls; @tt{sleep n} sleeps
+@racket[n] seconds (@racket[nanosleep], so a second at least). All
+are commands of the shell itself, like @tt{mkdir}, and the shell
+reports a failure in its own words (@tt{sh: not linked}).
+
+@bold{ls.} An argument that is not a directory is listed as itself:
+the name after the last slash, the size after a file, and after a
+link an arrow and its target (@racket[lstat] then @racket[readlink];
+@racket[stat] would follow the link and show the file it names).
+There is still no long form.
+
+@bold{uptime.} @filepath{unix/examples/uptime.c} writes the one
+clock there is, the time since the board started, to a millisecond:
+@tt{up 13.757 s}. A @tt{date} would need a time of day, which the
+board does not have.
+
+The thirty-first program (@filepath{unix/examples/user_hello.c})
+runs a script in the shell that makes a link and tries the same name
+again, lists the link, mounts @tt{/tmp} at @tt{/mnt}, lists the root,
+takes the name away, sleeps a second and runs @tt{uptime}; then it
+checks that the shell's output has the arrow and the target, the
+refusal, the mount point in the root's listing and the uptime line,
+that the link is on the disk, that the second was a second, and that
+the name is free after the shell's @tt{umount}. The output is read
+as the shell writes it: the pipe holds 64 bytes, and a shell nobody
+reads would wait on it. One bit per check:
+
+@verbatim{
+[unix  ] user reports 766
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} The tools are thin: each
+  is one call and a line of text, and the shell's built-ins are the
+  calls that change the shell itself or wait.}
+ @item{@bold{What is not here yet.} No long @racket[ls] (the kind,
+  the size and the name in columns), no @tt{ln} without @tt{-s}
+  refusing a directory, no @tt{sleep} shorter than a second, no
+  @tt{kill}, @tt{ps} or @tt{pwd}.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2488,7 +2538,9 @@ program's. The shell of this section is
 the one of milestone 9; quotes, redirection, pipes between programs
 and background jobs are milestone 13 (@secref["guide-unix-shell2"]);
 @tt{>>}, names fitted with @tt{*} and @tt{?} and @tt{cat} with file
-names are milestone 27 (@secref["guide-unix-append"]).}
+names are milestone 27 (@secref["guide-unix-append"]); @tt{ln -s},
+@tt{mount}, @tt{umount}, @tt{sleep} in seconds and @racket[ls] with
+the target of a link are milestone 31 (@secref["guide-unix-tools"]).}
 
 
 @include-section["../../docs/hal.scrbl"]
