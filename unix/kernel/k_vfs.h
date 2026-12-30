@@ -51,7 +51,9 @@
 #define K_VFS_NAME_MAX 15u
 /* A clean absolute path, "/" included, fits in this many characters. */
 #define K_VFS_PATH_MAX 63u
-#define K_MAX_MOUNTS 4u
+/* Mount points: four made at boot (/bin, /tmp, /dev, /disk) and two free
+ * for mount (k_vfs_bind) at run time. */
+#define K_MAX_MOUNTS 6u
 
 typedef enum {
     K_VNODE_NONE,
@@ -137,6 +139,7 @@ struct k_vnode {
     k_vfs_notify_fn closed;
     k_vfs_ready_fn ready;
     k_vfs_wait_fn wait;
+    const char *mount;          /* the prefix of the mount that answered (NULL for the kernel's own) */
 };
 
 /* Fills *out with the thing the file system holds at that path: the path
@@ -218,6 +221,25 @@ bool k_vfs_symlink(const char *target, const char *path, const char *cwd);
  * bytes, not terminated) and returns its length; -1 when the path does
  * not resolve to a symbolic link. */
 int k_vfs_readlink(const char *path, const char *cwd, char *buf, uint32_t n);
+
+/* Mounts the file system mounted at "/<source>" at "/<target>" too, as
+ * it is (a second name for the same file system: what one name writes
+ * the other reads). Both are one component. 0, or -EINVAL (a name that
+ * is not one component), -ENOENT (nothing is mounted at source),
+ * -EBUSY (target is mounted already), -ENFILE (the table is full). A
+ * file system made at run time is not here: the RAM file system and
+ * the disk's are made once, at boot. */
+int k_vfs_bind(const char *source, const char *target);
+
+/* Takes the file system mounted at "/<target>" away: paths under it
+ * answer nothing from now on. 0, or -ENOENT (nothing is mounted
+ * there). The caller refuses when a descriptor is open on it
+ * (k_file_umount). */
+int k_vfs_umount(const char *target);
+
+/* Whether a path is "/name" with name one component of at most
+ * K_VFS_NAME_MAX characters: the only mount points there are. */
+bool k_vfs_mount_point(const char *path, const char *cwd, char *name);
 
 /* Makes the file at the path in the file system mounted there, and fills
  * *out with it; false when nothing is mounted there, the file system is

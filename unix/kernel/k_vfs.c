@@ -35,6 +35,9 @@ struct k_mount {
 };
 
 static struct k_mount s_mounts[K_MAX_MOUNTS];
+/* The prefix of a mount made at run time is a copy here (the caller's
+ * buffer is not kept); the mounts made at boot point at their own text. */
+static char s_prefixes[K_MAX_MOUNTS][K_VFS_NAME_MAX + 1u];
 
 /* Every file system starts its vnodes here (see k_vfs.h). */
 void k_vnode_init(k_vnode *out, const char *name)
@@ -273,7 +276,81 @@ static bool lookup_mount(struct k_mount *m, const char *rest, k_vnode *out)
 {
     k_vnode_init(out, "");
     out->kind = K_VNODE_NONE;
-    return m->lookup(rest, out);
+    bool found = m->lookup(rest, out);
+    /* After the file system made the vnode: it starts from k_vnode_init. */
+    if (found) {
+        out->mount = m->prefix;
+    }
+    return found;
+}
+
+static struct k_mount *mount_by_prefix(const char *prefix)
+{
+    for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
+        if (s_mounts[i].prefix != NULL && strcmp(s_mounts[i].prefix, prefix) == 0) {
+            return &s_mounts[i];
+        }
+    }
+    return NULL;
+}
+
+static bool one_component(const char *name)
+{
+    if (*name == '\0' || strlen(name) > K_VFS_NAME_MAX) {
+        return false;
+    }
+    for (const char *p = name; *p != '\0'; p++) {
+        if (*p == '/') {
+            return false;
+        }
+    }
+    return true;
+}
+
+int k_vfs_bind(const char *source, const char *target)
+{
+    if (!one_component(source) || !one_component(target)) {
+        return -EINVAL;
+    }
+    struct k_mount *src = mount_by_prefix(source);
+    if (src == NULL) {
+        return -ENOENT;
+    }
+    if (mount_by_prefix(target) != NULL) {
+        return -EBUSY;
+    }
+    for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
+        if (s_mounts[i].prefix == NULL) {
+            s_mounts[i] = *src;
+            strcpy(s_prefixes[i], target);
+            s_mounts[i].prefix = s_prefixes[i];
+            return 0;
+        }
+    }
+    return -ENFILE;
+}
+
+int k_vfs_umount(const char *target)
+{
+    struct k_mount *m = one_component(target) ? mount_by_prefix(target) : NULL;
+    if (m == NULL) {
+        return -ENOENT;
+    }
+    unsigned i = (unsigned)(m - s_mounts);
+    memset(m, 0, sizeof(*m));
+    s_prefixes[i][0] = '\0';
+    return 0;
+}
+
+bool k_vfs_mount_point(const char *path, const char *cwd, char *name)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    if (!k_vfs_normalize(path, cwd, abs) || abs[0] != '/' || abs[1] == '\0' ||
+        !one_component(abs + 1)) {
+        return false;
+    }
+    strcpy(name, abs + 1);
+    return true;
 }
 
 /* One step of a lookup: the entry the path names, a link answered as

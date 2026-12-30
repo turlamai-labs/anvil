@@ -263,6 +263,8 @@
              "gone with code 28"
              "user reports 254"
              "gone with code 29"
+             "user reports 383"
+             "gone with code 30"
              "[unix  ] thread pong: round 2 (pong)"
              "[unix  ] thread zoom: round 3 (zoom)"
              "[unix  ] threads: all exited, back in kmain"

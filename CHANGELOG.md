@@ -7,6 +7,13 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 30: mounting at run time. `mount(source, target)`
+  (`K_SYS_MOUNT`) gives the file system at one mount point a second one
+  (a copy of the table entry; the mount table has two free slots), and
+  `umount(target)` (`K_SYS_UMOUNT`) takes the name away, refused with
+  EBUSY while a descriptor is open on a file the mount answered.
+  `sys/mount.h` joins the POSIX layer. The thirtieth lesson; guide
+  chapter.
 - Bellows milestone 29: the clock and sleeping. `gettimeofday`,
   `clock_gettime` (`CLOCK_REALTIME` and `CLOCK_MONOTONIC` answer the
   same clock, `hal_millis` since boot: the board has no time of day)

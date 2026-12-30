@@ -18,7 +18,7 @@ track holds its own kernel, compatibility layers, examples, board files
 and manual. The repository carries the name of the first system; "Anvil"
 alone means the RTOS, "Anvil and Bellows" the pair.
 
-**Status: Anvil milestone M6 complete, Bellows milestone M29 complete.**
+**Status: Anvil milestone M6 complete, Bellows milestone M30 complete.**
 Both tracks build with `-std=c2x -Wall -Wextra -Werror` and boot under QEMU.
 No board is qualified yet; the first targets are STM32F4 (Anvil) and
 i.MX6ULL (Bellows).

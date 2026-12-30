@@ -1277,6 +1277,21 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         *result = (len < 0) ? (uint32_t)-1 : (uint32_t)len;
         return true;
     }
+    case K_SYS_MOUNT:
+    case K_SYS_UMOUNT: {
+        char path[K_VFS_PATH_MAX + 1u];
+        char path2[K_VFS_PATH_MAX + 1u];
+        if (!cur || !k_user_str(path, a0, sizeof(path)) ||
+            (nr == K_SYS_MOUNT && !k_user_str(path2, a1, sizeof(path2)))) {
+            k_errno_set(EFAULT);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        int rc = (nr == K_SYS_MOUNT) ? k_file_mount(path, path2, cur->cwd)
+                                     : k_file_umount(path, cur->cwd);
+        *result = (rc == 0) ? 0u : (uint32_t)-1;
+        return true;
+    }
     case K_SYS_GETPID:
         *result = s_current;
         return true;

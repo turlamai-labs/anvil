@@ -247,6 +247,15 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * 0; -1 (EFAULT) for a null request. */
 #define K_SYS_NANOSLEEP 60u
 
+/* Mounts the file system at the mount point a0 at the mount point a1
+ * too (k_file_mount): 0, or -1 (EINVAL, ENOENT, EBUSY, ENFILE). */
+#define K_SYS_MOUNT 61u
+
+/* Takes the file system at the mount point a0 away (k_file_umount):
+ * 0, or -1 (ENOENT when nothing is mounted there, EBUSY while a
+ * descriptor is open on it). */
+#define K_SYS_UMOUNT 62u
+
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */
 const char *k_proc_cwd(k_pid pid);
