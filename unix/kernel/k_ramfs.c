@@ -440,5 +440,5 @@ void k_ramfs_mount(void)
     s_nodes[RAMFS_ROOT].parent = RAMFS_ROOT;
     strcpy(s_nodes[RAMFS_ROOT].name, K_RAMFS_MOUNT);
     k_vfs_mount(K_RAMFS_MOUNT, ramfs_lookup, ramfs_create, ramfs_mkdir, ramfs_remove, NULL,
-                ramfs_rename);
+                ramfs_rename, NULL);
 }

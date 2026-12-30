@@ -40,6 +40,7 @@
 #define EROFS 30       /* a read-only file system */
 #define ESPIPE 29      /* a seek on a pipe */
 #define ENOTEMPTY 39   /* a directory with entries in it */
+#define ELOOP 40       /* too many symbolic links were followed */
 #define ENAMETOOLONG 36
 #define ENOSYS 38      /* a call the kernel does not have */
 

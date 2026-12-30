@@ -1783,6 +1783,78 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 27u, 0u, 0u);
     }
 
+    /* Lesson 28: a symbolic link is an entry whose bytes name another
+     * path. Opening, stat-ing or changing to the link goes to what it
+     * names: a target without a leading slash is read relative to the
+     * directory the link is in. lstat and readlink see the link itself;
+     * unlink removes the link and leaves the file. A link that names
+     * itself is refused with ELOOP. Only the disk file system has links.
+     * One bit per check, 126 when all pass. */
+    if (arg == 28u) {
+        static char real28[] = "/disk/real28.txt";
+        static char buf[64];
+        static struct stat st;
+        uint32_t r = 0u;
+        (void)unlink("/disk/loop28");
+        (void)unlink("/disk/link28");
+        (void)unlink("/disk/d28/up28");
+        (void)rmdir("/disk/d28");
+        int fd = open(real28, O_WRONLY | O_CREAT | O_TRUNC);
+        (void)write(fd, "twenty-eight", 12u);
+        close(fd);
+        if (symlink("real28.txt", "/disk/link28") == 0) {
+            fd = open("/disk/link28", O_RDONLY);
+            int n = fd == -1 ? -1 : read(fd, buf, sizeof(buf));
+            if (fd != -1) {
+                close(fd);
+            }
+            if (n == 12 && buf[0] == 't' && buf[11] == 't') {
+                r += 2u;   /* the link opens as the file it names */
+            }
+        }
+        if (stat("/disk/link28", &st) == 0 && st.st_mode == S_IFREG && st.st_size == 12u &&
+            lstat("/disk/link28", &st) == 0 && st.st_mode == S_IFLNK) {
+            r += 4u;   /* stat follows the link, lstat does not */
+        }
+        errno = 0;
+        int n = readlink("/disk/link28", buf, sizeof(buf) - 1u);
+        buf[n > 0 ? (unsigned)n : 0u] = '\0';
+        if (n == 10 && same(buf, "real28.txt", 10u)) {
+            errno = 0;
+            if (readlink(real28, buf, sizeof(buf)) == -1 && errno == EINVAL) {
+                r += 8u;   /* the target as written; a file is not a link */
+            }
+        }
+        if (mkdir("/disk/d28") == 0 && symlink("../real28.txt", "/disk/d28/up28") == 0) {
+            fd = open("/disk/d28/up28", O_RDONLY);
+            n = fd == -1 ? -1 : read(fd, buf, sizeof(buf));
+            if (fd != -1) {
+                close(fd);
+            }
+            if (n == 12 && buf[6] == '-') {
+                r += 16u;  /* a relative target is read from the link's directory */
+            }
+        }
+        if (symlink("/disk/loop28", "/disk/loop28") == 0) {
+            errno = 0;
+            if (open("/disk/loop28", O_RDONLY) == -1 && errno == ELOOP) {
+                r += 32u;  /* a link that names itself ends in ELOOP */
+            }
+        }
+        errno = 0;
+        if (symlink("real28.txt", "/disk/link28") == -1 && errno == EEXIST &&
+            unlink("/disk/link28") == 0 && lstat("/disk/link28", &st) == -1 &&
+            stat(real28, &st) == 0) {
+            r += 64u;  /* one name, one entry: the link went, the file stayed */
+        }
+        (void)unlink("/disk/loop28");
+        (void)unlink("/disk/d28/up28");
+        (void)rmdir("/disk/d28");
+        (void)unlink(real28);
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 28u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

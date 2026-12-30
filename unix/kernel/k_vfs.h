@@ -59,7 +59,11 @@ typedef enum {
     K_VNODE_FILE,
     K_VNODE_DIR,
     K_VNODE_BLK,
+    K_VNODE_LINK,   /* a symbolic link: its bytes are the path it names (read only) */
 } k_vnode_kind;
+
+/* How many symbolic links one lookup follows before it gives up (ELOOP). */
+#define K_VFS_LINK_DEPTH 8u
 
 typedef struct k_vnode k_vnode;
 
@@ -170,13 +174,20 @@ typedef bool (*k_vfs_link_fn)(const char *existing, const char *path);
  * `from`. */
 typedef bool (*k_vfs_rename_fn)(const char *from, const char *to);
 
+/* Makes a symbolic link at `path` whose text is `target`: an entry of
+ * its own kind whose bytes are the target. NULL for a file system
+ * without symbolic links. False when the directory is not there or
+ * already has an entry of that name. */
+typedef bool (*k_vfs_symlink_fn)(const char *target, const char *path);
+
 /* Mounts a file system at "/<prefix>": every path whose first component
- * is prefix is handed to lookup. `create`, `mkdir`, `remove`, `link` and
- * `rename` may be NULL (read-only, or no directories, or no links).
- * False when the table is full or the prefix is mounted already. */
+ * is prefix is handed to lookup. `create`, `mkdir`, `remove`, `link`,
+ * `rename` and `symlink` may be NULL (read-only, or no directories, or
+ * no links). False when the table is full or the prefix is mounted
+ * already. */
 bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,
                  k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove, k_vfs_link_fn link,
-                 k_vfs_rename_fn rename);
+                 k_vfs_rename_fn rename, k_vfs_symlink_fn symlink);
 
 /* Makes `path` absolute under `cwd` (the working directory; "/" when
  * NULL) and clean: "." dropped, ".." resolved against the components
@@ -185,10 +196,28 @@ bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn cre
  * for the terminator). False when the path is malformed or too long. */
 bool k_vfs_normalize(const char *path, const char *cwd, char out[K_VFS_PATH_MAX + 1u]);
 
-/* Resolves a path relative to `cwd`. Returns false when the path is
- * malformed, nothing is mounted there, or the file system has no such
- * entry. */
+/* Resolves a path relative to `cwd`, following a symbolic link named by
+ * the last component (the target is taken relative to the link's
+ * directory unless it starts with '/'; up to K_VFS_LINK_DEPTH links, then
+ * false with ELOOP). Returns false when the path is malformed, nothing is
+ * mounted there, or the file system has no such entry. A link in the
+ * middle of a path is not followed: the file system's walk finds a link
+ * where it needs a directory. */
 bool k_vfs_lookup(const char *path, const char *cwd, k_vnode *out);
+
+/* As k_vfs_lookup, and a symbolic link is answered as itself (its kind
+ * is K_VNODE_LINK and its bytes the target). */
+bool k_vfs_lookup_link(const char *path, const char *cwd, k_vnode *out);
+
+/* Makes a symbolic link; false when nothing is mounted there, the file
+ * system has no symbolic links, or the directory already has an entry
+ * of that name. */
+bool k_vfs_symlink(const char *target, const char *path, const char *cwd);
+
+/* Copies the target of the link at the path into `buf` (at most `n`
+ * bytes, not terminated) and returns its length; -1 when the path does
+ * not resolve to a symbolic link. */
+int k_vfs_readlink(const char *path, const char *cwd, char *buf, uint32_t n);
 
 /* Makes the file at the path in the file system mounted there, and fills
  * *out with it; false when nothing is mounted there, the file system is

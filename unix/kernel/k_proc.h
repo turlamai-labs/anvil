@@ -219,6 +219,19 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * (ESRCH: no such thread here; EINVAL: not a thread). */
 #define K_SYS_DETACH 54u
 
+/* Makes a symbolic link at a1 whose text is a0 (k_file_symlink): 0, or
+ * -1 (EEXIST, ENOENT: see k_file.h). */
+#define K_SYS_SYMLINK 55u
+
+/* Copies the target of the link at a0 into the user buffer a1 (a2 bytes,
+ * not terminated) and returns its length; -1 when a0 does not name a
+ * symbolic link (EINVAL) or is not there (ENOENT). */
+#define K_SYS_READLINK 56u
+
+/* As K_SYS_STAT on the thing a0 names, a symbolic link itself and not
+ * what it names (k_file_stat_link): two words to a1, or -1. */
+#define K_SYS_LSTAT 57u
+
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */
 const char *k_proc_cwd(k_pid pid);

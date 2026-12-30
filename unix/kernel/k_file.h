@@ -139,6 +139,16 @@ int k_file_rename(const char *from, const char *to, const char *cwd);
  * `existing` is not there or `path` is. Every call here says why it
  * failed in k_errno (k_errno.h). */
 int k_file_link(const char *existing, const char *path, const char *cwd);
+/* symlink: a symbolic link at `path` whose text is `target` (k_vfs_symlink);
+ * -1 when the directory is not there, has an entry of that name already,
+ * or its file system has no symbolic links. readlink: copies the target
+ * of the link at `path` into `buf` (at most `n` bytes) and returns its
+ * length, or -1 when the path does not name a symbolic link. stat_link:
+ * as k_file_stat, the link itself and not what it names. Each says why
+ * in k_errno (k_errno.h). */
+int k_file_symlink(const char *target, const char *path, const char *cwd);
+int k_file_readlink(const char *path, const char *cwd, char *buf, uint32_t n);
+int k_file_stat_link(const char *path, const char *cwd, uint32_t *kind, uint32_t *size);
 /* ftruncate and truncate: the file of the open description, or the file
  * at `path`, is made `size` bytes long (what the vnode's truncate does,
  * k_vfs.h): -1 when the descriptor is not open for writing, the thing is

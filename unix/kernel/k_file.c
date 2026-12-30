@@ -111,6 +111,9 @@ int k_file_open(k_pid pid, const char *path, uint32_t flags)
     }
     const char *cwd = k_proc_cwd(pid);
     if (!k_vfs_lookup(path, cwd, &vnode)) {
+        if (k_errno != 0) {
+            return K_FD_NONE;   /* ELOOP: the kernel said why */
+        }
         if ((flags & K_OPEN_CREAT) == 0u) {
             k_errno_set(ENOENT);
             return K_FD_NONE;
@@ -143,7 +146,9 @@ int k_file_stat(const char *path, const char *cwd, uint32_t *kind, uint32_t *siz
 {
     k_vnode vnode;
     if (!k_vfs_lookup(path, cwd, &vnode)) {
-        k_errno_set(ENOENT);
+        if (k_errno == 0) {
+            k_errno_set(ENOENT);
+        }
         return -1;
     }
     *kind = (uint32_t)vnode.kind;
@@ -181,8 +186,9 @@ static bool file_is_open(const k_vnode *v)
 
 int k_file_unlink(const char *path, const char *cwd, bool directory)
 {
+    /* The entry itself: a symbolic link is removed, not what it names. */
     k_vnode v;
-    if (!k_vfs_lookup(path, cwd, &v)) {
+    if (!k_vfs_lookup_link(path, cwd, &v)) {
         k_errno_set(ENOENT);
         return -1;
     }
@@ -229,6 +235,45 @@ int k_file_link(const char *existing, const char *path, const char *cwd)
         k_errno_set(k_vfs_lookup(existing, cwd, &v) ? EEXIST : ENOENT);
         return -1;
     }
+    return 0;
+}
+
+int k_file_symlink(const char *target, const char *path, const char *cwd)
+{
+    k_vnode v;
+    if (k_vfs_lookup_link(path, cwd, &v)) {
+        k_errno_set(EEXIST);
+        return -1;
+    }
+    /* ENOENT: the directory is not there, or the file system mounted
+     * there has no symbolic links (the RAM file system and the image). */
+    if (!k_vfs_symlink(target, path, cwd)) {
+        k_errno_set(ENOENT);
+        return -1;
+    }
+    return 0;
+}
+
+int k_file_readlink(const char *path, const char *cwd, char *buf, uint32_t n)
+{
+    int len = k_vfs_readlink(path, cwd, buf, n);
+    if (len >= 0) {
+        return len;
+    }
+    k_vnode v;
+    k_errno_set(k_vfs_lookup_link(path, cwd, &v) ? EINVAL : ENOENT);
+    return -1;
+}
+
+int k_file_stat_link(const char *path, const char *cwd, uint32_t *kind, uint32_t *size)
+{
+    k_vnode vnode;
+    if (!k_vfs_lookup_link(path, cwd, &vnode)) {
+        k_errno_set(ENOENT);
+        return -1;
+    }
+    *kind = (uint32_t)vnode.kind;
+    *size = vnode.kind == K_VNODE_FILE || vnode.kind == K_VNODE_BLK ? vnode.size : 0u;
     return 0;
 }
 

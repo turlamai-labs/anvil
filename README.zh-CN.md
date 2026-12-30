@@ -14,7 +14,7 @@
 就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。仓库用的是第一个
 系统的名字：单说「Anvil」指 RTOS，「Anvil 和 Bellows」指两者。
 
-**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M27 完成。** 两条线均以
+**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M28 完成。** 两条线均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
 首批目标是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。
 
@@ -115,7 +115,7 @@ racket tools/build.rkt dist unix --version 0.1.0
 | unix posix | `unix/compat/posix`：`unistd.h`、`fcntl.h`、`pthread.h`、`errno.h`、`sys/mman.h`、`sys/select.h`、`signal.h`、`sys/stat.h`、`stdio.h`，全部是包在系统调用上的 static inline（open、read、write、lseek、close、dup、dup2、pipe、ftruncate、truncate、fsync、fork、waitpid、getpid、execv、execve、getenv、sbrk、sleep、mmap、munmap、select、select_timeout、pthread_create/join/exit/self/detach、pthread_mutex_lock/unlock、pthread_cond_wait/signal/broadcast、futex_wait/wake、sched_yield、signal、raise、kill、alarm、sigprocmask、mkdir、chdir、unlink、rmdir、link、rename、`opendir`/`readdir`/`closedir`、`stat`、`malloc`/`free`/`calloc`/`realloc`）；`errno` 是线程自有块里的一个字（每线程一页，r9 指向它），调用失败时由内核写入，另有 `strerror` 与 `perror` | 无 `__thread` 变量、不能在创建时指定分离属性、`select` 的超时不细于一个 tick（100 ms）、无 `sigaction` 结构体、`stat` 无 inode、属主、时间与权限 |
 | unix 信号 | 十个信号沿用 POSIX 编号（`K_SIG_*`），每个进程一个 pending 字和一个阻塞字，切入进程时或系统调用返回时投递（`signal_take`），handler 以 r0 带信号号进入、经用户态 trampoline（`K_SYS_SIGRETURN`）恢复保存的寄存器，默认或忽略两种处置，`kill` 单个进程或其余全部进程，`sigprocmask`，以秒计的 `alarm` 由 tick 或 tickless 唤醒投递，`SIGKILL` 立即结束阻塞中的进程，向无人读的管道写入会发出 `SIGPIPE`，handler 随 fork 继承、被 exec 重置 | handler 不嵌套（运行期间其余信号全部阻塞）、无 `EINTR`（带 handler 的信号不打断阻塞调用）、被 kill 的父进程留下的孤儿仍是僵尸 |
 | unix 调度 | 在 RUNNING 进程间轮转的调度循环（`k_proc_run`），进程可主动让出，或在 wait 等待仍在运行的子进程时阻塞（`K_SYS_YIELD`、`K_SYS_WAIT`，状态 BLOCKED），tick 中断在两个 tick 后抢占（`hal_user_preempt`），tick 计数可作系统调用读取（`K_SYS_TICKS`） | 无优先级、无 sleep、无定时唤醒（M8） |
-| unix 文件 | 字符设备（`k_dev`，控制台即 `/dev/console`），路径由拥有它的文件系统逐段解析（`k_vfs`），目录用 read 逐项列出（`k_vfs_readdir`），打开文件描述在 fork 间共享（`k_file`），构建工具打包的 ROM 文件系统挂在 `/bin`（目录是记录套记录），exec 从中装入；可写的 RAM 文件系统挂在 `/tmp`，目录可由程序自己创建（`k_ramfs`，文件按页存放，`K_OPEN_CREAT` 建文件，`mkdir`、`unlink`、`rmdir`），路径相对每个进程的工作目录解析，`.` 和 `..` 由内核清理（`k_vfs_normalize`、`chdir`）；块设备作为 `/dev` 下的文件，每次搬运一个 512 字节扇区（`k_blk`：`/dev/vblk`，QEMU 的磁盘经 virtio-blk 驱动接在现代 virtio-mmio 传输层上，`unix/kernel/k_virtio_blk.c`）；磁盘文件系统挂在 `/disk`，文件在断电后仍在（`k_diskfs`：超级块、块位图、inode 表，每个文件 5 个直接块和一个间接块，目录是定长目录项，硬链接（inode 记录名字数，最后一个名字去掉才释放块），同一文件系统内可 `rename`，构建工具的 `mkfs` 以同一格式生成镜像，无缓存、无日志） | 目录项里不存 "." 和 ".."、无符号链接、不能跨文件系统改名、磁盘文件系统无缓存无日志、一次只有一个磁盘请求（轮询完成）、无扇区缓存、单个文件最大 68096 字节 |
+| unix 文件 | 字符设备（`k_dev`，控制台即 `/dev/console`），路径由拥有它的文件系统逐段解析（`k_vfs`），目录用 read 逐项列出（`k_vfs_readdir`），打开文件描述在 fork 间共享（`k_file`），构建工具打包的 ROM 文件系统挂在 `/bin`（目录是记录套记录），exec 从中装入；可写的 RAM 文件系统挂在 `/tmp`，目录可由程序自己创建（`k_ramfs`，文件按页存放，`K_OPEN_CREAT` 建文件，`mkdir`、`unlink`、`rmdir`），路径相对每个进程的工作目录解析，`.` 和 `..` 由内核清理（`k_vfs_normalize`、`chdir`）；块设备作为 `/dev` 下的文件，每次搬运一个 512 字节扇区（`k_blk`：`/dev/vblk`，QEMU 的磁盘经 virtio-blk 驱动接在现代 virtio-mmio 传输层上，`unix/kernel/k_virtio_blk.c`）；磁盘文件系统挂在 `/disk`，文件在断电后仍在（`k_diskfs`：超级块、块位图、inode 表，每个文件 5 个直接块和一个间接块，目录是定长目录项，硬链接（inode 记录名字数，最后一个名字去掉才释放块），同一文件系统内可 `rename`，构建工具的 `mkfs` 以同一格式生成镜像，符号链接是 type 3 的 inode、目标文本放在第一个块里，由内核在路径最后一个分量上跟随（`k_vfs_lookup`，相对目标按链接所在目录解析，超过深度上限报 ELOOP；`symlink`、`readlink`、`lstat`），无缓存、无日志） | 目录项里不存 "." 和 ".."、RAM 文件系统无符号链接、路径中间的符号链接不跟随、不能跨文件系统改名、磁盘文件系统无缓存无日志、一次只有一个磁盘请求（轮询完成）、无扇区缓存、单个文件最大 68096 字节 |
 | unix 线程 | 协作式轮转内核线程，静态数组，调用方提供栈，栈切换用汇编实现（`hal_ctx_switch`） | 无抢占（下一步：定时器触发让出） |
 | 构建 | Windows 上 `tools/build.rkt build/run/test` | CI 在 Linux 上运行同一套测试 |
 | 硬件 | 无 | 计划在 STM32F4 和 i.MX6ULL 上点亮 |

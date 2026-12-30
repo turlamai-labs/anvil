@@ -1232,18 +1232,48 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         *result = (rc == 0) ? 0u : (uint32_t)-1;
         return true;
     }
-    case K_SYS_STAT: {
+    case K_SYS_STAT:
+    case K_SYS_LSTAT: {
         char path[K_VFS_PATH_MAX + 1u];
         if (!cur || !k_user_str(path, a0, sizeof(path))) {
             *result = (uint32_t)-1;
             return true;
         }
         uint32_t words[2] = {0u, 0u};
-        int rc = k_file_stat(path, cur->cwd, &words[0], &words[1]);
+        int rc = (nr == K_SYS_STAT) ? k_file_stat(path, cur->cwd, &words[0], &words[1])
+                                    : k_file_stat_link(path, cur->cwd, &words[0], &words[1]);
         if (rc == 0) {
             k_user_out(a1, (const uint8_t *)words, sizeof(words));
         }
         *result = (rc == 0) ? 0u : (uint32_t)-1;
+        return true;
+    }
+    case K_SYS_SYMLINK: {
+        char target[K_VFS_PATH_MAX + 1u];
+        char path[K_VFS_PATH_MAX + 1u];
+        if (!cur || !k_user_str(target, a0, sizeof(target)) || !k_user_str(path, a1, sizeof(path))) {
+            k_errno_set(EFAULT);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        int rc = k_file_symlink(target, path, cur->cwd);
+        *result = (rc == 0) ? 0u : (uint32_t)-1;
+        return true;
+    }
+    case K_SYS_READLINK: {
+        char path[K_VFS_PATH_MAX + 1u];
+        char buf[K_VFS_PATH_MAX + 1u];
+        if (!cur || !k_user_str(path, a0, sizeof(path))) {
+            k_errno_set(EFAULT);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        uint32_t n = a2 > sizeof(buf) ? sizeof(buf) : a2;
+        int len = k_file_readlink(path, cur->cwd, buf, n);
+        if (len > 0) {
+            k_user_out(a1, (const uint8_t *)buf, (uint32_t)len);
+        }
+        *result = (len < 0) ? (uint32_t)-1 : (uint32_t)len;
         return true;
     }
     case K_SYS_GETPID:

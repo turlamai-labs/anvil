@@ -1949,6 +1949,72 @@ check:
   gets).}
 ]
 
+@section[#:tag "guide-unix-symlink"]{Bellows: symbolic links}
+
+A hard link is a second name of an inode, in the same file system. A
+@emph{symbolic} link is a file of its own whose bytes are a path: the
+name is resolved again, when something opens it, and the path may lead
+to another file system, or nowhere. Milestone 28 adds them to the disk
+file system and the VFS.
+
+@bold{The file system's part.} An inode of type 3 is a symbolic link:
+its target is text in its first block, and @racket[size] is the
+text's length. The vnode of such an inode has kind
+@racket[K_VNODE_LINK], a read hook (the target is read like a file's
+bytes) and no write hook. @racket[diskfs_symlink] makes the inode and
+the block, writes the target, and adds the entry; removing the link
+is @racket[unlink] of a file (the inode and its block go). Only the
+disk file system has symbolic links: the RAM file system and the
+image have no hook for them (@racket[k_vfs_symlink_fn] is
+@racket[NULL] there), and @racket[symlink] there fails with
+@racket[ENOENT].
+
+@bold{The VFS's part.} @racket[k_vfs_lookup] now follows a symbolic
+link that is the last component of a path: the target is read, and
+if it starts with @tt{/} it replaces the path; if not, it is
+appended to the absolute path of the link's directory. Then the path
+is looked up again, at most @racket[K_VFS_LINK_DEPTH] times, and
+@racket[ELOOP] says it gave up. @racket[k_vfs_lookup_link] is the
+lookup that answers the link itself: @racket[unlink] uses it, so
+removing a link removes the link and not what it names, and so do
+@racket[lstat] and @racket[readlink]. A link in the middle of a path
+is not followed: the file system's walk needs a directory there and
+finds a link. That is the simplification to remember.
+
+@bold{The calls.} @racket[symlink(target, path)] makes a link;
+@racket[readlink(path, buf, n)] copies the target into the buffer (at
+most @racket[n] bytes, not terminated) and returns how many;
+@racket[lstat] is @racket[stat] without following the last component
+(@racket[S_IFLNK] and size 0). @racket[stat] follows the link, and
+@racket[open] with @racket[O_CREAT] through a loop reports
+@racket[ELOOP] rather than making a file.
+
+The twenty-eighth program (@filepath{unix/examples/user_hello.c})
+writes a file on the disk, makes a link to it by a relative name and
+reads the file through the link; checks that @racket[stat] sees a
+file and @racket[lstat] a link; reads the target back and is refused
+on a plain file; makes a link in a subdirectory with @tt{..} in its
+target and reads through it; makes a link that names itself and is
+refused with @racket[ELOOP]; makes the first link again
+(@racket[EEXIST]), removes it, and finds the file still there. One
+bit per check:
+
+@verbatim{
+[unix  ] user reports 126
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A symbolic link is a
+  file whose content is a path, resolved at lookup time relative to
+  the link's directory; the kernel, not the file system, follows it;
+  the calls that see the link itself are the ones with an @tt{l} or
+  a @tt{read} in their name.}
+ @item{@bold{What is not here yet.} A link in the middle of a path
+  is not followed; the RAM file system has no symbolic links; there
+  is no @tt{ln -s} in the shell and no @tt{ls -l}; the target is not
+  checked when the link is made (a dangling link is allowed).}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2615,7 +2681,21 @@ the directory of mount points) to a @deftech{k_vnode}: a device
 and its read and write functions) or a directory (@racket[K_VNODE_DIR],
 with its listing function). False for a malformed path (a component
 over @racket[K_VFS_NAME_MAX], too long) and for a file in the middle of
-a path.}
+a path. A symbolic link that is the last component is followed
+(@secref["guide-unix-symlink"]); @racket[ELOOP] when that goes on
+past @racket[K_VFS_LINK_DEPTH] times.}
+@defproc[(k_vfs_lookup_link [path string?] [cwd (or/c string? #f)] [out (box/c k_vnode?)]) boolean?]{As
+@racket[k_vfs_lookup], and a symbolic link is answered as itself:
+kind @racket[K_VNODE_LINK], its size the target's length and its read
+function the way to read the target.}
+@defproc[(k_vfs_symlink [target string?] [path string?] [cwd (or/c string? #f)]) boolean?]{Makes
+a symbolic link at @racket[path] whose text is @racket[target], through
+the mount's @racket[symlink] function; false when the file system has
+no symbolic links, the directory is not there or the entry is.}
+@defproc[(k_vfs_readlink [path string?] [cwd (or/c string? #f)] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{Copies
+the target of the link at @racket[path] into @racket[buf] (at most
+@racket[n] bytes, not terminated) and returns how many; -1 when the
+path does not name a symbolic link.}
 @defproc[(k_vfs_create [path string?] [cwd (or/c string? #f)] [out (box/c k_vnode?)]) boolean?]{Makes
 a file in the file system mounted there; false when the directory of
 the last component is not there or the entry is.}
@@ -2709,6 +2789,16 @@ the path once and writes the vnode's kind (a device, a file, a directory,
 a block device) and a file's or a block device's size (0 for
 anything else) to @racket[kind] and @racket[size]; 0, or -1 when the
 path does not resolve (@secref["guide-unix-stat"]).}
+@defproc[(k_file_symlink [target string?] [path string?] [cwd (or/c string? #f)]) exact-integer?]{Makes
+a symbolic link (@racket[k_vfs_symlink]); -1 (@racket[EEXIST]) when
+the name is taken, -1 (@racket[ENOENT]) when the directory is not
+there or the file system has none (@secref["guide-unix-symlink"]).}
+@defproc[(k_file_readlink [path string?] [cwd (or/c string? #f)] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{The
+target's length, copied into @racket[buf]; -1 (@racket[EINVAL] for
+a thing that is not a link, @racket[ENOENT] for no such path).}
+@defproc[(k_file_stat_link [path string?] [cwd (or/c string? #f)] [kind (box/c exact-nonnegative-integer?)] [size (box/c exact-nonnegative-integer?)]) exact-integer?]{As
+@racket[k_file_stat], and a symbolic link is the thing described
+(kind @racket[K_VNODE_LINK], size 0).}
 @defproc[(k_file_open_vnode [pid pid?] [vnode k_vnode?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
 a vnode the kernel holds (a pipe's end) under the flags; -1 when no
 descriptor or description is free.}
@@ -2902,10 +2992,26 @@ still holds (as @racket[unlink] refuses). A descriptor on the old name
 holds the file, not the name (@secref["guide-unix-links"]).}
 @defproc[(stat [path string?] [st stat?]) exact-integer?]{@tt{sys/stat.h};
 fills @racket[st.st_mode] (@racket[S_IFCHR] 1, @racket[S_IFREG] 2,
-@racket[S_IFDIR] 3, @racket[S_IFBLK] 4: the kernel's kinds) and
-@racket[st.st_size] (a file's bytes, a block device's bytes, 0
-otherwise); 0, or -1 when the path does not resolve, and @racket[st] is
-then not written (@secref["guide-unix-stat"]).}
+@racket[S_IFDIR] 3, @racket[S_IFBLK] 4, @racket[S_IFLNK] 5 for
+@racket[lstat] only: the kernel's kinds) and @racket[st.st_size] (a
+file's bytes, a block device's bytes, 0 otherwise); 0, or -1 when the
+path does not resolve, and @racket[st] is then not written
+(@secref["guide-unix-stat"]). A symbolic link is followed.}
+@defproc[(lstat [path string?] [st stat?]) exact-integer?]{@tt{sys/stat.h};
+as @racket[stat], and a symbolic link is the thing described
+(@racket[S_IFLNK], size 0: the target is read with @racket[readlink]).}
+@defproc[(symlink [target string?] [path string?]) exact-integer?]{@tt{unistd.h};
+makes a symbolic link at @racket[path] whose text is @racket[target]
+(read relative to the link's directory unless it starts with
+@tt{/}); 0, or -1 (@racket[EEXIST] when the name is taken,
+@racket[ENOENT] when the directory is not there or the file system
+has no symbolic links: the RAM file system has none)
+(@secref["guide-unix-symlink"]).}
+@defproc[(readlink [path string?] [buf bytes?] [n exact-nonnegative-integer?]) exact-integer?]{@tt{unistd.h};
+copies the target of the symbolic link at @racket[path] into
+@racket[buf] (at most @racket[n] bytes, not terminated) and returns
+how many; -1 (@racket[EINVAL]) when @racket[path] is not a symbolic
+link, -1 (@racket[ENOENT]) when it is not there.}
 @defproc[(lseek [fd exact-integer?] [offset exact-integer?] [whence exact-integer?]) exact-integer?]{@tt{unistd.h};
 sets the position of the open file description of @racket[fd] to
 @racket[offset] from @racket[SEEK_SET], @racket[SEEK_CUR] or

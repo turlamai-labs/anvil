@@ -179,5 +179,5 @@ Each milestone ends with a working image under QEMU and a smoke test in
   and every mapping. M23: errno, and the thread's own block it lives
   in. M24: a file's size, ftruncate and truncate and fsync. M25: a time
   limit on waiting, select_timeout. M26: the detached thread. M27:
-  appending, and names that fit.}
+  appending, and names that fit. M28: symbolic links.}
 ]
