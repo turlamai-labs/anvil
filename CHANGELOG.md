@@ -7,6 +7,13 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 29: the clock and sleeping. `gettimeofday`,
+  `clock_gettime` (`CLOCK_REALTIME` and `CLOCK_MONOTONIC` answer the
+  same clock, `hal_millis` since boot: the board has no time of day)
+  and `nanosleep`, which keeps its request and reads the clock at
+  every tick, so a sleep is at least the request and at most a tick
+  more; `sleep` goes through it. `time.h` and `sys/time.h` join the
+  POSIX layer. The twenty-ninth lesson; guide chapter.
 - Bellows milestone 28: symbolic links. The disk file system keeps a
   link as an inode of type 3 whose first block holds the target
   (`diskfs_symlink`); the VFS follows a link that is the last component

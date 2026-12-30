@@ -616,10 +616,10 @@ The pieces, from the bottom up:
   but an interrupt. @racket[k_proc_idle_stats] reports how many sleeps
   were taken and how many ticks passed that way.}
  @item{@filepath{unix/examples/main.c}: the measurement. The lesson's
-  programs sleep twice for one second each; the last line of the run,
-  @tt{idle: 3 sleeps, 21 ticks with the tick stopped}, says that those
-  ticks passed without one tick interrupt (the third sleep is the one
-  tick of the time limit of milestone 25, @secref["guide-unix-timeout"]).}
+  programs sleep for seconds and for parts of a second; the last line of
+  the run, @tt{idle: 35 sleeps, 35 ticks with the tick stopped}, says
+  that those ticks passed without one tick interrupt (each sleep with a
+  deadline stops the tick for exactly that long).}
 ]
 
 The two ports differ in one thing a reader should notice. On Cortex-M
@@ -2015,6 +2015,64 @@ bit per check:
   checked when the link is made (a dangling link is allowed).}
 ]
 
+@section[#:tag "guide-unix-time"]{Bellows: the clock and sleeping}
+
+The kernel has counted ticks since it started (@racket[k_proc_ticks],
+and the time limit of milestone 25 is in ticks), and the HAL has
+counted milliseconds (@racket[hal_millis]: the tick interrupt adds to
+it, and so does @racket[hal_tick_wake] when the tickless idle starts
+the tick again, so a sleep with the tick stopped loses nothing).
+Milestone 29 gives programs the clock, and a sleep that asks the
+clock.
+
+@bold{One clock.} The board has no time of day: nothing in it knows
+the date, and nothing sets one. So @racket[gettimeofday]
+(@racket[K_SYS_GETTIMEOFDAY], seconds and microseconds in a
+@racket[struct timeval]) and @racket[clock_gettime]
+(@racket[K_SYS_CLOCK_GETTIME], seconds and nanoseconds in a
+@racket[struct timespec], for @racket[CLOCK_REALTIME] or
+@racket[CLOCK_MONOTONIC]) answer the same reading: milliseconds since
+the board started, times a thousand. Any other clock is
+@racket[EINVAL]. A program that needs the date reads it from outside
+(a server, a battery-backed chip), and the call to set it is not here
+yet.
+
+@bold{A sleep that asks the clock.} @racket[sleep] of the first
+milestones blocks for a number of ticks: the tick it is woken at is
+the @racket[n]-th from now, so a one-second sleep is somewhere
+between 900 and 1000 ms. @racket[nanosleep] (@racket[K_SYS_NANOSLEEP])
+takes a time instead, and keeps the request: the kernel notes the
+reading the call may end at (@racket[sleep_until_ms] in the process),
+blocks the process to the next tick (@racket[k_proc_block_until],
+which starts the tick when it was stopped), and when the tick makes
+the process run the call again, the call reads the clock once more:
+past the reading, it answers 0; before it, it sleeps to the next tick
+again. A sleep is at least the request, at most a tick more: a
+request shorter than a tick ends at the next tick boundary. The time
+left is zero when the call ends (nothing interrupts a sleep here).
+@racket[sleep] is @racket[nanosleep] now, so it is a second at least.
+
+The twenty-ninth program (@filepath{unix/examples/user_hello.c}) asks
+the time, sleeps a millisecond and a quarter second and checks that
+the clock moved by at least that and under half a second, that the
+two clocks agree within 5 ms, that an unknown clock is refused, that
+a request of nothing returns at once and a null request is
+@racket[EFAULT], and that @racket[sleep(1)] is a second at least. One
+bit per check:
+
+@verbatim{
+[unix  ] user reports 254
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A tick is the kernel's
+  unit and the clock is the program's; a sleep is a deadline, and a
+  deadline is kept across the ticks it takes.}
+ @item{@bold{What is not here yet.} No time of day and no call to set
+  it; no clock with a finer reading than a millisecond; nothing
+  interrupts a sleep, so the time left is never anything but zero.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2915,6 +2973,24 @@ be the caller (@racket[pthread_self]). 0, or -1 (ESRCH: no such thread
 here; EINVAL: not a thread).}
 @defproc[(pthread_self) pthread-t?]{@tt{pthread.h}; the calling
 thread's id (@racket[getpid]: a thread is a process).}
+@defproc[(gettimeofday [tv timeval?] [tz (or/c false/c bytes?)]) exact-integer?]{@tt{sys/time.h};
+fills @racket[tv] with the clock's reading, seconds and microseconds
+since the board started (the board has no time of day; @racket[tz] is
+not read); 0 (@secref["guide-unix-time"]).}
+@defproc[(clock_gettime [clock exact-nonnegative-integer?] [ts timespec?]) exact-integer?]{@tt{time.h};
+fills @racket[ts] with the clock's reading, seconds and nanoseconds,
+for @racket[CLOCK_REALTIME] and @racket[CLOCK_MONOTONIC] (one clock
+here, the same as @racket[gettimeofday]); -1 (EINVAL) for another
+clock.}
+@defproc[(nanosleep [req timespec?] [rem (or/c false/c timespec?)]) exact-integer?]{@tt{time.h};
+sleeps for the time in @racket[req], at least that long and at most a
+tick (100 ms) more: the kernel sleeps to the next tick and asks the
+clock again (@racket[K_SYS_NANOSLEEP]); 0, with the time left (zero)
+written to @racket[rem]; -1 (EFAULT) when @racket[req] is NULL. A
+request of zero returns at once.}
+@defproc[(sleep [seconds exact-nonnegative-integer?]) exact-nonnegative-integer?]{@tt{unistd.h};
+sleeps for @racket[seconds] through @racket[nanosleep] (at least that
+long); 0.}
 @defproc[(pthread_create [thread (box/c pthread-t?)] [fn procedure?] [arg any/c]) exact-integer?]{@tt{pthread.h};
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]
