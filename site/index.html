@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-kit-id="anvil">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Anvil — 为真实硬件而写的 Arm 操作系统家族</title>
+    <meta name="description" content="Anvil 是面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也可按 FreeRTOS 与 AUTOSAR OS 的名字调用；Bellows 是面向 Cortex-A7 应用处理器的 Unix 风格内核：用户态、页表、进程、文件、管道和一个 shell。两者都为真实开发板而写，不只供阅读。">
+    <link rel="canonical" href="https://anvil.jrtx.site/">
+    <meta name="theme-color" content="#D97757">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Anvil">
+    <meta property="og:title" content="Anvil — 为真实硬件而写的 Arm 操作系统家族">
+    <meta property="og:description" content="Anvil 是面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也可按 FreeRTOS 与 AUTOSAR OS 的名字调用；Bellows 是面向 Cortex-A7 应用处理器的 Unix 风格内核：用户态、页表、进程、文件、管道和一个 shell。两者都为真实开发板而写，不只供阅读。">
+    <meta property="og:url" content="https://anvil.jrtx.site/">
+    <meta name="twitter:card" content="summary">
+
+    <!-- Theme pre-paint: apply before the stylesheet paints, no flash. -->
+    <script>
+        (function () {
+            var t;
+            try { t = localStorage.getItem('anvil-theme'); } catch (e) { }
+            if (t !== 'dark' && t !== 'light') {
+                t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+            }
+            document.documentElement.dataset.theme = t;
+        })();
+    </script>
+
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="family.css">
+    <link rel="stylesheet" href="site.css">
+    <link rel="preload" href="fonts/newsreader-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="fonts/inter-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+    <script src="family.js" defer></script>
+</head>
+
+<body>
+    <header class="kit-nav">
+        <div class="kit-container kit-nav-inner">
+            <a class="kit-brand" href="/">
+                <svg class="kit-brand-mark" viewBox="0 0 24 24" fill="var(--kit-accent)"><rect width="24" height="24" rx="6" /></svg>
+                <span data-i18n="nav.brand">Anvil</span>
+            </a>
+            <nav class="kit-nav-links">
+                <a href="#why" data-i18n="nav.why">为什么</a>
+                <a href="#how" data-i18n="nav.how">构建与运行</a>
+                <a href="#status" data-i18n="nav.status">现状</a>
+                <a href="#start" data-i18n="nav.start">开始</a>
+                <a href="https://github.com/turlamai-labs/anvil" data-i18n="nav.github">GitHub</a>
+            </nav>
+            <div class="kit-nav-actions">
+                <div class="kit-lang">
+                    <button class="kit-lang-btn" type="button" aria-haspopup="true" aria-expanded="false">
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6.2" /><path d="M1.8 8h12.4M8 1.8c-4.6 4-4.6 8.4 0 12.4 4.6-4 4.6-8.4 0-12.4z" /></svg>
+                        <span class="kit-lang-current">简体中文</span>
+                    </button>
+                    <ul class="kit-lang-menu">
+                        <li><button type="button" data-kit-lang="zh">简体中文</button></li>
+                        <li><button type="button" data-kit-lang="en">English</button></li>
+                    </ul>
+                </div>
+                <button class="kit-icon-btn kit-theme-toggle" type="button" aria-pressed="false" aria-label="Theme">
+                    <svg class="kit-icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="4" /><path d="M10 1.5v2M10 16.5v2M1.5 10h2M16.5 10h2M4 4l1.4 1.4M14.6 14.6L16 16M16 4l-1.4 1.4M5.4 14.6L4 16" /></svg>
+                    <svg class="kit-icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M16.5 12.2A7 7 0 0 1 7.8 3.5a7 7 0 1 0 8.7 8.7z" /></svg>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <style>
+        html[data-theme="light"] .kit-icon-moon { display: none; }
+        html[data-theme="dark"] .kit-icon-sun { display: none; }
+    </style>
+
+    <main>
+        <section class="kit-hero">
+            <div class="kit-container">
+                <span class="kit-eyebrow" data-i18n="hero.eyebrow">教学与生产并重 · RTOS 与 Unix 风格内核共用一套 HAL</span>
+                <h1><span data-i18n="hero.h1">两个操作系统，一棵源码树，一套硬件抽象层。</span></h1>
+                <p class="kit-lead" data-i18n="hero.lead">Anvil 是面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也可按 FreeRTOS 与 AUTOSAR OS 的名字调用；Bellows 是面向 Cortex-A7 应用处理器的 Unix 风格内核：用户态、页表、进程、文件、管道和一个 shell。两者都为真实开发板而写，不只供阅读。</p>
+                <div class="kit-btn-row">
+                    <a class="kit-btn kit-btn--primary" href="https://github.com/turlamai-labs/anvil"><span data-i18n="hero.cta">查看 GitHub</span></a>
+                    <a class="kit-btn kit-btn--secondary" href="#start" data-i18n="hero.cta2">如何开始</a>
+                </div>
+                <p class="kit-hero-meta"><span class="kit-badge" data-i18n="hero.badge">开发中 · Anvil M6 与 Bellows M31 完成，QEMU 下可启动，尚未认定任何开发板</span></p>
+            </div>
+        </section>
+
+        <section class="kit-section" id="why">
+            <div class="kit-container">
+                <span class="kit-kicker" data-i18n="why.kicker">为什么</span>
+                <h2 class="kit-h2" data-i18n="why.title">为真实硬件而写，也能照着学。</h2>
+                <p class="kit-lead" data-i18n="why.lead">决定是否尝试之前，需要知道的几件事。</p>
+                <div class="kit-grid kit-grid--2" style="margin-top: 44px;">
+            <div class="kit-card">
+                <h3 data-i18n="why.c1.title">按真机要求组织</h3>
+                <p data-i18n="why.c1.body">内核、HAL 与构建工具按真实项目的方式分层：-std=c2x -Wall -Wextra -Werror，CI 在 QEMU 下启动并核对输出；首批目标板是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。</p>
+            </div>
+            <div class="kit-card">
+                <h3 data-i18n="why.c2.title">两个系统，各守其界</h3>
+                <p data-i18n="why.c2.body">rtos/ 与 unix/ 各有自己的内核、兼容层、示例、板文件和手册，只共享 HAL、独立 C 库和构建工具；分层检查禁止跨线 include。</p>
+            </div>
+            <div class="kit-card">
+                <h3 data-i18n="why.c3.title">按名字兼容</h3>
+                <p data-i18n="why.c3.body">RTOS 一侧有 FreeRTOS 与 AUTOSAR OS（ISO 17356-3）两套兼容 API；Unix 一侧按 POSIX 的形态提供 pthread 子集、mmap、dup、管道、信号、futex、符号链接与挂载。</p>
+            </div>
+            <div class="kit-card">
+                <h3 data-i18n="why.c4.title">可读的手册</h3>
+                <p data-i18n="why.c4.body">每个里程碑一章 Scribble 手册：做了什么、为什么这样分层、对应的 Linux 或 FreeRTOS 机制是什么、还缺什么。</p>
+            </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="kit-section kit-section--alt" id="how">
+            <div class="kit-container">
+                <span class="kit-kicker" data-i18n="how.kicker">构建与运行</span>
+                <h2 class="kit-h2" data-i18n="how.title">一个 Racket 工具是唯一的构建入口。</h2>
+                <p class="kit-lead" data-i18n="how.lead">下面是仓库里现在就能运行的命令；两条线都能在 QEMU 下启动。</p>
+        <div class="terminal">
+            <div class="terminal-bar"><i></i><i></i><i></i><span>sh</span></div>
+<pre><code><span class="prompt">$ </span>racket tools/build.rkt build rtos
+<span class="prompt">$ </span>racket tools/build.rkt build unix
+<span class="prompt">$ </span>racket tools/build.rkt run rtos
+<span class="prompt">$ </span>racket tools/build.rkt run unix
+<span class="prompt">$ </span>racket tools/build.rkt test
+rtos: PASS
+unix: PASS</code></pre>
+        </div>
+            </div>
+        </section>
+
+        <section class="kit-section" id="status">
+            <div class="kit-container">
+                <span class="kit-kicker" data-i18n="status.kicker">现状</span>
+                <h2 class="kit-h2" data-i18n="status.title">现在有什么，边界在哪</h2>
+                <div class="kit-grid kit-grid--2" style="margin-top: 44px;">
+                    <div class="kit-card">
+                        <h3 data-i18n="status.done.title">已完成</h3>
+                        <p data-i18n="status.done.body">Anvil：抢占式调度、信号量、带优先级继承的互斥量、队列、事件组、固定大小内存池、FreeRTOS 与 AUTOSAR OS 兼容层、tickless 空闲、软件定时器。Bellows：用户态与页表、进程与 fork/exec/wait、写时复制、VFS 与 ROM/RAM/磁盘文件系统、管道、shell、信号与闹钟、文件 mmap、futex、页缓存、errno、符号链接、时钟与挂载。</p>
+                    </div>
+                    <div class="kit-card">
+                        <h3 data-i18n="status.next.title">边界</h3>
+                        <p data-i18n="status.next.body">尚未在任何开发板上认定，硬件 bring-up 是两条线各自的下一个里程碑；没有发布版本，也没有安装包。Bellows 的时钟只有开机以来的时间，板子没有日期。</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="kit-section kit-section--alt" id="start">
+            <div class="kit-container">
+                <span class="kit-kicker" data-i18n="start.kicker">开始</span>
+                <h2 class="kit-h2" data-i18n="start.title">三步启动。</h2>
+                <p class="kit-lead" data-i18n="start.note">还没有发布版本，目前从源码构建。</p>
+                <div class="kit-steps" style="margin-top: 44px;">
+                <div class="kit-step">
+                    <h3 data-i18n="start.s1.title">安装工具</h3>
+                    <p data-i18n="start.s1.body">需要 Racket、Arm GNU Toolchain（arm-none-eabi-gcc）和 qemu-system-arm。</p>
+                </div>
+                <div class="kit-step">
+                    <h3 data-i18n="start.s2.title">构建并运行</h3>
+                    <p data-i18n="start.s2.body">racket tools/build.rkt build rtos（或 unix）编译链接；run rtos（或 run unix）在 QEMU 下启动；test 跑两条线的全部检查，与 CI 相同。</p>
+                </div>
+                <div class="kit-step">
+                    <h3 data-i18n="start.s3.title">读手册</h3>
+                    <p data-i18n="start.s3.body">raco scribble --html rtos/docs/manual.scrbl（或 unix/docs/manual.scrbl）渲染手册；两本手册共用一章讲什么是内核、什么是操作系统，再按里程碑分章。</p>
+                </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="kit-footer">
+        <div class="kit-container">
+            <div class="kit-footer-grid">
+                <div>
+                    <a class="kit-brand" href="/">
+                        <svg class="kit-brand-mark" viewBox="0 0 24 24" fill="var(--kit-accent)"><rect width="24" height="24" rx="6" /></svg>
+                        <span data-i18n="nav.brand">Anvil</span>
+                    </a>
+                    <p class="kit-footer-tagline" data-i18n="footer.tagline">为真实硬件而写的 Arm 操作系统家族。</p>
+                </div>
+                <div>
+                    <h4 data-i18n="footer.product">产品</h4>
+                    <ul>
+                        <li><a href="#why" data-i18n="nav.why">为什么</a></li>
+                        <li><a href="#how" data-i18n="nav.how">构建与运行</a></li>
+                        <li><a href="https://github.com/turlamai-labs/anvil/releases" data-i18n="footer.releases">版本发布</a></li>
+                    </ul>
+                </div>
+                <div>
+                    <h4 data-i18n="footer.family">家族</h4>
+                    <ul>
+                        <li><a href="https://jrtx.site/" data-i18n="footer.portal">全部产品</a></li>
+                        <li><a href="https://rosetta.jrtx.site/">Rosetta</a></li>
+                        <li><a href="https://yardstick.jrtx.site/">Yardstick</a></li>
+                    </ul>
+                </div>
+                <div>
+                    <h4 data-i18n="footer.legal">条款</h4>
+                    <ul>
+                        <li><a href="https://github.com/turlamai-labs/anvil/blob/main/LICENSE" data-i18n="footer.license">许可协议</a></li>
+                        <li><a href="https://github.com/turlamai-labs/anvil" data-i18n="nav.github">GitHub</a></li>
+                    </ul>
+                </div>
+            </div>
+            <div class="kit-footer-bottom">
+                <span data-i18n="footer.copyright">© 2026 turlamai · 本地优先，隐私默认。</span>
+                <span class="kit-mono">site-kit v1.3.4</span>
+            </div>
+        </div>
+    </footer>
+
+    <script type="application/json" id="kit-i18n">{
+  "zh": {
+    "nav.brand": "Anvil",
+    "nav.why": "为什么",
+    "nav.how": "构建与运行",
+    "nav.status": "现状",
+    "nav.start": "开始",
+    "nav.github": "GitHub",
+    "hero.eyebrow": "教学与生产并重 · RTOS 与 Unix 风格内核共用一套 HAL",
+    "hero.h1": "两个操作系统，一棵源码树，一套硬件抽象层。",
+    "hero.lead": "Anvil 是面向 Cortex-M4 微控制器的固定优先级抢占式 RTOS，也可按 FreeRTOS 与 AUTOSAR OS 的名字调用；Bellows 是面向 Cortex-A7 应用处理器的 Unix 风格内核：用户态、页表、进程、文件、管道和一个 shell。两者都为真实开发板而写，不只供阅读。",
+    "hero.cta": "查看 GitHub",
+    "hero.cta2": "如何开始",
+    "hero.badge": "开发中 · Anvil M6 与 Bellows M31 完成，QEMU 下可启动，尚未认定任何开发板",
+    "why.kicker": "为什么",
+    "why.title": "为真实硬件而写，也能照着学。",
+    "why.lead": "决定是否尝试之前，需要知道的几件事。",
+    "why.c1.title": "按真机要求组织",
+    "why.c1.body": "内核、HAL 与构建工具按真实项目的方式分层：-std=c2x -Wall -Wextra -Werror，CI 在 QEMU 下启动并核对输出；首批目标板是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。",
+    "why.c2.title": "两个系统，各守其界",
+    "why.c2.body": "rtos/ 与 unix/ 各有自己的内核、兼容层、示例、板文件和手册，只共享 HAL、独立 C 库和构建工具；分层检查禁止跨线 include。",
+    "why.c3.title": "按名字兼容",
+    "why.c3.body": "RTOS 一侧有 FreeRTOS 与 AUTOSAR OS（ISO 17356-3）两套兼容 API；Unix 一侧按 POSIX 的形态提供 pthread 子集、mmap、dup、管道、信号、futex、符号链接与挂载。",
+    "why.c4.title": "可读的手册",
+    "why.c4.body": "每个里程碑一章 Scribble 手册：做了什么、为什么这样分层、对应的 Linux 或 FreeRTOS 机制是什么、还缺什么。",
+    "how.kicker": "构建与运行",
+    "how.title": "一个 Racket 工具是唯一的构建入口。",
+    "how.lead": "下面是仓库里现在就能运行的命令；两条线都能在 QEMU 下启动。",
+    "status.kicker": "现状",
+    "status.title": "现在有什么，边界在哪",
+    "status.done.title": "已完成",
+    "status.done.body": "Anvil：抢占式调度、信号量、带优先级继承的互斥量、队列、事件组、固定大小内存池、FreeRTOS 与 AUTOSAR OS 兼容层、tickless 空闲、软件定时器。Bellows：用户态与页表、进程与 fork/exec/wait、写时复制、VFS 与 ROM/RAM/磁盘文件系统、管道、shell、信号与闹钟、文件 mmap、futex、页缓存、errno、符号链接、时钟与挂载。",
+    "status.next.title": "边界",
+    "status.next.body": "尚未在任何开发板上认定，硬件 bring-up 是两条线各自的下一个里程碑；没有发布版本，也没有安装包。Bellows 的时钟只有开机以来的时间，板子没有日期。",
+    "start.kicker": "开始",
+    "start.title": "三步启动。",
+    "start.note": "还没有发布版本，目前从源码构建。",
+    "start.s1.title": "安装工具",
+    "start.s1.body": "需要 Racket、Arm GNU Toolchain（arm-none-eabi-gcc）和 qemu-system-arm。",
+    "start.s2.title": "构建并运行",
+    "start.s2.body": "racket tools/build.rkt build rtos（或 unix）编译链接；run rtos（或 run unix）在 QEMU 下启动；test 跑两条线的全部检查，与 CI 相同。",
+    "start.s3.title": "读手册",
+    "start.s3.body": "raco scribble --html rtos/docs/manual.scrbl（或 unix/docs/manual.scrbl）渲染手册；两本手册共用一章讲什么是内核、什么是操作系统，再按里程碑分章。",
+    "footer.tagline": "为真实硬件而写的 Arm 操作系统家族。",
+    "footer.product": "产品",
+    "footer.family": "家族",
+    "footer.legal": "条款",
+    "footer.releases": "版本发布",
+    "footer.portal": "全部产品",
+    "footer.license": "许可协议",
+    "footer.copyright": "© 2026 turlamai · 本地优先，隐私默认。"
+  },
+  "en": {
+    "nav.brand": "Anvil",
+    "nav.why": "Why",
+    "nav.how": "Build and run",
+    "nav.status": "Status",
+    "nav.start": "Get started",
+    "nav.github": "GitHub",
+    "hero.eyebrow": "Teaching and production · an RTOS and a Unix-style kernel on one HAL",
+    "hero.h1": "Two operating systems, one tree, one hardware abstraction layer.",
+    "hero.lead": "Anvil is a fixed-priority pre-emptive RTOS for Cortex-M4 microcontrollers, also callable under the FreeRTOS and AUTOSAR OS names; Bellows is a Unix-style kernel for Cortex-A7 application processors: user mode, page tables, processes, files, pipes and a shell. Both are written for real boards, not only for reading.",
+    "hero.cta": "View on GitHub",
+    "hero.cta2": "How to start",
+    "hero.badge": "In development · Anvil M6 and Bellows M31 done, both boot under QEMU, no board qualified yet",
+    "why.kicker": "Why",
+    "why.title": "Built for real hardware, and written to learn from.",
+    "why.lead": "What you need to know before deciding to try it.",
+    "why.c1.title": "Organised like a real project",
+    "why.c1.body": "Kernel, HAL and build tool are layered the way a real project is: -std=c2x -Wall -Wextra -Werror, and CI boots each track under QEMU and checks what it prints. The first target boards are the STM32F4 (Anvil) and the i.MX6ULL (Bellows).",
+    "why.c2.title": "Two systems, each in its own directory",
+    "why.c2.body": "rtos/ and unix/ each hold their own kernel, compatibility layers, examples, board files and manual; only the HAL, the freestanding C library and the build tool are shared, and the layering check forbids includes across tracks.",
+    "why.c3.title": "Callable by the familiar names",
+    "why.c3.body": "The RTOS side has a FreeRTOS layer and an AUTOSAR OS (ISO 17356-3) layer; the Unix side follows the POSIX shape with a pthread subset, mmap, dup, pipes, signals, futexes, symbolic links and mounting.",
+    "why.c4.title": "A manual to read",
+    "why.c4.body": "One Scribble chapter per milestone: what was built, why it is layered this way, which Linux or FreeRTOS mechanism it corresponds to, and what is left out.",
+    "how.kicker": "Build and run",
+    "how.title": "One Racket tool is the only build entry point.",
+    "how.lead": "These commands run from the repository today; both tracks boot under QEMU.",
+    "status.kicker": "Status",
+    "status.title": "What is there, and the limits",
+    "status.done.title": "Done",
+    "status.done.body": "Anvil: pre-emptive scheduling, semaphores, mutexes with priority inheritance, queues, event groups, fixed-size memory pools, the FreeRTOS and AUTOSAR OS layers, tickless idle, software timers. Bellows: user mode and page tables, processes with fork/exec/wait, copy on write, the VFS with ROM, RAM and disk file systems, pipes, a shell, signals and alarms, file mmap, futexes, the page cache, errno, symbolic links, the clock and mounting.",
+    "status.next.title": "Limits",
+    "status.next.body": "No board is qualified yet; hardware bring-up is the next milestone of each track. There is no release and no installer. Bellows has one clock, the time since boot; the board has no date.",
+    "start.kicker": "Get started",
+    "start.title": "Up and running in three steps.",
+    "start.note": "No release yet; build from source for now.",
+    "start.s1.title": "Install the tools",
+    "start.s1.body": "You need Racket, the Arm GNU Toolchain (arm-none-eabi-gcc) and qemu-system-arm.",
+    "start.s2.title": "Build and run",
+    "start.s2.body": "racket tools/build.rkt build rtos (or unix) compiles and links; run rtos (or run unix) boots under QEMU; test runs every check of both tracks, the same as CI.",
+    "start.s3.title": "Read the manual",
+    "start.s3.body": "raco scribble --html rtos/docs/manual.scrbl (or unix/docs/manual.scrbl) renders the manual. Both manuals share a chapter on what a kernel is and what an operating system is, then one chapter per milestone.",
+    "footer.tagline": "A family of Arm operating systems for real hardware.",
+    "footer.product": "Product",
+    "footer.family": "Family",
+    "footer.legal": "Legal",
+    "footer.releases": "Releases",
+    "footer.portal": "All products",
+    "footer.license": "License",
+    "footer.copyright": "© 2026 turlamai · Local-first, private by default."
+  }
+}</script>
+</body>
+
+</html>
