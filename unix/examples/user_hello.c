@@ -1698,6 +1698,91 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         hal_user_syscall(HAL_SYS_EXIT, 26u, 0u, 0u);
     }
 
+    /* Lesson 27: the shell appends, fits names and sets a name. ">>"
+     * writes after what the file holds; "cat g/" followed by a star and
+     * ".txt" names every file that fits, in the directory's order; a
+     * word that fits nothing stays as it is; NAME=value then $NAME. The kernel's side is
+     * checked here too: a descriptor opened with O_APPEND writes at the
+     * end even when another descriptor made the file longer since, and
+     * after a lseek on it. One bit per check, 254 when all pass. */
+    if (arg == 27u) {
+        static char sh_name[] = "sh";
+        static char script[] = "cd /tmp\nmkdir g\necho one > g/a.txt\necho two >> g/a.txt\n"
+                               "echo three > g/b.txt\ncat g/*.txt\necho *.nomatch\nX=hi\necho $X-there\nexit\n";
+        static char out[256];
+        static char buf[32];
+        int con = open(g_console, O_WRONLY);
+        int in_pipe[2], out_pipe[2];
+        pipe(in_pipe);
+        pipe(out_pipe);
+        pid_t child = fork();
+        if (child == 0) {
+            dup2(in_pipe[0], 0);
+            close(in_pipe[0]);
+            close(in_pipe[1]);
+            dup2(out_pipe[1], 1);
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+            char *sh_args[2];
+            sh_args[0] = sh_name;
+            sh_args[1] = NULL;
+            execv("/bin/sh", sh_args);
+            _exit(127);
+        }
+        close(in_pipe[0]);
+        close(out_pipe[1]);
+        for (const char *s = script; *s != '\0';) {
+            unsigned n = 0u;
+            while (s[n] != '\0' && s[n++] != '\n') {
+            }
+            (void)write(in_pipe[1], s, n);
+            s += n;
+        }
+        close(in_pipe[1]);
+        int status = 1;
+        waitpid(child, &status, 0u);
+        int total = read(out_pipe[0], out, sizeof(out) - 1u);
+        close(out_pipe[0]);
+        if (total < 0) {
+            total = 0;
+        }
+        out[total] = '\0';
+        uint32_t r = 0u;
+        if (status == 0 && find_in(out, total, "one\ntwo\nthree\n") != NULL) {
+            r += 2u;   /* ">>" kept the first line, and * named both files in order */
+        }
+        if (find_in(out, total, "*.nomatch\n") != NULL) {
+            r += 4u;   /* a word that fits nothing stays as it is */
+        }
+        if (find_in(out, total, "hi-there\n") != NULL) {
+            r += 8u;   /* NAME=value, then $NAME */
+        }
+        /* O_APPEND in the kernel: a second description made the file
+         * longer after the appending one was opened; the appending one
+         * writes after that, and still does after a lseek on it. */
+        (void)unlink("/tmp/app27");
+        int plain = open("/tmp/app27", O_WRONLY | O_CREAT | O_TRUNC);
+        int appending = open("/tmp/app27", O_WRONLY | O_APPEND);
+        (void)write(plain, "ab", 2u);
+        (void)write(plain, "cd", 2u);
+        (void)lseek(appending, 0, 0);
+        (void)write(appending, "X", 1u);
+        close(plain);
+        close(appending);
+        int chk = open("/tmp/app27", O_RDONLY);
+        int n = read(chk, buf, sizeof(buf));
+        close(chk);
+        if (n == 5 && buf[0] == 'a' && buf[3] == 'd' && buf[4] == 'X') {
+            r += 16u;  /* the file is abcdX */
+        }
+        (void)unlink("/tmp/g/a.txt");
+        (void)unlink("/tmp/g/b.txt");
+        (void)rmdir("/tmp/g");
+        (void)con;
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 27u, 0u, 0u);
+    }
+
     /* A path that is not there: the kernel says so with -1. */
     int missing = open_file(g_missing);
     hal_user_syscall(SYS_REPORT, missing == BAD_FD ? 1u : 0u, 0u, 0u);

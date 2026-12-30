@@ -7,6 +7,12 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 27: appending and names that fit. `O_APPEND`
+  (`K_OPEN_APPEND`): every write of the description goes to the end the
+  file system holds then. The shell has `>>`, `*` and `?` in a word
+  (the names of the directory that fit, in its order), and `cat`
+  copies each name on its command line. The twenty-seventh lesson;
+  guide chapter.
 - Bellows milestone 26: a detached thread. `pthread_detach`
   (`K_SYS_DETACH`) marks a thread of the caller's space (the thread
   itself may call it, with `pthread_self`); it is reaped as it ends,

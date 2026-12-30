@@ -49,6 +49,13 @@ static struct k_ramfs_node *node_of(const k_vnode *v)
     return (struct k_ramfs_node *)v->fs_data;
 }
 
+/* The node's size (k_vfs_size_fn). */
+static uint32_t ramfs_size(const k_vnode *file)
+{
+    const struct k_ramfs_node *f = node_of(file);
+    return f != NULL && !f->dir ? f->size : file->size;
+}
+
 static void vnode_of(k_vnode *out, struct k_ramfs_node *n)
 {
     k_vnode_init(out, (n == &s_nodes[RAMFS_ROOT]) ? K_RAMFS_MOUNT : n->name);
@@ -63,6 +70,7 @@ static void vnode_of(k_vnode *out, struct k_ramfs_node *n)
     out->read = ramfs_read;
     out->write = ramfs_write;
     out->truncate = ramfs_truncate;
+    out->size_fn = ramfs_size;
 }
 
 static bool ramfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
