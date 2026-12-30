@@ -1885,6 +1885,70 @@ per check:
   ESRCH), no @racket[pthread_cancel], no thread-local storage.}
 ]
 
+@section[#:tag "guide-unix-append"]{Bellows: appending, and names that fit}
+
+The shell wrote a file with @tt{>} and made it empty first, and a word
+was a word. Milestone 27 adds three things a shell is expected to have:
+@tt{>>}, which writes after what the file holds; @tt{*} and @tt{?} in a
+word, which name every file that fits; and @tt{cat} with file names,
+which the second needs.
+
+@bold{Appending is the kernel's.} A shell could open the file, seek to
+the end and write, but two shells appending to one log would then
+write over each other's bytes: each sought to the end it saw. So
+@racket[O_APPEND] is a flag of the open (@racket[K_OPEN_APPEND]) and
+every @racket[write] through the description puts the position at the
+end first, as the file system holds the end @emph{then}
+(@racket[k_vfs_size_fn], a hook the disk and RAM file systems fill
+from their inode or node: the vnode's own copy of the size is as of
+the lookup). A @racket[lseek] on such a description moves the position
+for a read, and the next write is at the end again.
+
+@bold{Names that fit.} A word with @tt{*} or @tt{?} in it, after the
+program's name, is cut into its directory part (the working directory
+when it has no slash) and its pattern; every name the directory lists
+that fits the pattern (@racket[fits]: @tt{*} any run of characters,
+@tt{?} one, anything else itself, with no name between the letters
+of the pattern unless a @tt{*} is there) takes the word's place in the
+argument vector, in the directory's order, each with the directory
+part in front. A name starting with @tt{.} fits only a pattern
+starting with @tt{.}. A word nothing fits stays as it is, so a program
+can still be told a name with a star in it. The names are copies in a
+pool the parser fills once per line, so the children see them when
+they are started. There is no @tt{[} for a set of characters, no
+@tt{**}, and a quoted star fits too (the quotes are gone by then).
+
+@bold{cat with names.} @filepath{unix/examples/cat.c} copied
+descriptor 0 only, which is what the pipeline lesson needed; now each
+name on its command line is opened and copied in turn, descriptor 0
+when there is none, and a name that cannot be read is said on
+descriptor 2.
+
+The twenty-seventh program (@filepath{unix/examples/user_hello.c})
+runs a script in the shell: writes one line to a file, appends a
+second, writes a third to another file, and has @tt{cat} copy both by
+a pattern (the three lines in order); echoes a word nothing fits (it
+comes back as it is); sets a name and echoes it. Then the kernel's
+side is checked without the shell: a description opened with
+@racket[O_APPEND] writes after the bytes a second description wrote
+since, and still does after a @racket[lseek] on it. One bit per
+check:
+
+@verbatim{
+[unix  ] user reports 30
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} Appending is a property
+  of the description, not something the program does before writing;
+  a pattern is matched in the shell, which hands the program plain
+  names.}
+ @item{@bold{What is not here yet.} No @tt{[...]}, no @tt{**}, no
+  tilde, no brace expansion, no @tt{$?} or positional parameters, and
+  no sorting of the names (the directory's order is what the program
+  gets).}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2243,7 +2307,9 @@ limit is milestone 25, @secref["guide-unix-timeout"]); @tt{execve}
 has no environment, and a fault on a bad @racket{argv} is the
 program's. The shell of this section is
 the one of milestone 9; quotes, redirection, pipes between programs
-and background jobs are milestone 13 (@secref["guide-unix-shell2"]).}
+and background jobs are milestone 13 (@secref["guide-unix-shell2"]);
+@tt{>>}, names fitted with @tt{*} and @tt{?} and @tt{cat} with file
+names are milestone 27 (@secref["guide-unix-append"]).}
 
 
 @include-section["../../docs/hal.scrbl"]
@@ -2729,7 +2795,9 @@ each; the manual gives them here as the program sees them.
 @defproc[(open [path string?] [flags exact-integer?]) exact-integer?]{@tt{unistd.h};
 @tt{O_RDONLY}, @tt{O_WRONLY}, @tt{O_RDWR}, @tt{O_CREAT} and
 @tt{O_TRUNC} (an existing file is made empty first; a file system
-without a @racket[truncate] hook ignores it) are in @tt{fcntl.h}. The
+without a @racket[truncate] hook ignores it) and @tt{O_APPEND} (every
+write goes to the end of the file as the file system holds it then,
+@secref["guide-unix-append"]) are in @tt{fcntl.h}. The
 same file has @racket[read], @racket[write], @racket[close],
 @racket[dup], @racket[dup2], @racket[pipe], @racket[fork],
 @racket[waitpid] (a pid, or -1 for any child; the code goes to the

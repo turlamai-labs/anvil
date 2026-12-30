@@ -104,6 +104,7 @@ static bool diskfs_readdir(const k_vnode *dir, uint32_t index, const char **name
 static int diskfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t n);
 static int diskfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
 static int diskfs_truncate(k_vnode *file, uint32_t size);
+static uint32_t diskfs_size(const k_vnode *file);
 
 /* ---------------------------------------------------------- bytes on disk */
 
@@ -507,6 +508,7 @@ static void vnode_of(k_vnode *out, const char *name, uint32_t n, const struct di
     out->read = diskfs_read;
     out->write = diskfs_write;
     out->truncate = diskfs_truncate;
+    out->size_fn = diskfs_size;
 }
 
 /* The last component of a clean path, or the mount point's name when
@@ -911,6 +913,20 @@ static int diskfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_
     }
     hal_critical_exit(prev);
     return done;
+}
+
+/* The inode's size (k_vfs_size_fn). */
+static uint32_t diskfs_size(const k_vnode *file)
+{
+    bool prev = hal_critical_enter();
+    uint32_t n_ino = (uint32_t)(uintptr_t)file->fs_data;
+    struct diskfs_inode ino;
+    uint32_t size = file->size;
+    if (read_inode(n_ino, &ino) == 0 && ino.type == 2u) {
+        size = ino.size;
+    }
+    hal_critical_exit(prev);
+    return size;
 }
 
 static int diskfs_truncate(k_vnode *file, uint32_t size)

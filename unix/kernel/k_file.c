@@ -88,6 +88,11 @@ int k_file_open_vnode(k_pid pid, const k_vnode *vnode, uint32_t flags)
     f->vnode = *vnode;
     f->used = true;
     f->pos = 0u;
+    /* Appending: the position starts at the end (and every write below
+     * puts it there again, so a lseek does not move an appending write). */
+    if ((flags & K_OPEN_APPEND) != 0u) {
+        f->pos = vnode->size_fn != NULL ? vnode->size_fn(vnode) : vnode->size;
+    }
     f->refs = 1u;
     f->flags = flags;
     s_fds[pid][fd] = f;
@@ -450,6 +455,11 @@ int k_file_write(k_pid pid, int fd, const uint8_t *buf, uint32_t n)
     if (f->vnode.write == NULL) {
         k_errno_set(EROFS);
         return -1;
+    }
+    if ((f->flags & K_OPEN_APPEND) != 0u) {
+        /* The end as the file system holds it now: a longer file since
+         * this description was made is written after, not over. */
+        f->pos = f->vnode.size_fn != NULL ? f->vnode.size_fn(&f->vnode) : f->vnode.size;
     }
     int wrote = k_cacheable(&f->vnode) ? k_cache_write(&f->vnode, f->pos, buf, n)
                                        : f->vnode.write(&f->vnode, f->pos, buf, n);

@@ -86,6 +86,12 @@ typedef int (*k_vfs_write_fn)(k_vnode *file, uint32_t pos, const uint8_t *buf, u
  * K_OPEN_TRUNC asks for 0; ftruncate and truncate call it (k_file.h). */
 typedef int (*k_vfs_truncate_fn)(k_vnode *file, uint32_t size);
 
+/* The file's size as the file system holds it now (not the copy the
+ * vnode made when the path was resolved), for an open with K_OPEN_APPEND
+ * whose every write goes to the end even when another description made
+ * the file longer since; NULL for a vnode whose copy is the file. */
+typedef uint32_t (*k_vfs_size_fn)(const k_vnode *file);
+
 /* What a read or write function returns when it has nothing now but
  * would later (a pipe with no bytes in it, no room left in it). The file
  * layer then calls the vnode's wait hook, blocks the process
@@ -122,6 +128,7 @@ struct k_vnode {
     k_vfs_read_fn read;          /* K_VNODE_FILE, K_VNODE_BLK; NULL otherwise */
     k_vfs_write_fn write;        /* K_VNODE_FILE, K_VNODE_BLK; NULL when it cannot be written */
     k_vfs_truncate_fn truncate;  /* K_VNODE_FILE, NULL when it cannot be made empty */
+    k_vfs_size_fn size_fn;       /* K_VNODE_FILE, NULL when the copy above is the file */
     k_vfs_notify_fn opened;      /* NULL unless the vnode can be waited on */
     k_vfs_notify_fn closed;
     k_vfs_ready_fn ready;

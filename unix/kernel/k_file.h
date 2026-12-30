@@ -48,6 +48,7 @@
 #define K_OPEN_RDWR 2u
 #define K_OPEN_CREAT 4u   /* make the file when it is not there (k_ramfs) */
 #define K_OPEN_TRUNC 8u   /* make the file empty first (a file system that can: k_vfs.h) */
+#define K_OPEN_APPEND 16u  /* every write goes to the end of the file, wherever the position is */
 
 /* Opens the path for the process and returns its descriptor (the lowest
  * free one), or K_FD_NONE when the path does not resolve, the process

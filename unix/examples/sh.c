@@ -9,9 +9,16 @@
  *   < file        the program reads the file instead of descriptor 0
  *   > file        the program writes the file instead of descriptor 1
  *                 (made when it is not there, made empty when it is)
+ *   >> file       as > file, and the file is not made empty: the
+ *                 program writes after what the file holds
  *   &             the job runs in the background: the prompt comes back
  *                 at once, and the shell collects the child at the next
  *                 prompt or before it exits
+ *   *             in a word: any run of characters in a name, so the
+ *                 word is every name of the directory that fits, in the
+ *                 order the directory lists them (? is one character);
+ *                 a name starting with '.' only fits a word that starts
+ *                 with '.'; a word that fits no name stays as it is
  *
  * A word is cut at blanks and at the operators; quotes keep blanks
  * inside a word ("two  spaces" is one word) and a backslash makes the
@@ -38,13 +45,15 @@
  *
  * A line is at most LINE_MAX bytes, a command at most WORDS_MAX words,
  * a job at most CMDS_MAX programs, the environment at most ENV_MAX
- * strings of ENV_BYTES bytes each (a longer one is cut).
+ * strings of ENV_BYTES bytes each (a longer one is cut), and the names
+ * a word with * or ? fits at most GLOB_MAX.
  */
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -57,13 +66,21 @@
 #define ENV_BYTES 64u
 #define DEFAULT_PATH "/bin:/disk"
 
-enum token_kind { T_END, T_WORD, T_LT, T_GT, T_PIPE, T_AMP };
+enum token_kind { T_END, T_WORD, T_LT, T_GT, T_GTGT, T_PIPE, T_AMP };
 
 struct command {
     char *argv[WORDS_MAX];
     char *in;    /* "< file" */
-    char *out;   /* "> file" */
+    char *out;   /* "> file" or ">> file" */
+    bool append; /* ">> file": the file keeps what it holds */
 };
+
+#define GLOB_MAX 16u
+#define GLOB_BYTES 1024u
+static char glob_pool[GLOB_BYTES];   /* the names a word fits, one after the other */
+static unsigned glob_used;           /* bytes of glob_pool taken by the line being parsed */
+static char *glob_names[GLOB_MAX];
+static unsigned glob_count;
 
 static unsigned len(const char *s)
 {
@@ -286,6 +303,10 @@ static enum token_kind next_token(char **pp, char **word)
         return T_LT;
     }
     if (*p == '>') {
+        if (p[1] == '>') {
+            *pp = p + 2;
+            return T_GTGT;
+        }
         *pp = p + 1;
         return T_GT;
     }
@@ -340,6 +361,104 @@ static void command_clear(struct command *c)
     c->argv[0] = NULL;
     c->in = NULL;
     c->out = NULL;
+    c->append = false;
+}
+
+/* Whether the name fits the word: '*' any run of characters (none
+ * too), '?' one character, anything else itself. */
+static int fits(const char *name, const char *pat)
+{
+    if (*pat == '\0') {
+        return *name == '\0';
+    }
+    if (*pat == '*') {
+        for (const char *n = name;; n++) {
+            if (fits(n, pat + 1)) {
+                return 1;
+            }
+            if (*n == '\0') {
+                return 0;
+            }
+        }
+    }
+    if (*name == '\0') {
+        return 0;
+    }
+    if (*pat == '?' || *pat == *name) {
+        return fits(name + 1, pat + 1);
+    }
+    return 0;
+}
+
+/* Whether the word has a * or a ? in it. */
+static int has_glob(const char *word)
+{
+    for (unsigned i = 0u; word[i] != '\0'; i++) {
+        if (word[i] == '*' || word[i] == '?') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The names of the directory part of the word that fit its name part
+ * (the directory is the working directory when the word has no '/').
+ * The names go into glob_names in the order the directory lists them,
+ * and glob_count says how many (at most GLOB_MAX); each is copied into
+ * glob_pool at glob_used, which only grows while a line is parsed, so
+ * the names of every word of the line are there at once. A name that
+ * starts with '.' fits only a word that starts with '.'. A word with
+ * a directory gets it in front of every name, so the program receives
+ * the path it can open. */
+static void glob_expand(const char *word)
+{
+    glob_count = 0u;
+    unsigned cut = 0u;
+    for (unsigned i = 0u; word[i] != '\0'; i++) {
+        if (word[i] == '/') {
+            cut = i + 1u;
+        }
+    }
+    static char dir[LINE_MAX];
+    if (cut == 0u) {
+        dir[0] = '.';
+        dir[1] = '\0';
+    } else {
+        unsigned i = 0u;
+        if (cut == 1u) {
+            dir[i++] = '/';
+        }
+        for (; i < cut - 1u && i < LINE_MAX - 1u; i++) {
+            dir[i] = word[i];
+        }
+        dir[i] = '\0';
+    }
+    const char *pat = word + cut;
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        return;
+    }
+    struct dirent *e;
+    while (glob_count < GLOB_MAX && (e = readdir(d)) != NULL) {
+        if ((e->d_name[0] == '.') != (pat[0] == '.')) {
+            continue;
+        }
+        if (!fits(e->d_name, pat)) {
+            continue;
+        }
+        unsigned start = glob_used;
+        unsigned i = 0u;
+        while (i < cut && glob_used < GLOB_BYTES - 1u) {
+            glob_pool[glob_used++] = word[i++];
+        }
+        for (unsigned j = 0u; e->d_name[j] != '\0' && glob_used < GLOB_BYTES - 1u; j++) {
+            glob_pool[glob_used++] = e->d_name[j];
+        }
+        glob_pool[glob_used++] = '\0';
+        glob_names[glob_count] = &glob_pool[start];
+        glob_count++;
+    }
+    closedir(d);
 }
 
 /* Cuts the line into a job: the programs, their files and whether it is
@@ -352,6 +471,7 @@ static int parse(char *line, struct command cmds[], int *ncmds, bool *background
     int n = 0;
     int argc = 0;
     *background = false;
+    glob_used = 0u;
     command_clear(&cmds[0]);
     for (;;) {
         enum token_kind t = next_token(&p, &word);
@@ -359,13 +479,27 @@ static int parse(char *line, struct command cmds[], int *ncmds, bool *background
             break;
         }
         if (t == T_WORD) {
+            if (argc != 0 && has_glob(word)) {
+                /* Not the program (its name is looked up as it is): the
+                 * names that fit, or the word when none does. */
+                glob_expand(word);
+                for (unsigned g = 0u; g < glob_count; g++) {
+                    if (argc == (int)WORDS_MAX - 1) {
+                        return -1;
+                    }
+                    cmds[n].argv[argc++] = glob_names[g];
+                }
+                if (glob_count != 0u) {
+                    continue;
+                }
+            }
             if (argc == (int)WORDS_MAX - 1) {
                 return -1;
             }
             cmds[n].argv[argc++] = word;
             continue;
         }
-        if (t == T_LT || t == T_GT) {
+        if (t == T_LT || t == T_GT || t == T_GTGT) {
             char *file;
             if (argc == 0 || next_token(&p, &file) != T_WORD) {
                 return -1;
@@ -374,6 +508,7 @@ static int parse(char *line, struct command cmds[], int *ncmds, bool *background
                 cmds[n].in = file;
             } else {
                 cmds[n].out = file;
+                cmds[n].append = t == T_GTGT;
             }
             continue;
         }
@@ -509,7 +644,8 @@ static void run(struct command cmds[], int n, pid_t pids[])
                 close(fd);
             }
             if (cmds[i].out != NULL) {
-                int fd = open(cmds[i].out, O_WRONLY | O_CREAT | O_TRUNC);
+                int flags = O_WRONLY | O_CREAT | (cmds[i].append ? O_APPEND : O_TRUNC);
+                int fd = open(cmds[i].out, flags);
                 if (fd == -1) {
                     say("sh: cannot write ");
                     say(cmds[i].out);
