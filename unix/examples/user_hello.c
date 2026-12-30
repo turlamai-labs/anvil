@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <stdio.h>
+#include <sys/mount.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -1924,6 +1925,88 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         }
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 29u, 0u, 0u);
+    }
+
+    /* Lesson 30: mounting at run time. A mount point is "/" and one
+     * name; mount gives the file system at one mount point a second
+     * one, and the two names answer the same files. The target must be
+     * free, the source must be mounted, and both must be one name.
+     * umount takes the name away, unless a descriptor is open on a
+     * file it answered. One bit per check, 383 when all pass. */
+    if (arg == 30u) {
+        static char buf[16];
+        uint32_t r = 0u;
+        DIR *root = opendir("/");
+        struct dirent *e;
+        bool listed = false;
+        while (root != NULL && (e = readdir(root)) != NULL) {
+            if (same(e->d_name, "mnt", 4u)) {
+                listed = true;
+            }
+        }
+        if (root != NULL) {
+            closedir(root);
+        }
+        if (!listed && mount("/tmp", "/mnt") == 0) {
+            root = opendir("/");
+            listed = false;
+            while (root != NULL && (e = readdir(root)) != NULL) {
+                if (same(e->d_name, "mnt", 4u)) {
+                    listed = true;
+                }
+            }
+            if (root != NULL) {
+                closedir(root);
+            }
+            if (listed) {
+                r += 1u;  /* the mount point is in the root's listing now */
+            }
+        }
+        (void)unlink("/tmp/a30");
+        int fd = open("/mnt/a30", O_WRONLY | O_CREAT | O_TRUNC);
+        int n = fd == -1 ? -1 : (int)write(fd, "shared", 6u);
+        if (fd != -1) {
+            close(fd);
+        }
+        fd = open("/tmp/a30", O_RDONLY);
+        n = fd == -1 ? -1 : read(fd, buf, sizeof(buf));
+        if (fd != -1) {
+            close(fd);
+        }
+        if (n == 6 && same(buf, "shared", 6u)) {
+            r += 2u;   /* written through one name, read through the other */
+        }
+        errno = 0;
+        if (mount("/tmp", "/mnt") == -1 && errno == EBUSY) {
+            r += 4u;   /* the target is taken */
+        }
+        errno = 0;
+        if (mount("/nosuch", "/x") == -1 && errno == ENOENT) {
+            r += 8u;   /* nothing is mounted at the source */
+        }
+        errno = 0;
+        if (mount("/tmp", "/a/b") == -1 && errno == EINVAL) {
+            r += 16u;  /* a mount point is one name */
+        }
+        fd = open("/mnt/a30", O_RDONLY);
+        errno = 0;
+        if (fd != -1 && umount("/mnt") == -1 && errno == EBUSY) {
+            r += 32u;  /* a file of the file system is open */
+        }
+        if (fd != -1) {
+            close(fd);
+        }
+        errno = 0;
+        if (umount("/mnt") == 0 && open("/mnt/a30", O_RDONLY) == -1) {
+            r += 64u;  /* the name is gone, and so is the path under it */
+        }
+        errno = 0;
+        if (umount("/mnt") == -1 && errno == ENOENT) {
+            r += 256u; /* nothing is mounted there any more */
+        }
+        (void)unlink("/tmp/a30");
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 30u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

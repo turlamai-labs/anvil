@@ -14,7 +14,7 @@
 就够了：每条线都有自己的内核、兼容层、课例、板级文件和手册。仓库用的是第一个
 系统的名字：单说「Anvil」指 RTOS，「Anvil 和 Bellows」指两者。
 
-**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M29 完成。** 两条线均以
+**状态：Anvil 里程碑 M6 完成，Bellows 里程碑 M30 完成。** 两条线均以
 `-std=c2x -Wall -Wextra -Werror` 编译并在 QEMU 下启动。尚未在任何开发板上验证；
 首批目标是 STM32F4（Anvil）和 i.MX6ULL（Bellows）。
 

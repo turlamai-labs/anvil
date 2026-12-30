@@ -2073,6 +2073,61 @@ bit per check:
   interrupts a sleep, so the time left is never anything but zero.}
 ]
 
+@section[#:tag "guide-unix-mount"]{Bellows: mounting at run time}
+
+Every file system so far was mounted by the kernel as it started: the
+image at @tt{/bin}, the RAM file system at @tt{/tmp}, the devices at
+@tt{/dev}, the disk at @tt{/disk}. Milestone 30 lets a program give a
+file system a second mount point, and take one away.
+
+@bold{What mounting is here.} A mount point is @tt{/} and one name:
+the table is keyed on the first component of a path
+(@racket[mount_for]), so @tt{/mnt} can be a mount point and
+@tt{/a/b} cannot. @racket[mount(source, target)] copies the table
+entry of @racket[source] to a free slot under @racket[target]
+(@racket[k_vfs_bind]): the two names answer the same files, and what
+one writes the other reads. That is a bind mount, and it is the only
+mount there is: a file system is made once, at boot, and no call makes
+one on a device. The table has two free slots (@racket[K_MAX_MOUNTS]
+6), and the name of a mount made this way is a copy the kernel keeps
+(@racket[s_prefixes]), not the program's buffer.
+
+@bold{Taking a name away.} @racket[umount(target)] clears the table
+entry (@racket[k_vfs_umount]): paths under the name resolve to nothing
+from then on, and the root's listing no longer shows it. The file
+layer refuses (@racket[k_file_umount], EBUSY) while a descriptor is
+open on a file the mount answered: that file would go on working
+under a name that no longer resolves. To know which mount answered a
+file, the vnode now carries the mount's prefix (@racket[mount] in
+@racket[k_vnode], which @racket[lookup_mount] sets after the file
+system made the vnode: the file system starts from
+@racket[k_vnode_init], which clears everything). A page mapped from a
+file of the file system stays mapped, and a process whose working
+directory is under the name keeps it: both are not checked.
+
+The thirtieth program (@filepath{unix/examples/user_hello.c}) mounts
+@tt{/tmp} at @tt{/mnt} and finds @tt{mnt} in the root's listing,
+writes a file through one name and reads it through the other, is
+refused a second mount at the same name (EBUSY), a source that is not
+mounted (ENOENT) and a target of two names (EINVAL), is refused
+@racket[umount] while a file is open (EBUSY), then takes the name
+away and finds the path under it gone, and is told nothing is
+mounted there any more (ENOENT). One bit per check:
+
+@verbatim{
+[unix  ] user reports 383
+}
+
+@itemize[
+ @item{@bold{What a reader should take away.} A mount is a name for a
+  file system in a table the kernel walks for the first component of
+  every path; a second name is the same files.}
+ @item{@bold{What is not here yet.} No file system made on a device
+  at run time (a second disk, a partition), no mount options, no
+  mount below the first component, and a working directory or a
+  mapped page under a name that is taken away is not refused.}
+]
+
 @section[#:tag "guide-unix-dir"]{Bellows: directories}
 
 A path with two components (@tt{/bin/user_hello}) had one component too
@@ -2754,6 +2809,16 @@ no symbolic links, the directory is not there or the entry is.}
 the target of the link at @racket[path] into @racket[buf] (at most
 @racket[n] bytes, not terminated) and returns how many; -1 when the
 path does not name a symbolic link.}
+@defproc[(k_vfs_bind [source string?] [target string?]) exact-integer?]{Mounts
+the file system mounted at @racket[/source] at @racket[/target] too
+(the same table entry under a second name; a copy of the name is
+kept); 0, or -EINVAL, -ENOENT, -EBUSY or -ENFILE
+(@secref["guide-unix-mount"]).}
+@defproc[(k_vfs_umount [target string?]) exact-integer?]{Clears the
+table entry of @racket[/target]; 0, or -ENOENT.}
+@defproc[(k_vfs_mount_point [path string?] [cwd (or/c string? #f)] [name bytes?]) boolean?]{Whether
+@racket[path] is a mount point (@tt{/} and one name of at most
+@racket[K_VFS_NAME_MAX] characters), and writes the name.}
 @defproc[(k_vfs_create [path string?] [cwd (or/c string? #f)] [out (box/c k_vnode?)]) boolean?]{Makes
 a file in the file system mounted there; false when the directory of
 the last component is not there or the entry is.}
@@ -2857,6 +2922,13 @@ a thing that is not a link, @racket[ENOENT] for no such path).}
 @defproc[(k_file_stat_link [path string?] [cwd (or/c string? #f)] [kind (box/c exact-nonnegative-integer?)] [size (box/c exact-nonnegative-integer?)]) exact-integer?]{As
 @racket[k_file_stat], and a symbolic link is the thing described
 (kind @racket[K_VNODE_LINK], size 0).}
+@defproc[(k_file_mount [source string?] [target string?] [cwd (or/c string? #f)]) exact-integer?]{Mounts
+the file system at @racket[source] at @racket[target] too
+(@racket[k_vfs_bind]); -1 with EINVAL, ENOENT, EBUSY or ENFILE
+(@secref["guide-unix-mount"]).}
+@defproc[(k_file_umount [target string?] [cwd (or/c string? #f)]) exact-integer?]{Takes
+the mount at @racket[target] away (@racket[k_vfs_umount]); -1 with
+ENOENT, or EBUSY while a descriptor is open on a file it answered.}
 @defproc[(k_file_open_vnode [pid pid?] [vnode k_vnode?] [flags exact-nonnegative-integer?]) exact-integer?]{Opens
 a vnode the kernel holds (a pipe's end) under the flags; -1 when no
 descriptor or description is free.}
@@ -2991,6 +3063,14 @@ request of zero returns at once.}
 @defproc[(sleep [seconds exact-nonnegative-integer?]) exact-nonnegative-integer?]{@tt{unistd.h};
 sleeps for @racket[seconds] through @racket[nanosleep] (at least that
 long); 0.}
+@defproc[(mount [source string?] [target string?]) exact-integer?]{@tt{sys/mount.h};
+gives the file system at the mount point @racket[source] the mount
+point @racket[target] too (both @tt{/} and one name); 0, or -1
+(EINVAL, ENOENT, EBUSY, ENFILE) (@secref["guide-unix-mount"]).}
+@defproc[(umount [target string?]) exact-integer?]{@tt{sys/mount.h};
+takes the mount point @racket[target] away; 0, or -1 (ENOENT when
+nothing is mounted there, EBUSY while a descriptor is open on a file
+it answered).}
 @defproc[(pthread_create [thread (box/c pthread-t?)] [fn procedure?] [arg any/c]) exact-integer?]{@tt{pthread.h};
 starts a thread (@racket[K_SYS_THREAD]) running @racket[(fn arg)] in
 the caller's address space; with @racket[pthread_join]

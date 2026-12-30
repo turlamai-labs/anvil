@@ -277,6 +277,51 @@ int k_file_stat_link(const char *path, const char *cwd, uint32_t *kind, uint32_t
     return 0;
 }
 
+/* mount: the file system at `source` is mounted at `target` too
+ * (k_vfs_bind); both are mount points, "/" and one name. umount: the
+ * file system at `target` is taken away (k_vfs_umount), unless a
+ * descriptor is open on something it answered: that file would go on
+ * working under a name that no longer resolves, so -1 with EBUSY. A
+ * page mapped from a file of the file system stays mapped. Each says
+ * why in k_errno (k_errno.h). */
+int k_file_mount(const char *source, const char *target, const char *cwd)
+{
+    char src[K_VFS_NAME_MAX + 1u];
+    char dst[K_VFS_NAME_MAX + 1u];
+    if (!k_vfs_mount_point(source, cwd, src) || !k_vfs_mount_point(target, cwd, dst)) {
+        k_errno_set(EINVAL);
+        return -1;
+    }
+    int rc = k_vfs_bind(src, dst);
+    if (rc != 0) {
+        k_errno_set((uint32_t)-rc);
+        return -1;
+    }
+    return 0;
+}
+
+int k_file_umount(const char *target, const char *cwd)
+{
+    char dst[K_VFS_NAME_MAX + 1u];
+    if (!k_vfs_mount_point(target, cwd, dst)) {
+        k_errno_set(EINVAL);
+        return -1;
+    }
+    for (unsigned i = 0; i < K_OPEN_MAX; i++) {
+        if (s_open[i].used && s_open[i].vnode.mount != NULL &&
+            strcmp(s_open[i].vnode.mount, dst) == 0) {
+            k_errno_set(EBUSY);
+            return -1;
+        }
+    }
+    int rc = k_vfs_umount(dst);
+    if (rc != 0) {
+        k_errno_set((uint32_t)-rc);
+        return -1;
+    }
+    return 0;
+}
+
 bool k_file_vnode(k_pid pid, int fd, k_vnode *out)
 {
     struct k_file *f = desc_get(pid, fd);

@@ -149,6 +149,15 @@ int k_file_link(const char *existing, const char *path, const char *cwd);
 int k_file_symlink(const char *target, const char *path, const char *cwd);
 int k_file_readlink(const char *path, const char *cwd, char *buf, uint32_t n);
 int k_file_stat_link(const char *path, const char *cwd, uint32_t *kind, uint32_t *size);
+/* mount: the file system at `source` (a mount point) is mounted at
+ * `target` (a mount point not mounted) too; -1 with EINVAL for a path
+ * that is not "/" and one name, ENOENT when nothing is mounted at
+ * source, EBUSY when target is mounted, ENFILE when the table is full.
+ * umount: the file system at `target` is taken away; -1 with ENOENT
+ * when nothing is mounted there, EBUSY while a descriptor is open on
+ * something it answered. Each says why in k_errno (k_errno.h). */
+int k_file_mount(const char *source, const char *target, const char *cwd);
+int k_file_umount(const char *target, const char *cwd);
 /* ftruncate and truncate: the file of the open description, or the file
  * at `path`, is made `size` bytes long (what the vnode's truncate does,
  * k_vfs.h): -1 when the descriptor is not open for writing, the thing is
