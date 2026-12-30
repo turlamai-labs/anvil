@@ -29,6 +29,7 @@
 #include <unix/kernel/k_proc.h>
 
 #include <fcntl.h>
+#include <time.h>
 
 typedef int pid_t;
 
@@ -196,11 +197,14 @@ static inline __attribute__((noreturn)) void _exit(int code)
     }
 }
 
-/* Sleeps `seconds`: the process is BLOCKED until the tick comes round
- * (k_proc_tick), and returns 0. */
+/* Sleeps `seconds` (at least: nanosleep, time.h, which asks the clock
+ * again at every tick); returns 0. */
 static inline unsigned sleep(unsigned seconds)
 {
-    hal_user_syscall(K_SYS_SLEEP, seconds * K_PROC_TICKS_PER_SECOND, 0u, 0u);
+    struct timespec req;
+    req.tv_sec = (time_t)seconds;
+    req.tv_nsec = 0;
+    (void)nanosleep(&req, NULL);
     return 0u;
 }
 

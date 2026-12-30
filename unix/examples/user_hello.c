@@ -47,6 +47,8 @@
 #include <stdio.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SYS_REPORT 2u
@@ -1853,6 +1855,75 @@ __attribute__((noreturn)) void user_main(uint32_t arg)
         (void)unlink(real28);
         hal_user_syscall(SYS_REPORT, r, 0u, 0u);
         hal_user_syscall(HAL_SYS_EXIT, 28u, 0u, 0u);
+    }
+
+    /* Lesson 29: the clock and sleeping. There is one clock, the
+     * milliseconds since the board started, and both clocks answer it;
+     * gettimeofday and clock_gettime agree. A sleep is at least the
+     * request and at most a tick more: the kernel sleeps to the next
+     * tick and asks the clock again, so a request shorter than a tick
+     * ends at the next one. An unknown clock is EINVAL; a zero request
+     * returns at once. One bit per check, 254 when all pass. */
+    if (arg == 29u) {
+        static struct timeval tv0, tv1;
+        static struct timespec ts, req, rem;
+        uint32_t r = 0u;
+        gettimeofday(&tv0, NULL);
+        req.tv_sec = 0;
+        req.tv_nsec = 1000000L;   /* 1 ms: the next tick */
+        (void)nanosleep(&req, &rem);
+        gettimeofday(&tv1, NULL);
+        uint32_t us0 = (uint32_t)tv0.tv_sec * 1000000u + (uint32_t)tv0.tv_usec;
+        uint32_t us1 = (uint32_t)tv1.tv_sec * 1000000u + (uint32_t)tv1.tv_usec;
+        if (us1 > us0 && us1 - us0 < 500000u && rem.tv_sec == 0 && rem.tv_nsec == 0) {
+            r += 2u;   /* the clock moved, by less than half a second; nothing is left */
+        }
+        req.tv_nsec = 250000000L;   /* 250 ms */
+        (void)nanosleep(&req, &rem);
+        gettimeofday(&tv1, NULL);
+        us1 = (uint32_t)tv1.tv_sec * 1000000u + (uint32_t)tv1.tv_usec;
+        uint32_t slept = us1 - us0;
+        if (slept >= 250000u && slept < 600000u) {
+            r += 4u;   /* 1 ms and 250 ms took at least that, under half a second */
+        }
+        gettimeofday(&tv0, NULL);
+        errno = 0;
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && errno == 0) {
+            uint32_t mono_us = (uint32_t)ts.tv_sec * 1000000u + (uint32_t)ts.tv_nsec / 1000u;
+            uint32_t day_us = (uint32_t)tv0.tv_sec * 1000000u + (uint32_t)tv0.tv_usec;
+            uint32_t diff = mono_us > day_us ? mono_us - day_us : day_us - mono_us;
+            if (diff < 5000u) {
+                r += 8u;   /* the monotonic clock and the time of day agree */
+            }
+        }
+        errno = 0;
+        if (clock_gettime(7u, &ts) == -1 && errno == EINVAL) {
+            r += 16u;  /* a clock that is not there */
+        }
+        gettimeofday(&tv0, NULL);
+        req.tv_sec = 0;
+        req.tv_nsec = 0;
+        if (nanosleep(&req, &rem) == 0) {
+            gettimeofday(&tv1, NULL);
+            us0 = (uint32_t)tv0.tv_sec * 1000000u + (uint32_t)tv0.tv_usec;
+            us1 = (uint32_t)tv1.tv_sec * 1000000u + (uint32_t)tv1.tv_usec;
+            if (us1 - us0 < 100000u) {
+                r += 32u;  /* nothing asked, nothing waited */
+            }
+        }
+        if (nanosleep(NULL, &rem) == -1 && errno == EFAULT) {
+            r += 64u;  /* a null request */
+        }
+        gettimeofday(&tv0, NULL);
+        (void)sleep(1u);
+        gettimeofday(&tv1, NULL);
+        us0 = (uint32_t)tv0.tv_sec * 1000000u + (uint32_t)tv0.tv_usec;
+        us1 = (uint32_t)tv1.tv_sec * 1000000u + (uint32_t)tv1.tv_usec;
+        if (us1 - us0 >= 1000000u && us1 - us0 < 2000000u) {
+            r += 128u; /* sleep(1) is a second at least */
+        }
+        hal_user_syscall(SYS_REPORT, r, 0u, 0u);
+        hal_user_syscall(HAL_SYS_EXIT, 29u, 0u, 0u);
     }
 
     /* A path that is not there: the kernel says so with -1. */

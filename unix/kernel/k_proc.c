@@ -71,6 +71,7 @@ struct k_proc {
     uint32_t futex_va;    /* blocked in futex wait: the user address it waits on (0 otherwise) */
     bool futex_woken;     /* a futex wake chose it: the restarted wait answers 0 at once */
     bool call_timed_out;  /* a blocking call with a time limit was woken by the tick, not by what it waited for */
+    uint32_t sleep_until_ms; /* nanosleep: the hal_millis() reading the call may end at (a call made again reads it) */
     bool detached;        /* a thread nobody will collect: reaped as it ends (k_proc_detach) */
     uint32_t arg;
     uint32_t exit_code;
@@ -1289,6 +1290,64 @@ static bool syscall_handle(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, u
         }
         *result = 0;
         return true;
+    /* The clock: milliseconds since boot (hal_millis, which the tickless
+     * idle keeps whole). The board has no time of day, so every clock is
+     * the same one. */
+    case K_SYS_GETTIMEOFDAY: {
+        uint32_t ms = hal_millis();
+        uint32_t tv[2] = {ms / 1000u, (ms % 1000u) * 1000u};
+        if (a0 != 0u) {
+            k_user_out(a0, (const uint8_t *)tv, sizeof(tv));
+        }
+        *result = 0;
+        return true;
+    }
+    case K_SYS_CLOCK_GETTIME: {
+        if (a0 > 1u) {
+            k_errno_set(EINVAL);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        uint32_t ms = hal_millis();
+        uint32_t ts[2] = {ms / 1000u, (ms % 1000u) * 1000000u};
+        if (a1 != 0u) {
+            k_user_out(a1, (const uint8_t *)ts, sizeof(ts));
+        }
+        *result = 0;
+        return true;
+    }
+    case K_SYS_NANOSLEEP: {
+        uint32_t req[2] = {0u, 0u};
+        if (!cur || a0 == 0u) {
+            k_errno_set(EFAULT);
+            *result = (uint32_t)-1;
+            return true;
+        }
+        k_user_in((uint8_t *)req, a0, sizeof(req));
+        uint32_t ms = req[0] * 1000u + req[1] / 1000000u;
+        if (ms == 0u) {
+            *result = 0;
+            return true;
+        }
+        /* Sleeps to the next tick, then asks the clock again: the call is
+         * made again (k_proc_block_until) and ends when the reading is
+         * past the target, so the sleep is the request rounded up to a
+         * tick boundary, at most a tick more. */
+        bool timed_out = k_proc_timed_out();
+        if (timed_out && (int32_t)(hal_millis() - cur->sleep_until_ms) >= 0) {
+            if (a1 != 0u) {
+                uint32_t rem[2] = {0u, 0u};
+                (void)k_user_out(a1, (const uint8_t *)rem, sizeof(rem));
+            }
+            *result = 0;
+            return true;
+        }
+        if (!timed_out) {
+            cur->sleep_until_ms = hal_millis() + ms;
+        }
+        k_proc_block_until(k_proc_ticks() + 1u);
+        return true;
+    }
     case K_SYS_WAIT: {
         k_pid pid = a0;
         struct k_proc *child = proc_slot(pid);

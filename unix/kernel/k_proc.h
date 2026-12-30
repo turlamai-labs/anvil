@@ -232,6 +232,21 @@ void k_proc_idle_stats(uint32_t *stops, uint32_t *ticks);
  * what it names (k_file_stat_link): two words to a1, or -1. */
 #define K_SYS_LSTAT 57u
 
+/* The clock: milliseconds since boot (hal_millis), which every clock is
+ * here (the board has no time of day). gettimeofday writes two words to
+ * a0 (seconds, microseconds); clock_gettime, for a0 0 (real time) or 1
+ * (monotonic), writes two words to a1 (seconds, nanoseconds), -1 with
+ * EINVAL for another clock. */
+#define K_SYS_GETTIMEOFDAY 58u
+#define K_SYS_CLOCK_GETTIME 59u
+
+/* Sleeps the calling process for the time in the two words at a0
+ * (seconds, nanoseconds), at least that long and at most a tick more:
+ * the tickless kernel sleeps to the next tick and asks the clock again.
+ * 0, with two zero words (the time left) written to a1 when it is not
+ * 0; -1 (EFAULT) for a null request. */
+#define K_SYS_NANOSLEEP 60u
+
 /* The working directory of process `pid`, a clean absolute path ("/"
  * for a process that was never given one, and for a bad pid). */
 const char *k_proc_cwd(k_pid pid);
