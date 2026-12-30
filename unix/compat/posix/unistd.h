@@ -235,3 +235,21 @@ static inline int link(const char *existing, const char *path)
 {
     return (int)hal_user_syscall(K_SYS_LINK, (uint32_t)existing, (uint32_t)path, 0u);
 }
+
+/* symlink: a symbolic link at `path` whose text is `target`. The target
+ * is read when something opens the link, relative to the directory the
+ * link is in unless it starts with '/'. Only the disk file system has
+ * symbolic links: on the RAM file system this returns -1 (ENOENT).
+ * -1 when the name is taken or the directory is not there. */
+static inline int symlink(const char *target, const char *path)
+{
+    return (int)hal_user_syscall(K_SYS_SYMLINK, (uint32_t)target, (uint32_t)path, 0u);
+}
+
+/* readlink: copies the target of the symbolic link at `path` into `buf`
+ * (at most `n` bytes, not terminated) and returns how many were copied.
+ * -1 when `path` is not a symbolic link (EINVAL) or is not there. */
+static inline int readlink(const char *path, char *buf, unsigned n)
+{
+    return (int)hal_user_syscall(K_SYS_READLINK, (uint32_t)path, (uint32_t)buf, n);
+}

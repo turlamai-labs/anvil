@@ -7,6 +7,14 @@ All notable changes to Anvil are recorded here. The format is based on
 
 ### Added
 
+- Bellows milestone 28: symbolic links. The disk file system keeps a
+  link as an inode of type 3 whose first block holds the target
+  (`diskfs_symlink`); the VFS follows a link that is the last component
+  of a path, the target relative to the link's directory unless it
+  starts with `/`, at most `K_VFS_LINK_DEPTH` times (ELOOP).
+  `symlink`, `readlink` and `lstat` (`K_SYS_SYMLINK`, `K_SYS_READLINK`,
+  `K_SYS_LSTAT`); `unlink` removes the link and not what it names. The
+  twenty-eighth lesson; guide chapter.
 - Bellows milestone 27: appending and names that fit. `O_APPEND`
   (`K_OPEN_APPEND`): every write of the description goes to the end the
   file system holds then. The shell has `>>`, `*` and `?` in a word

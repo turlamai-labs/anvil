@@ -445,6 +445,10 @@ static void lesson_processes(void)
     k_proc_run(globbed, &code, &faulted);
     k_proc_reap(globbed);
     k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)globbed, code);
+    k_pid linked = k_proc_spawn(PROGRAM, 28u);
+    k_proc_run(linked, &code, &faulted);
+    k_proc_reap(linked);
+    k_printf("[unix  ] kmain: process %" PRIu32 " gone with code %" PRIu32 "\n", (uint32_t)linked, code);
 }
 
 /* Lesson 5: cooperative kernel threads. Each thread prints its name and a

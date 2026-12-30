@@ -105,6 +105,7 @@ static int diskfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t
 static int diskfs_write(k_vnode *file, uint32_t pos, const uint8_t *buf, uint32_t n);
 static int diskfs_truncate(k_vnode *file, uint32_t size);
 static uint32_t diskfs_size(const k_vnode *file);
+static bool diskfs_symlink(const char *target, const char *path);
 
 /* ---------------------------------------------------------- bytes on disk */
 
@@ -503,6 +504,14 @@ static void vnode_of(k_vnode *out, const char *name, uint32_t n, const struct di
         out->readdir = diskfs_readdir;
         return;
     }
+    if (ino->type == 3u) {
+        /* A symbolic link: its bytes (the target) are in its first
+         * block, and nothing may write it. */
+        out->kind = K_VNODE_LINK;
+        out->size = ino->size;
+        out->read = diskfs_read;
+        return;
+    }
     out->kind = K_VNODE_FILE;
     out->size = ino->size;
     out->read = diskfs_read;
@@ -725,6 +734,43 @@ static bool diskfs_link(const char *existing, const char *path)
     return ok;
 }
 
+/* A symbolic link is an inode of type 3 whose first block holds the
+ * target as text (size its length): read through the vnode, and removed
+ * like a file (the block goes with the inode). */
+static bool diskfs_symlink(const char *target, const char *path)
+{
+    bool prev = hal_critical_enter();
+    const char *last;
+    size_t len;
+    uint32_t dir_n = 0u;
+    struct diskfs_inode dir;
+    size_t tlen = strlen(target);
+    bool ok = false;
+    if (parent_of(path, &dir_n, &dir, &last, &len) && name_ok(last, len) && tlen != 0u &&
+        tlen <= K_BLK_SECTOR) {
+        uint32_t found;
+        if (!child_of(&dir, last, len, &found)) {
+            uint32_t n = alloc_inode(3u);
+            uint32_t b = n != 0u ? alloc_block() : 0u;
+            struct diskfs_inode ino;
+            if (b != 0u && read_inode(n, &ino) == 0) {
+                memset(s_buf, 0, sizeof(s_buf));
+                memcpy(s_buf, target, tlen);
+                ino.direct[0] = b;
+                ino.size = (uint32_t)tlen;
+                ok = write_block(b, s_buf) == 0 && write_inode(n, &ino) == 0 &&
+                     dirent_add(dir_n, &dir, last, len, n);
+            }
+            if (!ok && n != 0u) {
+                (void)read_inode(n, &ino);
+                free_inode(n, &ino);
+            }
+        }
+    }
+    hal_critical_exit(prev);
+    return ok;
+}
+
 static bool diskfs_rename(const char *from, const char *to)
 {
     bool prev = hal_critical_enter();
@@ -794,7 +840,7 @@ static int diskfs_read(const k_vnode *file, uint32_t pos, uint8_t *buf, uint32_t
     bool prev = hal_critical_enter();
     struct diskfs_inode ino;
     int done = -1;
-    if (read_inode((uint32_t)(uintptr_t)file->fs_data, &ino) == 0 && ino.type == 2u) {
+    if (read_inode((uint32_t)(uintptr_t)file->fs_data, &ino) == 0 && (ino.type == 2u || ino.type == 3u)) {
         uint32_t end = pos + n;
         if (end > ino.size || end < pos) {
             end = ino.size;
@@ -1033,5 +1079,5 @@ bool k_diskfs_mount(const char *blk_name, uint32_t *blocks, uint32_t *inodes)
         *inodes = s_sb.inodes;
     }
     return k_vfs_mount(K_DISKFS_MOUNT, diskfs_lookup, diskfs_create, diskfs_mkdir, diskfs_remove,
-                       diskfs_link, diskfs_rename);
+                       diskfs_link, diskfs_rename, diskfs_symlink);
 }

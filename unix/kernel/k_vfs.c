@@ -11,13 +11,16 @@
  * one behind /dev): its root is the table, and it has no directories.
  *
  * The mount table is keyed on the first component only, so nothing is
- * mounted inside a directory and there are no symbolic links: which is
- * why ".." can be resolved by name, before any file system is asked,
- * with the same answer a walk would give.
+ * mounted inside a directory: which is why ".." can be resolved by
+ * name, before any file system is asked, with the same answer a walk
+ * would give. A symbolic link is the one entry whose name is not what
+ * it is: k_vfs_lookup follows it (the last component of a path only),
+ * so the file systems never see a link in the middle of a path.
  */
 
 #include <lib/string.h>
 
+#include <unix/kernel/k_errno.h>
 #include <unix/kernel/k_vfs.h>
 
 struct k_mount {
@@ -28,6 +31,7 @@ struct k_mount {
     k_vfs_remove_fn remove;  /* NULL: read-only */
     k_vfs_link_fn link;      /* NULL: no hard links */
     k_vfs_rename_fn rename;  /* NULL: read-only */
+    k_vfs_symlink_fn symlink; /* NULL: no symbolic links */
 };
 
 static struct k_mount s_mounts[K_MAX_MOUNTS];
@@ -95,7 +99,7 @@ static bool dev_lookup(const char *path, k_vnode *out)
 
 bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn create,
                 k_vfs_mkdir_fn mkdir, k_vfs_remove_fn remove, k_vfs_link_fn link,
-                k_vfs_rename_fn rename)
+                k_vfs_rename_fn rename, k_vfs_symlink_fn symlink)
 {
     for (unsigned i = 0; i < K_MAX_MOUNTS; i++) {
         if (s_mounts[i].prefix != NULL && strcmp(s_mounts[i].prefix, prefix) == 0) {
@@ -111,6 +115,7 @@ bool k_vfs_mount(const char *prefix, k_vfs_lookup_fn lookup, k_vfs_create_fn cre
             s_mounts[i].remove = remove;
             s_mounts[i].link = link;
             s_mounts[i].rename = rename;
+            s_mounts[i].symlink = symlink;
             return true;
         }
     }
@@ -271,7 +276,9 @@ static bool lookup_mount(struct k_mount *m, const char *rest, k_vnode *out)
     return m->lookup(rest, out);
 }
 
-bool k_vfs_lookup(const char *path, const char *cwd, k_vnode *out)
+/* One step of a lookup: the entry the path names, a link answered as
+ * the link. */
+static bool lookup_entry(const char *path, const char *cwd, k_vnode *out)
 {
     char abs[K_VFS_PATH_MAX + 1u];
     const char *rest;
@@ -286,6 +293,107 @@ bool k_vfs_lookup(const char *path, const char *cwd, k_vnode *out)
         return false;
     }
     return lookup_mount(m, rest, out);
+}
+
+/* Reads the target of a link vnode into target (terminated). */
+static bool link_target(const k_vnode *link, char target[K_VFS_PATH_MAX + 1u])
+{
+    uint32_t len = link->size;
+    if (link->read == NULL) {
+        return false;
+    }
+    if (len > K_VFS_PATH_MAX) {
+        len = K_VFS_PATH_MAX;
+    }
+    if (link->read(link, 0u, (uint8_t *)target, len) != (int)len) {
+        return false;
+    }
+    target[len] = '\0';
+    return len != 0u;
+}
+
+bool k_vfs_lookup_link(const char *path, const char *cwd, k_vnode *out)
+{
+    return lookup_entry(path, cwd, out);
+}
+
+bool k_vfs_lookup(const char *path, const char *cwd, k_vnode *out)
+{
+    char at[K_VFS_PATH_MAX + 1u];
+    if (strlen(path) > K_VFS_PATH_MAX) {
+        return false;
+    }
+    strcpy(at, path);
+    for (unsigned depth = 0u;; depth++) {
+        if (!lookup_entry(at, cwd, out)) {
+            return false;
+        }
+        if (out->kind != K_VNODE_LINK) {
+            return true;
+        }
+        if (depth == K_VFS_LINK_DEPTH) {
+            k_errno_set(ELOOP);
+            return false;
+        }
+        char target[K_VFS_PATH_MAX + 1u];
+        if (!link_target(out, target)) {
+            return false;
+        }
+        if (target[0] == '/') {
+            strcpy(at, target);
+            continue;
+        }
+        /* Relative to the link's directory: the path so far, absolute,
+         * without its last component. */
+        char abs[K_VFS_PATH_MAX + 1u];
+        if (!k_vfs_normalize(at, cwd, abs)) {
+            return false;
+        }
+        unsigned cut = 0u;
+        for (unsigned i = 0u; abs[i] != '\0'; i++) {
+            if (abs[i] == '/') {
+                cut = i + 1u;
+            }
+        }
+        /* abs is absolute: cut is past the first '/', so the directory
+         * is abs[0 .. cut) and "/" when the link is in the root. */
+        unsigned i = cut;
+        for (unsigned j = 0u; target[j] != '\0'; j++) {
+            if (i >= K_VFS_PATH_MAX) {
+                return false;
+            }
+            abs[i++] = target[j];
+        }
+        abs[i] = '\0';
+        strcpy(at, abs);
+    }
+}
+
+bool k_vfs_symlink(const char *target, const char *path, const char *cwd)
+{
+    char abs[K_VFS_PATH_MAX + 1u];
+    const char *rest;
+    struct k_mount *m = k_vfs_normalize(path, cwd, abs) ? mount_for(abs, &rest) : NULL;
+    if (m == NULL || m->symlink == NULL || *rest == '\0' || strlen(target) == 0u) {
+        return false;
+    }
+    return m->symlink(target, rest);
+}
+
+int k_vfs_readlink(const char *path, const char *cwd, char *buf, uint32_t n)
+{
+    k_vnode link;
+    if (!lookup_entry(path, cwd, &link) || link.kind != K_VNODE_LINK) {
+        return -1;
+    }
+    char target[K_VFS_PATH_MAX + 1u];
+    if (!link_target(&link, target)) {
+        return -1;
+    }
+    uint32_t len = (uint32_t)strlen(target);
+    uint32_t take = len < n ? len : n;
+    memcpy(buf, target, take);
+    return (int)take;
 }
 
 bool k_vfs_create(const char *path, const char *cwd, k_vnode *out)
@@ -363,5 +471,5 @@ bool k_vfs_readdir(const k_vnode *dir, uint32_t index, const char **name)
 
 void k_vfs_mount_dev(void)
 {
-    k_vfs_mount("dev", dev_lookup, NULL, NULL, NULL, NULL, NULL);
+    k_vfs_mount("dev", dev_lookup, NULL, NULL, NULL, NULL, NULL, NULL);
 }
